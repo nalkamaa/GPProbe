@@ -307,7 +307,7 @@ function loadApp(opts = {}) {
       detectMergedReps, splitCurveReps, historyMedianRom, flagSuspectReps,
       analyzeSet, ownVelocityCost, computeDailyPlan, planAltHTML,
       readinessForDate, sessionProfile, recentProfile, e1rmTrend, weeklyVolume,
-      extraRepHint, isReferenceSetContext,
+      extraRepHint, extraRepSetContext, isReferenceSetContext, liveExtraRepHint,
       setRepCount, setRepCountOverride, setTouchAndGo, isLiveTouchAndGo, planRepsOf,
       snapshotCurrentSetMeta, commitCurrentSetToWorkouts, renderContextAndSteppers,
       renderLiveSet, renderVbtSettingsCard, openSetAnalysisSheet,
@@ -710,7 +710,13 @@ test('4. ownVelocityCost filters todayObs by +-7.5% 1RM & avoids mid-session fal
     const plan = api.computeDailyPlan(ex, '2026-11-21');
     assert.equal(plan.stage, 'plan');
     assert.equal(plan.reps, 3, `${ex} reps should stay 3 at end of 2026-11-21`);
-    assert.equal(plan.remainingSets, 0, `${ex} remainingSets should be 0`);
+    // Kyykky (normaali valmius +2,0 %) = 4x3 (jäljellä 0); penkki (kevyt päivä, valmius +4,6 % & RIR 4) = 5x3 (+1 työsarja -> jäljellä 1)
+    assert.equal(plan.remainingSets, ex === 'Sotilaspenkkipunnerrus' ? 1 : 0, `${ex} remainingSets mismatch`);
+    if (ex === 'Sotilaspenkkipunnerrus') {
+      assert.equal(plan.lightDay, true);
+      assert.equal(plan.lightDayBonusSets, 1);
+      assert.equal(plan.sets, 5);
+    }
     assert.equal(plan.adjust, null, `${ex} should have no false fatigue adjust`);
   }
 });
@@ -759,16 +765,18 @@ test('6. "+1 toisto ok" skips ref set, uses valid.length, and voice cue toggles 
   const aRef = api.analyzeSet(w1121.sets[0].reps, 'Jalkakyykky', 110, { dateStr: '2026-11-21' });
   assert.equal(api.extraRepHint(aRef, 3, 3, { isRef: true }), null);
 
-  // Kelvollinen työsarja (#10 penkki 87.5 kg x 3)
+  // Kelvollinen viimeinen työsarja (#10 penkki 87.5 kg x 3)
   api.workouts = [w1029, w1111, w1121];
   const aWork = api.analyzeSet(w1121.sets[9].reps, 'Sotilaspenkkipunnerrus', 87.5, { dateStr: '2026-11-21' });
-  assert.ok(api.extraRepHint(aWork, 3, 3), 'Clean bench work set #10 should allow +1 rep');
+  assert.equal(api.extraRepHint(aWork, 3, 3), null, 'extraRepHint must fail closed without isLastWorkSet: true');
+  assert.equal(api.extraRepHint(aWork, 3, 3, { isRef: false, isWorkSet: true, isLastWorkSet: false }), null, 'Earlier work set must not prompt +1 rep');
+  assert.ok(api.extraRepHint(aWork, 3, 3, { isRef: false, isWorkSet: true, isLastWorkSet: true }), 'Clean last work set should allow +1 rep');
 
   // Epäilyttävä telineestä otto (1 suspect + 2 valid) ei saa täyttää targetReps=3
   const withUnrack = [makeRep(0.18, 28), makeRep(0.50, 29), makeRep(0.49, 29)];
   const aSus = api.analyzeSet(withUnrack, 'Sotilaspenkkipunnerrus', 87.5, { dateStr: '2026-11-21' });
   assert.equal(aSus.valid.length, 2);
-  assert.equal(api.extraRepHint(aSus, 3, 3), null);
+  assert.equal(api.extraRepHint(aSus, 3, 3, { isRef: false, isWorkSet: true, isLastWorkSet: true }), null);
 
   // Upotettu MP3 täsmää levytiedostoon
   const m = api.EXTRA_REP_VOICE_DATA_URI.match(/^data:audio\/mpeg;base64,(.+)$/);
@@ -936,7 +944,7 @@ test('9. Deadlift drift vs merged: excluded from velocity/e1RM, counted in reps/
   assert.equal(aLight.valid.length, 2);
   assert.equal(aLight.driftCount, 1);
   assert.equal(aLight.completedCount, 3);
-  assert.ok(api.extraRepHint(aLight, 3, 3, { isRef: false }), 'extraRepHint should count drift rep in completedCount');
+  assert.ok(api.extraRepHint(aLight, 3, 3, { isRef: false, isWorkSet: true, isLastWorkSet: true }), 'extraRepHint should count drift rep in completedCount on last work set');
 
   // getAnchor1RM laskee maastavedon drift-toiston validCountiin (5x155 = 177.6 > 4x155 = 172.2)
   api.vbtSettings.refMax.deadlift = { weight: 100, reps: 1 };
@@ -2753,6 +2761,138 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   };
   await drainTimers(api.disconnectPin());
   assert.ok(writes.some((w) => w.length === 2 && w[0] === 0x69 && w[1] === 0x02), 'disconnectPin must release V2 workout lease (0x69 0x02)');
+});
+
+test('26. Anchor warmup guard (2026-11-29 Set #3), light-day +1 set priority & last-work-set-only "+1 toisto"', () => {
+  const { api, els } = loadApp();
+  const { w1029, w1111, w1121 } = buildFixtures();
+  api.vbtSettings.goal = 'baseStrength';
+  els.get('workoutDate').value = '2026-11-29';
+
+  // 2026-11-29 Jalkakyykky CSV-sarjat (#1 80kg, #2 100kg, #3 120kg ankkurisarja, #4-#7 132.5kg työsarjat)
+  const sets1129 = [
+    { exercise: 'Jalkakyykky', weightKg: 80.0, targetReps: 5, reps: [
+      makeRep(0.758, 67.4), makeRep(0.773, 67.7), makeRep(0.752, 66.8), makeRep(0.819, 66.6), makeRep(0.770, 67.4)
+    ] },
+    { exercise: 'Jalkakyykky', weightKg: 100.0, targetReps: 5, reps: [
+      makeRep(0.661, 64.5), makeRep(0.637, 63.0), makeRep(0.645, 63.7, { stick: 0.719 }), makeRep(0.679, 64.5), makeRep(0.687, 65.4, { stick: 0.722 })
+    ] },
+    { exercise: 'Jalkakyykky', weightKg: 120.0, targetReps: 3, reps: [
+      makeRep(0.552, 65.7), makeRep(0.551, 63.4, { stick: 0.515 }), makeRep(0.526, 63.9, { stick: 0.471 })
+    ] },
+    { exercise: 'Jalkakyykky', weightKg: 132.5, targetReps: 3, reps: [
+      makeRep(0.516, 69.8, { stick: 0.477 }), makeRep(0.493, 63.5, { stick: 0.413 }), makeRep(0.427, 63.6, { stick: 0.309 })
+    ] },
+    { exercise: 'Jalkakyykky', weightKg: 132.5, targetReps: 3, reps: [
+      makeRep(0.512, 67.3, { stick: 0.464 }), makeRep(0.516, 67.8, { stick: 0.418 }), makeRep(0.440, 66.2, { stick: 0.315 })
+    ] },
+    { exercise: 'Jalkakyykky', weightKg: 132.5, targetReps: 2, reps: [
+      makeRep(0.488, 68.4, { stick: 0.347 }), makeRep(0.457, 67.4, { stick: 0.329 }), makeRep(0.486, 76.1)
+    ] },
+    { exercise: 'Jalkakyykky', weightKg: 132.5, targetReps: 2, reps: [
+      makeRep(0.527, 68.6, { stick: 0.443 }), makeRep(0.488, 67.9, { stick: 0.367 }), makeRep(0.537, 82.1, { stick: 0.400 }), makeRep(0.481, 77.0, { stick: 0.328 })
+    ] }
+  ];
+
+  // 1. Lämmittelysarja #2 (100 kg, ~62 %, isWarmup) EI saa kelvata ankkurisarjaksi
+  api.workouts = [w1029, w1111, w1121, { date: '2026-11-29', sets: sets1129.slice(0, 2) }];
+  const planBeforeSet3 = api.computeDailyPlan('Jalkakyykky', '2026-11-29');
+  assert.equal(planBeforeSet3.stage, 'needRef', '100 kg (<65% warmup) must not satisfy anchor/ref set');
+  assert.equal(api.isReferenceSetContext('Jalkakyykky', '2026-11-29'), true);
+
+  // 2. Sarja #3 (120 kg x 3) on ankkurisarja -> "+1 toisto" EI saa laueta
+  api.activeSetMeta = { exercise: 'Jalkakyykky', weightKg: 120 };
+  api.currentReps = sets1129[2].reps;
+  assert.equal(api.liveExtraRepHint(3), null, 'Set #3 (120 kg anchor/warmup) must never prompt +1 rep');
+
+  // Ankkurisarjan #3 jälkeen suunnitelma aktivoituu
+  api.workouts = [w1029, w1111, w1121, { date: '2026-11-29', sets: sets1129.slice(0, 3) }];
+  const planAfterSet3 = api.computeDailyPlan('Jalkakyykky', '2026-11-29');
+  assert.equal(planAfterSet3.stage, 'plan');
+  assert.equal(planAfterSet3.ref.set.weightKg, 120);
+
+  // 3. Työsarja #6 (3/4, remainingSets=2) on kevyt (VL 0.4 %, RIR 4), mutta EI viimeinen sarja -> EI "+1 toisto"
+  api.workouts = [w1029, w1111, w1121, { date: '2026-11-29', sets: sets1129.slice(0, 5) }];
+  const ctxSet6 = api.extraRepSetContext('Jalkakyykky', '2026-11-29', 132.5);
+  assert.equal(ctxSet6.isWorkSet, true);
+  assert.equal(ctxSet6.isLastWorkSet, false, 'Set #6 (2 remaining sets) must not be marked as last work set');
+  api.activeSetMeta = { exercise: 'Jalkakyykky', weightKg: 132.5 };
+  api.currentReps = sets1129[5].reps;
+  assert.equal(api.liveExtraRepHint(2), null, 'Set #6 must not prompt +1 rep before the last work set');
+
+  // 4. Työsarja #7 (4/4, remainingSets=1) ON viimeinen työsarja -> "+1 toisto" on sallittu kevyellä sarjalla
+  api.workouts = [w1029, w1111, w1121, { date: '2026-11-29', sets: sets1129.slice(0, 6) }];
+  const ctxSet7 = api.extraRepSetContext('Jalkakyykky', '2026-11-29', 132.5);
+  assert.equal(ctxSet7.isWorkSet, true);
+  assert.equal(ctxSet7.isLastWorkSet, true, 'Set #7 (remainingSets=1) must be recognized as last work set');
+  api.activeSetMeta = { exercise: 'Jalkakyykky', weightKg: 132.5 };
+  api.currentReps = [makeRep(0.550, 67), makeRep(0.545, 67), makeRep(0.535, 67)];
+  assert.ok(api.liveExtraRepHint(3), 'Light last work set must allow +1 rep cue');
+
+  // 5. Kun päivän kaikki työsarjat on jo tehty (remainingSets=0), "+1 toisto" ei enää laukea
+  api.workouts = [w1029, w1111, w1121, { date: '2026-11-29', sets: sets1129 }];
+  const ctxAfterDone = api.extraRepSetContext('Jalkakyykky', '2026-11-29', 132.5);
+  assert.equal(ctxAfterDone.isLastWorkSet, false);
+  assert.equal(api.liveExtraRepHint(3), null);
+
+  // 6. Kevyt päivä ankkurisarjan hyvän valmiuden perusteella -> ensisijaisesti +1 työsarja (4x3 -> 5x3)
+  // ja "+1 toisto" sallittu vasta 5. (viimeisessä) työsarjassa
+  const fastAnchor = {
+    exercise: 'Jalkakyykky', weightKg: 120, targetReps: 3,
+    reps: [makeRep(0.610, 66), makeRep(0.605, 66), makeRep(0.595, 66)]
+  };
+  const lightWorkSet = {
+    exercise: 'Jalkakyykky', weightKg: 135, targetReps: 3,
+    reps: [makeRep(0.545, 66), makeRep(0.540, 66), makeRep(0.525, 66)]
+  };
+  api.workouts = [w1029, w1111, w1121, { date: '2026-11-29', sets: [fastAnchor, lightWorkSet, lightWorkSet] }];
+  const pLightReadiness = api.computeDailyPlan('Jalkakyykky', '2026-11-29');
+  assert.ok(pLightReadiness.readiness >= 3, `Expected readiness >= 3%, got ${pLightReadiness.readiness}`);
+  assert.equal(pLightReadiness.lightDay, true);
+  assert.equal(pLightReadiness.lightDayBonusSets, 1);
+  assert.equal(pLightReadiness.reps, 3);
+  assert.equal(pLightReadiness.sets, 5, 'Light day must increase heavy 3-rep sets from 4 to 5');
+  assert.equal(pLightReadiness.remainingSets, 3);
+
+  // 4. työsarja (3 tehty / 5) ei ole vielä viimeinen -> ei "+1 toisto"
+  api.workouts = [w1029, w1111, w1121, { date: '2026-11-29', sets: [fastAnchor, lightWorkSet, lightWorkSet, lightWorkSet] }];
+  api.activeSetMeta = { exercise: 'Jalkakyykky', weightKg: 135 };
+  api.currentReps = lightWorkSet.reps;
+  assert.equal(api.liveExtraRepHint(3), null, 'Set 4 of 5 on light day must not trigger +1 rep');
+
+  // 5. työsarja (4 tehty / 5) ON viimeinen -> "+1 toisto" laukeaa
+  api.workouts = [w1029, w1111, w1121, { date: '2026-11-29', sets: [fastAnchor, lightWorkSet, lightWorkSet, lightWorkSet, lightWorkSet] }];
+  assert.ok(api.liveExtraRepHint(3), 'Set 5 of 5 (last work set) on light day must trigger +1 rep');
+
+  // 7. Kevyt päivä kesken treenin (normaali valmius, mutta 2 ensimmäistä työsarjaa kevyitä) -> lisää +1 työsarja (4 -> 5)
+  const normAnchor = {
+    exercise: 'Jalkakyykky', weightKg: 120, targetReps: 3,
+    reps: [makeRep(0.530, 66), makeRep(0.525, 66), makeRep(0.515, 66)]
+  };
+  const lightWork132 = {
+    exercise: 'Jalkakyykky', weightKg: 132.5, targetReps: 3,
+    reps: [makeRep(0.515, 66), makeRep(0.510, 66), makeRep(0.495, 66)]
+  };
+  api.workouts = [w1029, w1111, w1121, { date: '2026-11-29', sets: [normAnchor, lightWork132] }];
+  const pAfter1 = api.computeDailyPlan('Jalkakyykky', '2026-11-29');
+  assert.ok(pAfter1.readiness < 3, `Expected normal readiness < 3%, got ${pAfter1.readiness}`);
+  assert.equal(pAfter1.lightDay, false, 'Single light set with normal readiness must not yet bump sets');
+  assert.equal(pAfter1.sets, 4, 'After 1 normal-readiness set, base sets should be 4');
+
+  api.workouts = [w1029, w1111, w1121, { date: '2026-11-29', sets: [normAnchor, lightWork132, lightWork132] }];
+  const pAfter2 = api.computeDailyPlan('Jalkakyykky', '2026-11-29');
+  assert.equal(pAfter2.lightDay, true, 'Two consecutive light working sets must trigger lightDay');
+  assert.equal(pAfter2.lightDayBonusSets, 1);
+  assert.equal(pAfter2.sets, 5, 'Light working sets must increase set count from 4 to 5');
+  assert.equal(pAfter2.adjust, null, 'Primary response on light day is +1 set, not load-up adjust');
+
+  // 8. Kevennysviikolla (deload) ei lisätä kevyen päivän lisäsarjaa
+  api.vbtSettings.cycle = { active: true, startDate: '2026-11-02', blocks: [{ phase: 'accum', weeks: 4 }], insertedDeloads: [] }; // vk 4/4 (2026-11-23..29) = deload
+  api.workouts = [w1029, w1111, w1121, { date: '2026-11-29', sets: [fastAnchor, lightWorkSet, lightWorkSet] }];
+  const pDeload = api.computeDailyPlan('Jalkakyykky', '2026-11-29');
+  assert.equal(pDeload.lightDay, false, 'Deload week must not enable lightDay bonus sets');
+  assert.equal(pDeload.lightDayBonusSets, 0);
+  api.vbtSettings.cycle = null;
 });
 
 let failed = 0;
