@@ -261,6 +261,15 @@ function loadApp(opts = {}) {
       set manualDisconnect(v) { manualDisconnect = v; },
       get dataChar() { return dataChar; },
       set dataChar(v) { dataChar = v; },
+      get pinProtocolVersion() { return pinProtocolVersion; },
+      get v2ActiveSetId() { return v2ActiveSetId; },
+      get v2BootId() { return v2BootId; },
+      get v2CalibrationValid() { return v2CalibrationValid; },
+      V2_SERVICE_UUID, V2_CHR_CMD_UUID, V2_CHR_CAPS_UUID, V2_CHR_SESSION_UUID, V2_CHR_CALIB_UUID,
+      V2_CHR_SET_UUID, V2_CHR_POWER_UUID, V2_CHR_RESULT_UUID, V2_CHR_SAMPLES_UUID,
+      v2Crc32, v2EncodeStartSet, v2EncodeStopSet, v2EncodeAckResult,
+      v2ParseCapabilities, v2ParsePowerStatus, v2ParseCalibrationStatus, v2ParseSetStatus,
+      v2AssembleFragment, v2ParseResultRecord, onV2Notification,
       get bleDevice() { return bleDevice; },
       set bleDevice(v) { bleDevice = v; },
       get currentReps() { return currentReps; },
@@ -2501,6 +2510,249 @@ test('24. Drift anomaly guard (second pass + histClean), green start buttons & d
   api.bleDevice.gatt.connect = async () => ({ async getPrimaryService() { return { async getCharacteristic() { return fakeChar; } }; } });
   await drainTimers(api.openGattSession());
   assert.notEqual(els.get('statusText').textContent, 'Yhteys Gpath Pin -anturiin on katkaistu');
+});
+
+test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x61/0x52, 0xD2 fragments & calibration guard', async () => {
+  const { api, els, sandbox, timers, setNow, advanceMs } = loadApp();
+  setNow(1700001000000);
+
+  const bootId = new Uint8Array([0xA8, 0x7A, 0xA7, 0x7C, 0xF1, 0x0E, 0x7D, 0xE7]);
+
+  // 1. Unit checks: V2 command encoders & CRC32
+  const cmd60 = api.v2EncodeStartSet(1, 0x40, bootId);
+  assert.equal(cmd60.length, 14);
+  assert.equal(cmd60[0], 0x60);
+  assert.equal(new DataView(cmd60.buffer).getUint32(1, true), 1);
+  assert.equal(cmd60[5], 0x40);
+  assert.deepEqual(Array.from(cmd60.slice(6)), Array.from(bootId));
+
+  const cmd61 = api.v2EncodeStopSet(2, 7, bootId);
+  assert.equal(cmd61.length, 17);
+  assert.equal(cmd61[0], 0x61);
+  assert.equal(new DataView(cmd61.buffer).getUint32(1, true), 2);
+  assert.equal(new DataView(cmd61.buffer).getUint32(5, true), 7);
+  assert.deepEqual(Array.from(cmd61.slice(9)), Array.from(bootId));
+
+  const ack52 = api.v2EncodeAckResult(7, 3);
+  assert.equal(ack52.length, 9);
+  assert.equal(ack52[0], 0x52);
+  assert.equal(new DataView(ack52.buffer).getUint32(1, true), 7);
+  assert.equal(new DataView(ack52.buffer).getUint32(5, true), 3);
+
+  // Build synthetic 128-byte V2Result record with valid CRC32
+  function buildV2Result({ kind = 2, flags = 1, setId = 7, recSeq = 1, repIndex = 1, startUs = 1000000, endUs = 1500000, meanVelMmS = 620, romMm = 480, propVelMmS = 660, propAccMmS2 = 2400, phase = 1, subKind = 1 }) {
+    const rec = new Uint8Array(128);
+    const dv = new DataView(rec.buffer);
+    rec[0] = 0x47; rec[1] = 0x50; rec[2] = 0x52; rec[3] = 0x32;
+    rec[4] = 2; // version
+    rec[5] = kind;
+    dv.setUint16(6, flags, true);
+    rec.set(bootId, 8);
+    dv.setUint32(0x10, setId, true);
+    dv.setUint32(0x14, recSeq, true);
+    rec.set(bootId, 0x18);
+    dv.setUint32(0x20, repIndex, true);
+    dv.setUint32(0x24, recSeq, true);
+    dv.setUint32(0x30, startUs >>> 0, true);
+    dv.setUint32(0x34, Math.floor(startUs / 4294967296), true);
+    dv.setUint32(0x38, endUs >>> 0, true);
+    dv.setUint32(0x3C, Math.floor(endUs / 4294967296), true);
+    dv.setFloat32(0x40, meanVelMmS, true);
+    dv.setFloat32(0x48, romMm, true);
+    dv.setFloat32(0x4C, propVelMmS, true);
+    dv.setFloat32(0x68, propAccMmS2, true);
+    rec[0x5C] = phase;
+    rec[0x5D] = 1;
+    rec[0x5E] = subKind;
+    dv.setUint32(124, api.v2Crc32(rec, 124), true);
+    return rec;
+  }
+
+  function fragmentD2(seq, rec128, chunkSize = 50) {
+    const frags = [];
+    for (let off = 0; off < rec128.length; off += chunkSize) {
+      const slice = rec128.slice(off, Math.min(rec128.length, off + chunkSize));
+      const f = new Uint8Array(8 + slice.length);
+      const dv = new DataView(f.buffer);
+      f[0] = 0xD2; f[1] = 0x02;
+      dv.setUint32(2, seq, true);
+      dv.setUint16(6, off, true);
+      f.set(slice, 8);
+      frags.push(new DataView(f.buffer));
+    }
+    return frags;
+  }
+
+  // 2. Mock full V2 GATT device (disjoint from V1 SERVICE_UUID)
+  const makeChar = (initialBytes = null, onWrite = null) => {
+    const listeners = [];
+    return {
+      _listeners: listeners,
+      addEventListener(type, fn) { if (type === 'characteristicvaluechanged') listeners.push(fn); },
+      removeEventListener(type, fn) {
+        const idx = listeners.indexOf(fn);
+        if (idx >= 0) listeners.splice(idx, 1);
+      },
+      async startNotifications() {},
+      async readValue() {
+        const b = initialBytes ? new Uint8Array(initialBytes) : new Uint8Array(0);
+        return new DataView(b.buffer);
+      },
+      async writeValueWithResponse(val) { if (onWrite) await onWrite(new Uint8Array(val)); },
+      emit(bytes) {
+        const dv = bytes instanceof DataView ? bytes : new DataView(new Uint8Array(bytes).buffer);
+        listeners.slice().forEach((fn) => fn({ target: { value: dv } }));
+      }
+    };
+  };
+
+  const writes = [];
+  let startBehavior = 'cal_required'; // first test E0 60 06, then fallback 0x40->0x80->E4
+  let cmdChar, setChar, resultChar;
+
+  const capsBytes = new Uint8Array([0xEA, 0x02, 0x02, 0x08, ...bootId, 0xFF, 0x03, 0x00, 0x00, 0x02, 0x01, 0x02, 0x02]);
+  const powerBytes = new Uint8Array([0xEC, 0x01, 0x11, 0x42, 0xF1, 0x0E, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const sessBytes = new Uint8Array([0xE1, 0x02, 0x01, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0, 0]);
+  const calibBytes = new Uint8Array([0xE2, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x06, 0, 0, 0, 0x01, 0, 0]);
+  const initSetBytes = new Uint8Array(20); initSetBytes[0] = 0xE4; initSetBytes[1] = 0x01;
+
+  cmdChar = makeChar(sessBytes, async (bytes) => {
+    writes.push(Array.from(bytes));
+    const op = bytes[0];
+    if (op === 0x06) {
+      queueMicrotask(() => cmdChar.emit([0x86]));
+    } else if (op === 0x69) {
+      queueMicrotask(() => cmdChar.emit([0xE5, 0x01, bytes[1], 0x03, 0x60, 0xEA, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    } else if (op === 0x60) {
+      if (startBehavior === 'cal_required') {
+        queueMicrotask(() => cmdChar.emit([0xE0, 0x60, 0x06]));
+      } else if (startBehavior === 'fallback_80' && bytes[5] === 0x40) {
+        queueMicrotask(() => cmdChar.emit([0xE0, 0x60, 0x09]));
+      } else {
+        const e4 = new Uint8Array(20);
+        const dv = new DataView(e4.buffer);
+        e4[0] = 0xE4; e4[1] = 0x01; e4[2] = 0x02;
+        dv.setUint32(4, 7, true);
+        dv.setUint16(8, new DataView(bytes.buffer).getUint32(1, true) & 0xFFFF, true);
+        queueMicrotask(() => setChar.emit(e4));
+      }
+    }
+  });
+  setChar = makeChar(initSetBytes);
+  resultChar = makeChar();
+  const charMap = new Map([
+    [api.V2_CHR_CMD_UUID, cmdChar],
+    [api.V2_CHR_CAPS_UUID, makeChar(capsBytes)],
+    [api.V2_CHR_SESSION_UUID, makeChar(sessBytes)],
+    [api.V2_CHR_CALIB_UUID, makeChar(calibBytes)],
+    [api.V2_CHR_SET_UUID, setChar],
+    [api.V2_CHR_POWER_UUID, makeChar(powerBytes)],
+    [api.V2_CHR_RESULT_UUID, resultChar],
+    [api.V2_CHR_SAMPLES_UUID, makeChar()]
+  ]);
+
+  let requestedOpts = null;
+  const mockV2Device = {
+    name: 'GPATH_Sensor',
+    addEventListener() {},
+    removeEventListener() {},
+    gatt: {
+      connected: false,
+      async connect() {
+        this.connected = true;
+        return {
+          async getPrimaryService(uuid) {
+            if (uuid === api.V2_SERVICE_UUID) {
+              return {
+                async getCharacteristic(cuuid) {
+                  if (!charMap.has(cuuid)) throw new Error('NotFound ' + cuuid);
+                  return charMap.get(cuuid);
+                }
+              };
+            }
+            const err = new Error('No Services matching UUID ' + uuid);
+            err.name = 'NotFoundError';
+            throw err;
+          }
+        };
+      },
+      disconnect() { this.connected = false; }
+    }
+  };
+  sandbox.navigator.bluetooth = {
+    async requestDevice(opts) { requestedOpts = opts; return mockV2Device; }
+  };
+
+  // Connect via connectPin() -> verifies Bluefy requestDevice filters & V2 handshake
+  await api.connectPin();
+  assert.ok(requestedOpts.filters.some((f) => f.services && f.services.includes(api.V2_SERVICE_UUID)), 'requestDevice must include V2_SERVICE_UUID in filters');
+  assert.ok(requestedOpts.optionalServices.includes(api.V2_SERVICE_UUID), 'optionalServices must include V2_SERVICE_UUID');
+  assert.equal(api.pinProtocolVersion, 2);
+  assert.deepEqual(Array.from(api.v2BootId), Array.from(bootId));
+  assert.equal(els.get('batteryText').textContent, '• 66%');
+  assert.equal(api.zeroing, false, 'V2 connect must be ready immediately without V1 3s zeroing');
+  assert.ok(writes.some((w) => w.length === 1 && w[0] === 0x06), 'Must send 0x06 applicationReady');
+  assert.ok(writes.some((w) => w.length === 2 && w[0] === 0x69 && w[1] === 0x01), 'Must send 0x69 0x01 workout lease');
+
+  // 3. Start set when Pin replies E0 60 06 -> calibration required notice, set does NOT activate
+  els.get('exerciseSelect').value = 'Penkkipunnerrus';
+  els.get('weightInput').value = '100';
+  els.get('targetRepsInput').value = '5';
+  els.get('workoutDate').value = '2026-11-29';
+  await api.startSetOnPin();
+  assert.equal(api.setActive, false, 'E0 60 06 must abort set start');
+  assert.ok(els.get('pinNoticeToastText').textContent.includes('6-sivukalibroinnin'), 'Must show Finnish calibration notice');
+
+  // 4. Start set with mode fallback 0x40 -> E0 60 09 -> 0x80 -> E4 setId=7!
+  startBehavior = 'fallback_80';
+  await api.startSetOnPin();
+  assert.equal(api.setActive, true);
+  assert.equal(api.v2ActiveSetId, 7);
+  assert.ok(writes.some((w) => w[0] === 0x60 && w[5] === 0x80), 'Must fall back to mode 0x80 after E0 60 09');
+
+  // 5. Stream fragmented 0xD2 Rep #1 (concentric + eccentric), duplicate fragment, and Rep #2 (pauseMs!)
+  const rep1Conc = buildV2Result({ kind: 2, setId: 7, recSeq: 1, repIndex: 1, startUs: 1_000_000, endUs: 1_600_000, meanVelMmS: 620, romMm: 480, propVelMmS: 660, propAccMmS2: 2400, phase: 1, subKind: 1 });
+  for (const frag of fragmentD2(1, rep1Conc, 50)) resultChar.emit(frag);
+  // Retransmit exact same record -> must be deduplicated!
+  for (const frag of fragmentD2(1, rep1Conc, 50)) resultChar.emit(frag);
+  await Promise.resolve();
+  assert.equal(api.currentReps.length, 1, 'Rep #1 must be recorded once (deduplicated)');
+  assert.ok(Math.abs(api.currentReps[0].meanVelocity - 0.62) < 1e-3);
+  assert.ok(Math.abs(api.currentReps[0].rangeOfMotionCm - 48.0) < 1e-2);
+  assert.ok(Math.abs(api.currentReps[0].propulsiveVelocity - 0.66) < 1e-3);
+  assert.ok(Math.abs(api.currentReps[0].propulsiveAcceleration - 2.4) < 1e-2);
+  assert.ok(writes.some((w) => w.length === 9 && w[0] === 0x52 && w[1] === 7 && w[5] === 1), 'Must ACK 0xD2 with 0x52');
+
+  const rep1Ecc = buildV2Result({ kind: 2, setId: 7, recSeq: 2, repIndex: 1, startUs: 1_700_000, endUs: 2_500_000, meanVelMmS: 380, romMm: 480, phase: 2, subKind: 0 });
+  for (const frag of fragmentD2(2, rep1Ecc, 64)) resultChar.emit(frag);
+  assert.ok(Math.abs(api.currentReps[0].loweringVelocity - 0.38) < 1e-3);
+
+  advanceMs(1500);
+  const rep2Conc = buildV2Result({ kind: 2, setId: 7, recSeq: 3, repIndex: 2, startUs: 3_000_000, endUs: 3_650_000, meanVelMmS: 560, romMm: 470, propVelMmS: 590, propAccMmS2: 1900, phase: 1, subKind: 1 });
+  for (const frag of fragmentD2(3, rep2Conc, 40)) resultChar.emit(frag);
+  assert.equal(api.currentReps.length, 2);
+  assert.equal(api.currentReps[1].pauseMs, 500, 'Rep #2 pauseMs must reflect exact 500ms gap between eccEndUs (2.5s) and concStartUs (3.0s)');
+
+  // 6. Stop set -> sends 17-byte 0x61 stopSet, saves set
+  await api.stopSetOnPin(true);
+  await Promise.resolve();
+  assert.equal(api.setActive, false);
+  assert.equal(api.v2ActiveSetId, 0);
+  assert.ok(writes.some((w) => w.length === 17 && w[0] === 0x61 && w[5] === 7), 'stopSetOnPin must send 0x61 with setId=7');
+  assert.equal(api.currentSetSaved, true);
+
+  // 7. Disconnect -> sends 0x69 0x02 idle lease release
+  const drainTimers = async (promise) => {
+    let done = false;
+    const p = promise.then(() => { done = true; }, () => { done = true; });
+    for (let i = 0; i < 60 && !done; i++) {
+      for (const t of timers) { if (!t.cleared && t.ms <= 500) { t.cleared = true; t.fn(); } }
+      await Promise.resolve();
+    }
+    return p;
+  };
+  await drainTimers(api.disconnectPin());
+  assert.ok(writes.some((w) => w.length === 2 && w[0] === 0x69 && w[1] === 0x02), 'disconnectPin must release V2 workout lease (0x69 0x02)');
 });
 
 let failed = 0;

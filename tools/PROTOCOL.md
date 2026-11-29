@@ -1,5 +1,82 @@
 # Gpath Pin BLE protocol
 
+This document covers both **V2 (`fw-2.90.8+`, current)** and **V1 (`FW-2.82-BETA`, legacy)** firmwares.
+
+---
+
+## V2 Protocol (`fw-2.90.8+`, ESP-IDF / NimBLE)
+
+Source: Live GATT probing of `GPATH_Sensor` (`E8:3D:C1:23:15:8A`, `2.90.8`, `HW-2.0`, SN `84269`) and analysis of official Gpath v2.2.0 (`versionCode=131`).
+
+- **Advertising:**
+  - `ADV_IND`: 128-bit service UUID `34e06fd6-23c3-47f0-90ea-def5e3d1726e` (no local name).
+  - `SCAN_RSP`: local name `GPATH_Sensor`.
+  - Old V1 service `4fafc201-...` and old Espressif OTA UUID `0x8018` are **removed**.
+- **Security / Pairing:** Standard BLE SMP Just Works (`ConfirmOnly`, encryption). All characteristics except GAP (`0x1800`), GATT (`0x1801`), and `0xEA` Capabilities (`8be196ec-...`) require an encrypted link (`ATT 0x05` when unpaired).
+- **Primary V2 Service:** `34e06fd6-23c3-47f0-90ea-def5e3d1726e`
+- **NEVER write to V2 OTA Service:** `46af04dc-f4af-47e4-8d5e-d098702563bc` or send opcodes `0x70..0x76`.
+
+### V2 Characteristics
+
+| UUID | Props | Packet | Purpose |
+|---|---|---|---|
+| `58775354-81ea-446c-a90f-962564dc1225` | Read, Write, Notify | `0x86`, `0xE0`, `0xE3`, `0xE5`, `0xE6`, `0xEB` | Command channel & command replies |
+| `918ffb4b-d399-472f-b81f-f77f653a89bd` | Read, Notify | `0xE1` (20B) | Session status (`u16@2` connSeq, `u8@4` state, `u8@17` calibration record state) |
+| `5dfec28f-e5e4-4993-801a-2c84133c222b` | Read, Notify | `0xE2` (20B) | Calibration status (`u64@4` calId, `u8@12` stage, `u8@13` pose, `u8@17` flags) |
+| `c88ee236-08ae-48a4-b320-e928174d919c` | Read, Notify | `0xE4` (20B) | Measurement / active set status (`u8@2` state, `u32@4` setId, `u16@8` reqId) |
+| `58e5c291-a7b2-4f17-9289-5e6b21db742e` | Notify | `0xD2` frags | Reassembled 128-byte `V2Result` records (live reps) |
+| `fcb733ab-655b-4310-9318-1b7454d5724d` | Read, Notify | `0xE6` (20B) | Link health (`u16@10` MTU) |
+| `38cf7f0b-4c79-47c5-9fd5-afbd8087872f` | Read, Notify | `0xEB` (20B) | Transfer status |
+| `d8a1fb32-0f18-46ed-a6bd-1d807c8a1153` | Notify | `0xD0` frags | High-rate raw sample record stream |
+| `8be196ec-bcd9-4fc5-a5a4-e583742c87cc` | Read | `0xEA` (20B) | Capabilities (`bytes[4..11]` = 8-byte `bootId`, `u32@12` featureMask); readable unpaired |
+| `be23f205-36ab-4eb7-9b5f-2a173853bbae` | Read, Notify | `0xEC` (20B) | Power status (`u8@2` flags, `u8@3` battery %, `u16@4` mV) |
+
+Standard services also present: `0x180a` (Device Info: `0x2a26` `"2.90.8"`, `0x2a27` `"HW-2.0"`), `0x180f` (Battery Service: `0x2a19`).
+
+### V2 Commands (`58775354-...`, Write with Response)
+
+| Opcode | Length | Format (little-endian) | Reply / Effect |
+|---|---|---|---|
+| `0x06` | 1 B | `[0x06]` | Application-ready / awake handshake → `0x86` (1 B). **Required before `0x69` and `0x60`.** |
+| `0x41` | 1 B | `[0x41]` | Read training settings → `0xE3` (15 B, `f32@7`/`f32@11` min rep distance in mm, default 50 mm). |
+| `0x52` | 9 B | `[0x52, setId(u32), recSeq(u32)]` | Acknowledge received `0xD2` result record. |
+| `0x54` | 1 B | `[0x54]` | Link health query → `0xE6` (20 B). |
+| `0x60` | 14 B | `[0x60, reqId(u32), modeFlags(u8), bootId(8B)]` | Start set. `modeFlags`: `0x40` (v3), fallback `0x80` (v2) or `0x00` (v1) on `E0 60 09`. `bootId` is raw `0xEA[4..11]`. Replies with `0xE4` (`setId != 0`). |
+| `0x61` | 17 B | `[0x61, reqId(u32), setId(u32), bootId(8B)]` | Stop active set. |
+| `0x64` | 1 B | `[0x64]` | Transfer status query → `0xEB` (20 B). |
+| `0x69` | 2 B | `[0x69, appContext(u8)]` | App context lease (`0x01` = workout, 60 s lease; `0x02` = idle) → `0xE5` (20 B, `u32@4` lease ms). Renew every ~25 s during workout. |
+
+Error replies have format `[0xE0, opcode, status]` (3 B):
+- `0x03`: Not ready / busy (send `0x06` first, or retry).
+- `0x06`: Calibration required (after migrating from V1 to `fw-2.90.8`, the Pin requires a one-time 6-face calibration in the official Gpath app).
+- `0x09`: Invalid parameter / `bootId` mismatch / unsupported mode flag / no active set.
+
+### V2 Live Rep Results (`0xD2`, 128 bytes reassembled)
+
+Each notification fragment has header `[0xD2, 0x02, seq(u32 LE), offset(u16 LE), payload...]`. Reassemble to 128 bytes and verify IEEE 802.3 CRC32 over bytes `0..123` against `u32@124`:
+
+| Offset | Type | Meaning |
+|---|---|---|
+| `0x04` | `u8` | Version (`2`) |
+| `0x05` | `u8` | Kind (`1` = phase start, `2` = phase complete, `3` = set summary) |
+| `0x06` | `u16` | Flags (`bit 0` = valid completed phase) |
+| `0x10` | `u32` | `setId` |
+| `0x14` | `u32` | `recSeq` (used in `0x52` ACK) |
+| `0x20` | `u32` | `repIndex` |
+| `0x30` | `u64` | Phase start timestamp (µs) |
+| `0x38` | `u64` | Phase end timestamp (µs) |
+| `0x40` | `f32` | Mean velocity in mm/s (`÷ 1000` → m/s) |
+| `0x48` | `f32` | Range of motion in mm (`÷ 10` → cm) |
+| `0x4C` | `f32` | Propulsive velocity in mm/s (`÷ 1000` → m/s, valid when `subKind@0x5E == 1`) |
+| `0x5C` | `u8` | Phase (`1` = concentric, `2` = eccentric / lowering) |
+| `0x5E` | `u8` | Sub-kind (`1` = propulsive metrics present) |
+| `0x68` | `f32` | Propulsive acceleration in mm/s² (`÷ 1000` → m/s², valid when `subKind@0x5E == 1` and non-zero) |
+| `0x7C` | `u32` | IEEE CRC32 over bytes `0x00..0x7B` |
+
+---
+
+## V1 Protocol (`FW-2.82-BETA`, legacy)
+
 Source: Android btsnoop captures of the official app (`com.getgpath.gpath`) on 2026-10-28, cross-verified against the raw 80 Hz trace (`0xA4`) sent by the Pin after each set.
 Device: `GPATH_Sensor`, model `GPATH-2000-BETA`, `FW-2.82-BETA`, `HW-2.0`, ESP32-based (`E8:3D:C1:23:15:8A`).
 
