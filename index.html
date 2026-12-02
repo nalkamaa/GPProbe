@@ -1351,6 +1351,33 @@
     let v2CalibrationValid = null; // true / false / null
     let v2LastLeaseAt = 0;
     let v2LastSeenSetId = 0;
+    let v2Diag = null;
+    function v2ResetDiag() {
+      v2Diag = { ready86At: 0, lease: '', sess: '', set: '', cal: '', xfer: '', subFail: [], writeErr: '', e0: [] };
+    }
+    v2ResetDiag();
+    function v2NoteWriteErr(arr, err) {
+      const op = arr && arr.length ? '0x' + arr[0].toString(16) : '?';
+      const msg = err === 'timeout' ? 'timeout' : (err && (err.name || err.message) ? (err.name || err.message) : String(err));
+      v2Diag.writeErr = `${op}:${msg}`;
+      if (typeof logBleDiag === 'function') logBleDiag('write-err', `Kirjoitus ${op} epäonnistui: ${err && err.message ? err.message : msg}`);
+    }
+    // Compact one-line V2 state summary shown in the start-failure notice (visible in screenshots)
+    function v2DiagSummary() {
+      const d = v2Diag;
+      const parts = [
+        '86=' + (d.ready86At ? 'ok' : 'EI'),
+        'lease=' + (d.lease || 'EI'),
+        'sess=' + (d.sess || '-'),
+        'set=' + (d.set || '-'),
+        'cal=' + (d.cal || '-')
+      ];
+      if (d.xfer) parts.push('xfer=' + d.xfer);
+      if (d.subFail.length) parts.push('tilaus-virhe=' + d.subFail.join(','));
+      if (d.writeErr) parts.push('write=' + d.writeErr);
+      if (d.e0.length) parts.push('E0=' + d.e0.slice(-4).join(','));
+      return parts.join(' · ');
+    }
     const v2DiagLastHex = {};
     function v2HexOf(dv) {
       if (!dv) return '';
@@ -1417,6 +1444,7 @@
       if (!toast || !txt) return;
       if (!msg) { toast.classList.add('hidden'); txt.textContent = ''; return; }
       txt.textContent = msg;
+      txt.style.whiteSpace = 'pre-line';
       toast.classList.remove('hidden');
       if (ms > 0) {
         pinNoticeTimerId = setTimeout(() => {
@@ -2011,9 +2039,16 @@
           const op = (pinProtocolVersion === 2 && dataChar.writeValueWithResponse)
             ? dataChar.writeValueWithResponse(arr)
             : (dataChar.writeValue ? dataChar.writeValue(arr) : dataChar.writeValueWithResponse(arr));
-          await Promise.race([op, sleep(timeoutMs)]);
+          let settled = false;
+          const tracked = Promise.resolve(op).then(
+            () => { settled = true; },
+            (e) => { settled = true; console.warn('BLE write warning:', e); if (pinProtocolVersion === 2) v2NoteWriteErr(arr, e); }
+          );
+          await Promise.race([tracked, sleep(timeoutMs)]);
+          if (!settled && pinProtocolVersion === 2) v2NoteWriteErr(arr, 'timeout');
         } catch (e) {
           console.warn('BLE write warning:', e);
+          if (pinProtocolVersion === 2) v2NoteWriteErr(arr, e);
         }
       });
       return writeChain;
@@ -2530,6 +2565,7 @@
         } catch (err) {
           try { chr.removeEventListener('characteristicvaluechanged', fn); } catch {}
           if (attempt >= maxAttempts) {
+            if (v2Diag) v2Diag.subFail.push(label);
             logBleDiag('v2-sub-warn', `Ilmoitusten tilaus epäonnistui (${label}): ${err && err.message ? err.message : err}`);
             return false;
           }
@@ -2547,6 +2583,7 @@
     async function openV2GattSession(server, v2Service) {
       pinProtocolVersion = 2;
       v2ClearBindings();
+      v2ResetDiag();
       v2CalibrationValid = null;
       v2LastConcStartUs = 0;
       v2LastEccEndUs = 0;
@@ -2563,8 +2600,9 @@
       const powerChar = await getOptChar(V2_CHR_POWER_UUID);
       const resultChar = await getOptChar(V2_CHR_RESULT_UUID);
       const samplesChar = await getOptChar(V2_CHR_SAMPLES_UUID);
+      const transferChar = await getOptChar(V2_CHR_TRANSFER_UUID);
 
-      v2Chars = { cmd: cmdChar, caps: capsChar, session: sessionChar, calib: calibChar, set: setChar, power: powerChar, result: resultChar, samples: samplesChar };
+      v2Chars = { cmd: cmdChar, caps: capsChar, session: sessionChar, calib: calibChar, set: setChar, power: powerChar, result: resultChar, samples: samplesChar, transfer: transferChar };
       dataChar = cmdChar;
 
       // Read 0xEA Capabilities first (readable even before iOS pairing prompt)
@@ -2586,6 +2624,7 @@
       await v2SubscribeChar(powerChar, 'power', 1);
       await v2SubscribeChar(resultChar, 'result', 2);
       await v2SubscribeChar(samplesChar, 'samples', 1);
+      await v2SubscribeChar(transferChar, 'transfer', 1);
 
       // Read initial states (after pairing/encryption is established)
       if (!v2BootId) {
@@ -2607,6 +2646,8 @@
       }
       const sess = v2ParseSessionStatus(await v2ReadOptional(sessionChar));
       const calib = v2ParseCalibrationStatus(await v2ReadOptional(calibChar));
+      if (sess) v2Diag.sess = `0x${sess.sessionState.toString(16)}/c${sess.calRecordState}`;
+      if (calib) v2Diag.cal = `st${calib.stage}/f0x${calib.flags.toString(16)}/${calib.hasValidCalibration ? 'ok' : 'EI'}`;
       if (calib) {
         v2CalibrationValid = calib.hasValidCalibration;
       } else if (sess) {
@@ -2616,6 +2657,7 @@
       // Adopt only a set that is really running (state 0x02); a finished set keeps its old setId in 0xE4
       if (curSet && curSet.setId > 0 && curSet.state === 0x02) v2ActiveSetId = curSet.setId;
       if (curSet && curSet.setId > 0) v2LastSeenSetId = curSet.setId;
+      if (curSet) v2Diag.set = `0x${curSet.state.toString(16)}/#${curSet.setId}`;
       if (sess) logBleDiag('v2-conn', `session state=0x${sess.sessionState.toString(16)} cal=${sess.calRecordState}; set state=${curSet ? '0x' + curSet.state.toString(16) + ' id=' + curSet.setId : '-'}`);
 
       // Mandatory V2 application-ready handshake (0x06 -> 0x86) + workout lease (0x69 0x01 -> 0xE5)
@@ -2686,7 +2728,7 @@
       }
 
       // 0x03 = not ready / busy (e.g. previous set still finalizing). Retry with growing backoff.
-      const V2_BUSY_BACKOFF_MS = [300, 700, 1200, 2000];
+      const V2_BUSY_BACKOFF_MS = [300, 800, 1500];
       let busyRetries = 0;
       for (let i = v2StartModeIdx; i < V2_START_MODE_FLAGS.length; ) {
         const modeByte = V2_START_MODE_FLAGS[i];
@@ -2724,6 +2766,10 @@
                 await sw;
                 v2ActiveSetId = 0;
               }
+              // Query transfer status (unsent result records can block a new set)
+              const xw = v2WaitForEvent((e) => e.kind === 'eb', 800);
+              await writeBytes(new Uint8Array([V2_CMD_TRANSFER_STAT]));
+              await xw;
               const iw = v2WaitForEvent((e) => e.kind === 'e5', 1000);
               await writeBytes(new Uint8Array([V2_CMD_APP_CONTEXT, V2_APP_CTX_IDLE]));
               await iw;
@@ -2741,6 +2787,14 @@
           }
           if (res.status === 0x09 && i + 1 < V2_START_MODE_FLAGS.length) {
             i++;
+            continue;
+          }
+          if (res.status === 0x03 && i + 1 < V2_START_MODE_FLAGS.length) {
+            // Still busy in this mode: the mode may need setup we don't send -> try the older mode flags once each
+            logBleDiag('v2-busy', `Pin varattu tilassa 0x${modeByte.toString(16)}, kokeillaan tilaa 0x${V2_START_MODE_FLAGS[i + 1].toString(16)}`);
+            busyRetries = V2_BUSY_BACKOFF_MS.length;
+            i++;
+            await sleep(300);
             continue;
           }
           return { ok: false, reason: res.status === 0x03 ? 'busy' : 'cmd_error', status: res.status };
@@ -2960,10 +3014,12 @@
           stopAudioKeepWarm();
           if (res.reason === 'calibration_required') {
             showPinNotice('Gpath Pin vaatii 6-sivukalibroinnin virallisessa Gpath-sovelluksessa fw-2.90.8-päivityksen jälkeen ennen sarjaa.', 8000);
-          } else if (res.reason === 'busy') {
-            showPinNotice('Pin on vielä varattu (edellinen sarja käsittelyssä). Odota hetki ja paina Aloita uudelleen.', 5000);
           } else {
-            showPinNotice(`Sarjan aloitus epäonnistui (V2: ${res.reason}${res.status !== undefined ? ' 0x' + res.status.toString(16) : ''})`, 5000);
+            const head = res.reason === 'busy'
+              ? 'Pin ei ole valmis aloittamaan sarjaa (E0 60 03).'
+              : `Sarjan aloitus epäonnistui (V2: ${res.reason}${res.status !== undefined ? ' 0x' + res.status.toString(16) : ''}).`;
+            logBleDiag('v2-summary', v2DiagSummary());
+            showPinNotice(`${head}\n${v2DiagSummary()}`, 20000);
           }
           updateHeaderStatus();
           renderLiveSet();
@@ -3469,6 +3525,7 @@
 
       // 0x86: V2 application-ready ACK (1 byte)
       if (dv.byteLength === 1 && b0 === 0x86) {
+        v2Diag.ready86At = Date.now();
         v2NotifyWaiters({ kind: 'ready86' });
         return;
       }
@@ -3478,6 +3535,8 @@
         const opcode = dv.getUint8(1);
         const status = dv.getUint8(2);
         logBleDiag('v2-e0', v2HexOf(dv));
+        v2Diag.e0.push(`${opcode.toString(16)}:${status.toString(16).padStart(2, '0')}`);
+        if (v2Diag.e0.length > 8) v2Diag.e0.shift();
         v2NotifyWaiters({ kind: 'e0', opcode, status });
         return;
       }
@@ -3485,7 +3544,16 @@
       // 0xE5: V2 AppContext lease reply
       if (b0 === 0xE5 && dv.byteLength >= 8) {
         v2DiagPacket('e5', dv);
+        v2Diag.lease = `0x${dv.getUint8(3).toString(16)}/${Math.round(dv.getUint32(4, true) / 1000)}s`;
         v2NotifyWaiters({ kind: 'e5', ctx: dv.getUint8(2), flags: dv.getUint8(3), leaseMs: dv.getUint32(4, true) });
+        return;
+      }
+
+      // 0xEB: V2 transfer status (pending result records)
+      if (b0 === 0xEB) {
+        v2DiagPacket('eb', dv);
+        v2Diag.xfer = v2HexOf(new DataView(dv.buffer, dv.byteOffset, Math.min(dv.byteLength, 12)));
+        v2NotifyWaiters({ kind: 'eb' });
         return;
       }
 
@@ -3502,6 +3570,7 @@
       if (b0 === 0xE1) {
         v2DiagPacket('e1', dv);
         const sess = v2ParseSessionStatus(dv);
+        if (sess) v2Diag.sess = `0x${sess.sessionState.toString(16)}/c${sess.calRecordState}`;
         if (sess && v2CalibrationValid === null) {
           v2CalibrationValid = sess.calRecordState !== 0;
         }
@@ -3510,7 +3579,9 @@
 
       // 0xE2: V2 Calibration status
       if (b0 === 0xE2) {
+        v2DiagPacket('e2', dv);
         const cal = v2ParseCalibrationStatus(dv);
+        if (cal) v2Diag.cal = `st${cal.stage}/f0x${cal.flags.toString(16)}/${cal.hasValidCalibration ? 'ok' : 'EI'}`;
         if (cal) v2CalibrationValid = cal.hasValidCalibration;
         return;
       }
@@ -3521,6 +3592,7 @@
         const st = v2ParseSetStatus(dv);
         if (st) {
           if (st.setId > 0) v2LastSeenSetId = st.setId;
+          v2Diag.set = `0x${st.state.toString(16)}/#${st.setId}`;
           if (st.setId > 0 && st.state === 0x02) v2ActiveSetId = st.setId;
           else if (st.setId > 0 && st.setId === v2ActiveSetId && st.state !== 0x02) v2ActiveSetId = 0;
           v2NotifyWaiters({ kind: 'e4', ...st });

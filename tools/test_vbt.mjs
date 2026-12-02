@@ -2636,6 +2636,8 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
         queueMicrotask(() => cmdChar.emit([0xE0, 0x60, 0x06]));
       } else if (startBehavior === 'fallback_80' && bytes[5] === 0x40) {
         queueMicrotask(() => cmdChar.emit([0xE0, 0x60, 0x09]));
+      } else if (startBehavior === 'busy_80' && bytes[5] === 0x80) {
+        queueMicrotask(() => cmdChar.emit([0xE0, 0x60, 0x03]));
       } else {
         const e4 = new Uint8Array(20);
         const dv = new DataView(e4.buffer);
@@ -2748,6 +2750,30 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   assert.equal(api.v2ActiveSetId, 0);
   assert.ok(writes.some((w) => w.length === 17 && w[0] === 0x61 && w[5] === 7), 'stopSetOnPin must send 0x61 with setId=7');
   assert.equal(api.currentSetSaved, true);
+
+  // 6b. Persistent E0 60 03 (busy) in mode 0x80 -> retries, escalation (0x61 stale stop, 0x64, 0x69 0x02), then mode 0x00
+  const drainAllTimers = async (promise) => {
+    let done = false;
+    const p = promise.then(() => { done = true; }, () => { done = true; });
+    for (let i = 0; i < 400 && !done; i++) {
+      for (let k = 0; k < 30; k++) await Promise.resolve();
+      // Fire only the shortest pending timer, after microtasks (BLE replies) have settled
+      const pending = timers.filter((t) => !t.cleared).sort((a, b) => a.ms - b.ms);
+      if (pending.length) { pending[0].cleared = true; pending[0].fn(); }
+    }
+    return p;
+  };
+  startBehavior = 'busy_80';
+  writes.length = 0;
+  await drainAllTimers(api.startSetOnPin());
+  assert.equal(api.setActive, true, 'Persistent busy in 0x80 must fall back to mode 0x00 and start the set');
+  assert.equal(writes.filter((w) => w[0] === 0x60 && w[5] === 0x80).length, 4, 'Mode 0x80: first try + 3 busy retries');
+  assert.ok(writes.some((w) => w.length === 17 && w[0] === 0x61 && w[5] === 7), 'Busy escalation must stop the last seen setId');
+  assert.ok(writes.some((w) => w.length === 1 && w[0] === 0x64), 'Busy escalation must query transfer status (0x64)');
+  assert.ok(writes.some((w) => w.length === 2 && w[0] === 0x69 && w[1] === 0x02), 'Busy escalation must reset the app context lease');
+  assert.ok(writes.some((w) => w[0] === 0x60 && w[5] === 0x00), 'Must try mode 0x00 after persistent busy');
+  await api.stopSetOnPin(true);
+  await Promise.resolve();
 
   // 7. Disconnect -> sends 0x69 0x02 idle lease release
   const drainTimers = async (promise) => {
