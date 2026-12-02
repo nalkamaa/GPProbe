@@ -2638,6 +2638,12 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
         queueMicrotask(() => cmdChar.emit([0xE0, 0x60, 0x09]));
       } else if (startBehavior === 'busy_80' && bytes[5] === 0x80) {
         queueMicrotask(() => cmdChar.emit([0xE0, 0x60, 0x03]));
+      } else if (startBehavior === 'slow_start') {
+        // Pin zeroes ~3.5 s before replying with a NEW setId in a non-idle state (not 0x02, reqId not echoed)
+        const e4 = new Uint8Array(20);
+        e4[0] = 0xE4; e4[1] = 0x01; e4[2] = 0x01;
+        new DataView(e4.buffer).setUint32(4, 8, true);
+        sandbox.setTimeout(() => setChar.emit(e4), 3500);
       } else {
         const e4 = new Uint8Array(20);
         const dv = new DataView(e4.buffer);
@@ -2772,6 +2778,14 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   assert.ok(writes.some((w) => w.length === 1 && w[0] === 0x64), 'Busy escalation must query transfer status (0x64)');
   assert.ok(writes.some((w) => w.length === 2 && w[0] === 0x69 && w[1] === 0x02), 'Busy escalation must reset the app context lease');
   assert.ok(writes.some((w) => w[0] === 0x60 && w[5] === 0x00), 'Must try mode 0x00 after persistent busy');
+  await api.stopSetOnPin(true);
+  await Promise.resolve();
+
+  // 6c. Slow start reply (3.5 s zeroing, new setId, state 0x01) must still start the set
+  startBehavior = 'slow_start';
+  await drainAllTimers(api.startSetOnPin());
+  assert.equal(api.setActive, true, 'Start reply after 3.5 s must be accepted (wait is 6 s)');
+  assert.equal(api.v2ActiveSetId, 8);
   await api.stopSetOnPin(true);
   await Promise.resolve();
 
