@@ -1318,7 +1318,7 @@
     const V2_RESULT_MAGIC      = 0xD2;
     const V2_RESULT_VERSION    = 0x02;
     const V2_RESULT_SIZE       = 128;
-    const V2_BUILD_TAG         = 'v2-r2';
+    const V2_BUILD_TAG         = 'v2-r3';
 
     // --- Storage Keys ---
     const KEY_EXERCISES = 'gpath_exercises_v1';
@@ -2189,15 +2189,18 @@
     }
 
     // Paced, bounded ACK (0x52) discovery for 0xD2 records.
-    // All candidates are <= 17 B (5, 9, or 13 B) to stay safely under Bluefy's 20 B ATT write limit.
-    // Legacy keys from older builds ('gpath_v2_ackfmt' with 21 B f4, 'gpath_v2_ackcand2') are purged.
-    const KEY_V2_ACK_CAND = 'gpath_v2_ackcand3';
+    // All candidates are 9 B or 13 B (<= 17 B, safely under Bluefy's 20 B ATT write limit).
+    // 2026-12-02 live log proved: 5 B -> E0 52 02, 17 B -> E0 52 02, 21 B -> ATT write err 2,
+    // and all 9 B pairs solely from rec.raw[0x00..0x2C]+fragSeq -> E0 52 09.
+    // Legacy keys ('gpath_v2_ackfmt', 'gpath_v2_ackcand2', 'gpath_v2_ackcand3') are purged.
+    const KEY_V2_ACK_CAND = 'gpath_v2_ackcand4';
     const KEY_V2_STOP_FMT = 'gpath_v2_stopfmt';
     const V2_ACK_MAX_TRIES_PER_REC = 3;
     function v2PurgeLegacyStorage() {
       try {
         localStorage.removeItem('gpath_v2_ackfmt');
         localStorage.removeItem('gpath_v2_ackcand2');
+        localStorage.removeItem('gpath_v2_ackcand3');
       } catch {}
     }
     v2PurgeLegacyStorage();
@@ -2212,34 +2215,46 @@
       for (let i = 0; i < vals.length; i++) dv.setUint32(1 + 4 * i, (vals[i] || 0) >>> 0, true);
       return buf;
     }
+    function v2PackAckHdr4(b1, b2, b3, b4, tailU32) {
+      const buf = new Uint8Array(9);
+      const dv = new DataView(buf.buffer);
+      buf[0] = V2_CMD_ACK_RESULT;
+      buf[1] = b1 & 0xFF; buf[2] = b2 & 0xFF; buf[3] = b3 & 0xFF; buf[4] = b4 & 0xFF;
+      dv.setUint32(5, (tailU32 || 0) >>> 0, true);
+      return buf;
+    }
     const V2_ACK_CANDS = [
-      // 9 B priority candidates (fw-2.90.8 accepts 9 B length; 17 B -> E0 52 02; 21 B -> ATT write err 2)
-      { id: 'recSeq+sess',    usesReq: false, fields: (r) => [v2ReadRecU32(r, 0x14), v2ReadRecU32(r, 0x10)] },
-      { id: 'req+recSeq',     usesReq: true,  fields: (r, req) => [req, v2ReadRecU32(r, 0x14)] },
-      { id: 'req+frag',       usesReq: true,  fields: (r, req) => [req, (r.fragSeq || 0) >>> 0] },
-      { id: 'eb8+recSeq',     usesReq: false, fields: (r) => v2EbStreamId > 0 ? [v2EbStreamId, v2ReadRecU32(r, 0x14)] : null },
-      { id: 'recSeq+eb8',     usesReq: false, fields: (r) => v2EbStreamId > 0 ? [v2ReadRecU32(r, 0x14), v2EbStreamId] : null },
-      { id: 'eb4+frag',       usesReq: false, fields: (r) => v2EbSessId > 0 ? [v2EbSessId, (r.fragSeq || 0) >>> 0] : null },
-      { id: 'frag+eb4',       usesReq: false, fields: (r) => v2EbSessId > 0 ? [(r.fragSeq || 0) >>> 0, v2EbSessId] : null },
-      { id: 'e4Set+recSeq',   usesReq: false, fields: (r) => (v2ActiveSetId || v2LastSeenSetId) > 0 ? [v2ActiveSetId || v2LastSeenSetId, v2ReadRecU32(r, 0x14)] : null },
-      { id: 'e1Sess+recSeq',  usesReq: false, fields: (r) => v2E1SessionSeq > 0 ? [v2E1SessionSeq, v2ReadRecU32(r, 0x14)] : null },
-      { id: 'e1Conn+recSeq',  usesReq: false, fields: (r) => v2E1ConnSeq > 0 ? [v2E1ConnSeq, v2ReadRecU32(r, 0x14)] : null },
-      { id: 'sess+win',       usesReq: false, fields: (r) => [v2ReadRecU32(r, 0x10), v2ReadRecU32(r, 0x24)] },
-      { id: 'sess+rep',       usesReq: false, fields: (r) => [v2ReadRecU32(r, 0x10), v2ReadRecU32(r, 0x20)] },
-      { id: '0x08+recSeq',    usesReq: false, fields: (r) => [v2ReadRecU32(r, 0x08), v2ReadRecU32(r, 0x14)] },
-      { id: '0x0c+recSeq',    usesReq: false, fields: (r) => [v2ReadRecU32(r, 0x0C), v2ReadRecU32(r, 0x14)] },
-      { id: '0x18+recSeq',    usesReq: false, fields: (r) => [v2ReadRecU32(r, 0x18), v2ReadRecU32(r, 0x14)] },
-      { id: '0x1c+recSeq',    usesReq: false, fields: (r) => [v2ReadRecU32(r, 0x1C), v2ReadRecU32(r, 0x14)] },
-      { id: 'sess+recSeq',    usesReq: false, fields: (r) => [v2ReadRecU32(r, 0x10), v2ReadRecU32(r, 0x14)] },
-      // 13 B candidates
-      { id: 'req+sess+recSeq', usesReq: true,  fields: (r, req) => [req, v2ReadRecU32(r, 0x10), v2ReadRecU32(r, 0x14)] },
-      { id: 'req+eb8+recSeq',  usesReq: true,  fields: (r, req) => v2EbStreamId > 0 ? [req, v2EbStreamId, v2ReadRecU32(r, 0x14)] : null },
-      { id: 'req+recSeq+sess', usesReq: true,  fields: (r, req) => [req, v2ReadRecU32(r, 0x14), v2ReadRecU32(r, 0x10)] },
-      { id: 'sess+recSeq+win', usesReq: false, fields: (r) => [v2ReadRecU32(r, 0x10), v2ReadRecU32(r, 0x14), v2ReadRecU32(r, 0x24)] },
-      // 5 B candidates
-      { id: 'recSeq',         usesReq: false, fields: (r) => [v2ReadRecU32(r, 0x14)] },
-      { id: 'frag',           usesReq: false, fields: (r) => [(r.fragSeq || 0) >>> 0] },
-      { id: 'sess',           usesReq: false, fields: (r) => [v2ReadRecU32(r, 0x10)] }
+      // Priority 9 B (1 + 8 B) untested candidates
+      { id: 'eb8+recSeq',    usesReq: false, enc: (r) => v2EbStreamId > 0 ? v2PackU32s(0x52, [v2EbStreamId, v2ReadRecU32(r, 0x14)]) : null },
+      { id: 'recSeq+eb8',    usesReq: false, enc: (r) => v2EbStreamId > 0 ? v2PackU32s(0x52, [v2ReadRecU32(r, 0x14), v2EbStreamId]) : null },
+      { id: 'eb4+eb8',       usesReq: false, enc: () => (v2EbSessId > 0 && v2EbStreamId > 0) ? v2PackU32s(0x52, [v2EbSessId, v2EbStreamId]) : null },
+      { id: 'eb8+eb4',       usesReq: false, enc: () => (v2EbSessId > 0 && v2EbStreamId > 0) ? v2PackU32s(0x52, [v2EbStreamId, v2EbSessId]) : null },
+      { id: 'req+recSeq',    usesReq: true,  enc: (r, req) => v2PackU32s(0x52, [req, v2ReadRecU32(r, 0x14)]) },
+      { id: 'req+frag',      usesReq: true,  enc: (r, req) => v2PackU32s(0x52, [req, (r.fragSeq || 0) >>> 0]) },
+      { id: 'recSeq+crc',    usesReq: false, enc: (r) => v2PackU32s(0x52, [v2ReadRecU32(r, 0x14), v2ReadRecU32(r, 0x7C)]) },
+      { id: 'crc+recSeq',    usesReq: false, enc: (r) => v2PackU32s(0x52, [v2ReadRecU32(r, 0x7C), v2ReadRecU32(r, 0x14)]) },
+      { id: 'e1Sess+recSeq', usesReq: false, enc: (r) => v2E1SessionSeq > 0 ? v2PackU32s(0x52, [v2E1SessionSeq, v2ReadRecU32(r, 0x14)]) : null },
+      { id: 'recSeq+e1Sess', usesReq: false, enc: (r) => v2E1SessionSeq > 0 ? v2PackU32s(0x52, [v2ReadRecU32(r, 0x14), v2E1SessionSeq]) : null },
+      { id: 'e1Conn+recSeq', usesReq: false, enc: (r) => v2E1ConnSeq > 0 ? v2PackU32s(0x52, [v2E1ConnSeq, v2ReadRecU32(r, 0x14)]) : null },
+      { id: 's2+recSeq',     usesReq: false, enc: (r) => v2PackU32s(0x52, [2, v2ReadRecU32(r, 0x14)]) },
+      { id: 's1+recSeq',     usesReq: false, enc: (r) => v2PackU32s(0x52, [1, v2ReadRecU32(r, 0x14)]) },
+      { id: 's0+recSeq',     usesReq: false, enc: (r) => v2PackU32s(0x52, [0, v2ReadRecU32(r, 0x14)]) },
+      { id: 'recSeq+s2',     usesReq: false, enc: (r) => v2PackU32s(0x52, [v2ReadRecU32(r, 0x14), 2]) },
+      { id: '0x04+recSeq',   usesReq: false, enc: (r) => v2PackU32s(0x52, [v2ReadRecU32(r, 0x04), v2ReadRecU32(r, 0x14)]) },
+      { id: 'recSeq+0x04',   usesReq: false, enc: (r) => v2PackU32s(0x52, [v2ReadRecU32(r, 0x14), v2ReadRecU32(r, 0x04)]) },
+      { id: '0x60+recSeq',   usesReq: false, enc: (r) => v2PackU32s(0x52, [v2ReadRecU32(r, 0x60), v2ReadRecU32(r, 0x14)]) },
+      { id: 'recSeq+0x60',   usesReq: false, enc: (r) => v2PackU32s(0x52, [v2ReadRecU32(r, 0x14), v2ReadRecU32(r, 0x60)]) },
+      // Mixed-width 9 B headers
+      { id: 'b2k+recSeq',    usesReq: false, enc: (r) => v2PackAckHdr4(0x02, r.kind || 0, 0x00, 0x00, v2ReadRecU32(r, 0x14)) },
+      { id: 'b2s+recSeq',    usesReq: false, enc: (r) => { const s = v2ReadRecU32(r, 0x10) & 0xFFFF; return v2PackAckHdr4(0x02, 0x00, s & 0xFF, (s >>> 8) & 0xFF, v2ReadRecU32(r, 0x14)); } },
+      { id: 'bd2+recSeq',    usesReq: false, enc: (r) => v2PackAckHdr4(0xD2, 0x02, 0x00, 0x00, v2ReadRecU32(r, 0x14)) },
+      { id: 'startUs',       usesReq: false, enc: (r) => { if (!r || !r.raw || r.raw.byteLength < 0x38) return null; const b = new Uint8Array(9); b[0] = 0x52; b.set(r.raw.subarray(0x30, 0x38), 1); return b; } },
+      // Priority 13 B (1 + 12 B) candidates
+      { id: 'recSeq+boot',     usesReq: false, enc: (r) => { if (!v2BootId || v2BootId.length !== 8) return null; const b = new Uint8Array(13); b[0] = 0x52; new DataView(b.buffer).setUint32(1, v2ReadRecU32(r, 0x14), true); b.set(v2BootId, 5); return b; } },
+      { id: 'boot+recSeq',     usesReq: false, enc: (r) => { if (!v2BootId || v2BootId.length !== 8) return null; const b = new Uint8Array(13); b[0] = 0x52; b.set(v2BootId, 1); new DataView(b.buffer).setUint32(9, v2ReadRecU32(r, 0x14), true); return b; } },
+      { id: 'req+sess+recSeq', usesReq: true,  enc: (r, req) => v2PackU32s(0x52, [req, v2ReadRecU32(r, 0x10), v2ReadRecU32(r, 0x14)]) },
+      { id: 'req+eb8+recSeq',  usesReq: true,  enc: (r, req) => v2EbStreamId > 0 ? v2PackU32s(0x52, [req, v2EbStreamId, v2ReadRecU32(r, 0x14)]) : null },
+      { id: 'sess+recSeq+crc', usesReq: false, enc: (r) => v2PackU32s(0x52, [v2ReadRecU32(r, 0x10), v2ReadRecU32(r, 0x14), v2ReadRecU32(r, 0x7C)]) }
     ];
     function v2AckCandLabel(c) { return c ? c.id : '?'; }
     const v2Ack = {
@@ -2278,14 +2293,12 @@
     let v2WriteErrCount = 0;
     function v2EncodeAckCand(rec, cand, reqId = 0) {
       if (!cand) return null;
-      const vals = cand.fields(rec, reqId);
-      if (!vals) return null;
-      const pkt = v2PackU32s(V2_CMD_ACK_RESULT, vals);
-      return pkt.length <= 17 ? pkt : null;
+      const pkt = cand.enc(rec, reqId);
+      return (pkt && pkt.length <= 17) ? pkt : null;
     }
-    function v2AckDedupSig(cand, vals) {
-      if (!vals) return '';
-      return (cand.usesReq ? 'req:' : 'raw:') + vals.slice(cand.usesReq ? 1 : 0).map((v) => (v >>> 0).toString(16)).join(':');
+    function v2AckDedupSig(cand, pkt) {
+      if (!pkt) return '';
+      return cand.usesReq ? ('req:' + v2BytesToHex(pkt.subarray(5))) : ('raw:' + v2BytesToHex(pkt));
     }
     function v2ConfirmAckCand(idx, reason) {
       const cand = V2_ACK_CANDS[idx];
@@ -2375,13 +2388,13 @@
           if (!dataChar) return;
           if (triesThisRec >= V2_ACK_MAX_TRIES_PER_REC) return;
           const cand = V2_ACK_CANDS[candIdx];
-          const probeVals = cand.fields(rec, 1);
-          if (!probeVals) continue;
-          const sig = v2AckDedupSig(cand, probeVals);
+          const probePkt = v2EncodeAckCand(rec, cand, 1);
+          if (!probePkt) continue;
+          const sig = v2AckDedupSig(cand, probePkt);
           if (triedSigs.has(sig)) continue;
           triedSigs.add(sig);
           const reqId = cand.usesReq ? ++v2ReqId : 0;
-          const pkt = v2EncodeAckCand(rec, cand, reqId);
+          const pkt = cand.usesReq ? v2EncodeAckCand(rec, cand, reqId) : probePkt;
           if (!pkt) continue;
           triesThisRec++;
           st.idx = candIdx;
@@ -2627,29 +2640,34 @@
       const flags = dv.getUint16(6, true);
       const setId = dv.getUint32(0x10, true);
       const recSeq = dv.getUint32(0x14, true);
+      const e4SetId = dv.getUint32(0x18, true);
       const repIndex = dv.getUint32(0x20, true);
       const windowId = dv.getUint32(0x24, true);
       const startUs = v2ReadU64LE(dv, 0x30);
       const endUs = v2ReadU64LE(dv, 0x38);
-      const meanVelMmS = dv.getFloat32(0x40, true);
-      const romMm = dv.getFloat32(0x48, true);
-      const propVelMmS = dv.getFloat32(0x4C, true);
-      const propAccMmS2 = dv.getFloat32(0x68, true);
+      // fw-2.90.8 verified units (vel * dt == rom): 0x40 meanVel cm/s, 0x44 peakVel cm/s, 0x48 ROM cm, 0x4C propVel cm/s
+      const meanVelCmS = dv.getFloat32(0x40, true);
+      const peakVelCmS = dv.getFloat32(0x44, true);
+      const romCmRaw = dv.getFloat32(0x48, true);
+      const propVelCmS = dv.getFloat32(0x4C, true);
+      const propAccRaw = dv.getFloat32(0x68, true);
       const phase = dv.getUint8(0x5C); // 1 = concentric, 2 = eccentric
       const signalQuality = dv.getUint8(0x5D);
-      const subKind = dv.getUint8(0x5E); // 1 = propulsive metrics present
-      const validBit = (flags & 0x01) !== 0;
-      const hasProp = subKind === 1;
-      const propVel = (hasProp && Number.isFinite(propVelMmS)) ? propVelMmS / 1000.0 : null;
-      const propAcc = (hasProp && Number.isFinite(propAccMmS2) && propAccMmS2 !== 0) ? propAccMmS2 / 1000.0 : null;
+      const subKind = dv.getUint8(0x5E);
+      // Real fw-2.90.8 kind=2 records set bit 1 (flags=0x0002); accept bit 0 OR bit 1
+      const validBit = (flags & 0x03) !== 0;
+      const peakVel = (Number.isFinite(peakVelCmS) && peakVelCmS > 0) ? peakVelCmS / 100.0 : null;
+      const propVel = (Number.isFinite(propVelCmS) && propVelCmS > 0) ? propVelCmS / 100.0 : null;
+      const propAcc = (Number.isFinite(propAccRaw) && propAccRaw > 0) ? (propAccRaw > 30 ? propAccRaw / 100.0 : propAccRaw) : null;
       return {
         version, kind, flags, validBit,
-        setId, recSeq, repIndex, windowId,
+        setId, recSeq, e4SetId, repIndex, windowId,
         fragSeq: bytes.fragSeq || recSeq,
         raw: bytes,
         startUs, endUs,
-        meanVel: Number.isFinite(meanVelMmS) ? meanVelMmS / 1000.0 : NaN,
-        romCm: Number.isFinite(romMm) ? romMm / 10.0 : null,
+        meanVel: Number.isFinite(meanVelCmS) ? meanVelCmS / 100.0 : NaN,
+        peakVel,
+        romCm: Number.isFinite(romCmRaw) ? romCmRaw : null,
         propVel, propAcc,
         phase, signalQuality, subKind
       };
@@ -3062,10 +3080,11 @@
       const setChar = await getOptChar(V2_CHR_SET_UUID);
       const powerChar = await getOptChar(V2_CHR_POWER_UUID);
       const resultChar = await getOptChar(V2_CHR_RESULT_UUID);
+      const samplesChar = await getOptChar(V2_CHR_SAMPLES_UUID);
       const transferChar = await getOptChar(V2_CHR_TRANSFER_UUID);
 
-      // Do not subscribe to V2_CHR_SAMPLES_UUID (0xD0 high-rate raw stream is unused and wastes BLE bandwidth)
-      v2Chars = { cmd: cmdChar, caps: capsChar, session: sessionChar, calib: calibChar, set: setChar, power: powerChar, result: resultChar, transfer: transferChar };
+      // fw-2.90.8 streams 0xD2 live rep records on V2_CHR_SAMPLES_UUID (d8a1fb32-...); subscribe to both resultChar and samplesChar
+      v2Chars = { cmd: cmdChar, caps: capsChar, session: sessionChar, calib: calibChar, set: setChar, power: powerChar, result: resultChar, samples: samplesChar, transfer: transferChar };
       dataChar = cmdChar;
 
       // Read 0xEA Capabilities first (readable even before iOS pairing prompt)
@@ -3086,6 +3105,7 @@
       await v2SubscribeChar(setChar, 'set', 2);
       await v2SubscribeChar(powerChar, 'power', 1);
       await v2SubscribeChar(resultChar, 'result', 2);
+      await v2SubscribeChar(samplesChar, 'samples', 2);
       await v2SubscribeChar(transferChar, 'transfer', 1);
 
       // Read initial states (after pairing/encryption is established)
@@ -4182,8 +4202,9 @@
             v2Diag.d2.rec++;
             v2Diag.d2.kinds[rec.kind] = (v2Diag.d2.kinds[rec.kind] || 0) + 1;
             v2Diag.rawByKind = v2Diag.rawByKind || {};
-            if ((v2Diag.rawByKind[rec.kind] = (v2Diag.rawByKind[rec.kind] || 0) + 1) <= 2) {
-              logBleDiag('v2-rec-raw', `kind=${rec.kind} frag=${rec.fragSeq} ${Array.from(assembled).map((x) => x.toString(16).padStart(2, '0')).join('')}`);
+            const rawKey = `${rec.kind}:${rec.phase}`;
+            if ((v2Diag.rawByKind[rawKey] = (v2Diag.rawByKind[rawKey] || 0) + 1) <= 2) {
+              logBleDiag('v2-rec-raw', `kind=${rec.kind} ph=${rec.phase} frag=${rec.fragSeq} ${Array.from(assembled).map((x) => x.toString(16).padStart(2, '0')).join('')}`);
             }
             if (v2Diag.recLogged++ < 40) {
               logBleDiag('v2-rec', `set=${rec.setId} seq=${rec.recSeq} win=${rec.windowId} kind=${rec.kind} ph=${rec.phase} valid=${rec.validBit ? 1 : 0} mv=${Number.isFinite(rec.meanVel) ? rec.meanVel.toFixed(2) : '?'} aktiivinen=${v2ActiveSetId}/${setActive ? 'on' : 'off'}`);
