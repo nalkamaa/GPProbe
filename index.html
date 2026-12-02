@@ -2598,7 +2598,8 @@
         v2CalibrationValid = sess.calRecordState !== 0;
       }
       const curSet = v2ParseSetStatus(await v2ReadOptional(setChar));
-      if (curSet && curSet.setId > 0) v2ActiveSetId = curSet.setId;
+      // Adopt only a set that is really running (state 0x02); a finished set keeps its old setId in 0xE4
+      if (curSet && curSet.setId > 0 && curSet.state === 0x02) v2ActiveSetId = curSet.setId;
 
       // Mandatory V2 application-ready handshake (0x06 -> 0x86) + workout lease (0x69 0x01 -> 0xE5)
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -2649,9 +2650,15 @@
       if (!v2BootId) return { ok: false, reason: 'no_boot_id' };
 
       if (v2ActiveSetId > 0) {
+        // Wait for the Pin to confirm the stop; starting right after it answers E0 60 03 (busy)
+        const stopWait = v2WaitForEvent(
+          (e) => (e.kind === 'e4' && e.state !== 0x02) || (e.kind === 'e0' && e.opcode === V2_CMD_STOP_SET),
+          1200
+        );
         await writeBytes(v2EncodeStopSet(++v2ReqId, v2ActiveSetId, v2BootId));
         v2ActiveSetId = 0;
-        await sleep(80);
+        await stopWait;
+        await sleep(250);
       }
 
       if (Date.now() - v2LastLeaseAt >= 20000) {
@@ -2661,12 +2668,14 @@
         v2LastLeaseAt = Date.now();
       }
 
-      let notReadyRetried = false;
+      // 0x03 = not ready / busy (e.g. previous set still finalizing). Retry with growing backoff.
+      const V2_BUSY_BACKOFF_MS = [300, 700, 1200, 2000];
+      let busyRetries = 0;
       for (let i = v2StartModeIdx; i < V2_START_MODE_FLAGS.length; ) {
         const modeByte = V2_START_MODE_FLAGS[i];
         const reqId = ++v2ReqId;
         const replyWait = v2WaitForEvent(
-          (e) => (e.kind === 'e4' && e.setId > 0) || (e.kind === 'e0' && e.opcode === V2_CMD_START_SET),
+          (e) => (e.kind === 'e4' && e.setId > 0 && (e.state === 0x02 || e.reqId === (reqId & 0xFFFF))) || (e.kind === 'e0' && e.opcode === V2_CMD_START_SET),
           2500
         );
         await writeBytes(v2EncodeStartSet(reqId, modeByte, v2BootId));
@@ -2684,8 +2693,10 @@
             v2CalibrationValid = false;
             return { ok: false, reason: 'calibration_required', status: res.status };
           }
-          if (res.status === 0x03 && !notReadyRetried) {
-            notReadyRetried = true;
+          if (res.status === 0x03 && busyRetries < V2_BUSY_BACKOFF_MS.length) {
+            const backoff = V2_BUSY_BACKOFF_MS[busyRetries++];
+            logBleDiag('v2-busy', `Pin varattu (0x03), uusi yritys ${busyRetries}/${V2_BUSY_BACKOFF_MS.length} ${backoff} ms päästä`);
+            await sleep(backoff);
             const rw = v2WaitForEvent((e) => e.kind === 'ready86', 1200);
             await writeBytes(new Uint8Array([V2_CMD_APP_READY]));
             await rw;
@@ -2693,14 +2704,14 @@
             await writeBytes(new Uint8Array([V2_CMD_APP_CONTEXT, V2_APP_CTX_WORKOUT]));
             await lw;
             v2LastLeaseAt = Date.now();
-            await sleep(150);
+            await sleep(100);
             continue;
           }
           if (res.status === 0x09 && i + 1 < V2_START_MODE_FLAGS.length) {
             i++;
             continue;
           }
-          return { ok: false, reason: 'cmd_error', status: res.status };
+          return { ok: false, reason: res.status === 0x03 ? 'busy' : 'cmd_error', status: res.status };
         }
         // Timeout without E0 error — check if set char already updated
         const fallbackSet = v2ParseSetStatus(await v2ReadOptional(v2Chars && v2Chars.set));
@@ -2917,6 +2928,8 @@
           stopAudioKeepWarm();
           if (res.reason === 'calibration_required') {
             showPinNotice('Gpath Pin vaatii 6-sivukalibroinnin virallisessa Gpath-sovelluksessa fw-2.90.8-päivityksen jälkeen ennen sarjaa.', 8000);
+          } else if (res.reason === 'busy') {
+            showPinNotice('Pin on vielä varattu (edellinen sarja käsittelyssä). Odota hetki ja paina Aloita uudelleen.', 5000);
           } else {
             showPinNotice(`Sarjan aloitus epäonnistui (V2: ${res.reason}${res.status !== undefined ? ' 0x' + res.status.toString(16) : ''})`, 5000);
           }
@@ -3471,7 +3484,8 @@
       if (b0 === 0xE4) {
         const st = v2ParseSetStatus(dv);
         if (st) {
-          if (st.setId > 0) v2ActiveSetId = st.setId;
+          if (st.setId > 0 && st.state === 0x02) v2ActiveSetId = st.setId;
+          else if (st.setId > 0 && st.setId === v2ActiveSetId && st.state !== 0x02) v2ActiveSetId = 0;
           v2NotifyWaiters({ kind: 'e4', ...st });
         }
         return;
