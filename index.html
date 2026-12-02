@@ -1355,6 +1355,8 @@
     let v2Diag = null;
     let v2LateStartUntil = 0;
     let v2XferPending = null;
+    let v2XferHead = null; // { sess: u32@4, lastSeq: u32@12 } from 0xEB
+    let v2RecFloor = null;
     let v2OwnSetId = 0; // setId started by this app; older backlog records are only ACKed (drained)
     let v2StaleSetIdAtStart = 0;
     function v2MarkSetStarted() {
@@ -1376,6 +1378,7 @@
       const op = arr && arr.length ? '0x' + arr[0].toString(16) : '?';
       const msg = err === 'timeout' ? 'timeout' : (err && (err.name || err.message) ? (err.name || err.message) : String(err));
       v2Diag.writeErr = `${op}:${msg}`;
+      v2WriteErrCount++;
       if (typeof logBleDiag === 'function') logBleDiag('write-err', `Kirjoitus ${op} epäonnistui: ${err && err.message ? err.message : msg}`);
     }
     // Compact one-line V2 state summary shown in the start-failure notice (visible in screenshots)
@@ -1391,7 +1394,7 @@
       if (d.start) parts.push('start=' + d.start);
       const kinds = Object.entries(d.d2.kinds).map(([k, n]) => `k${k}:${n}`).join('/');
       parts.push(`d2=${d.d2.frag}f/${d.d2.rec}r${kinds ? '(' + kinds + ')' : ''}${d.d2.bad ? '/' + d.d2.bad + 'crc' : ''}${d.d2.badHdr ? '/hdr:' + d.d2.lastBadHdr : ''}`);
-      parts.push(`ack=${d.ack.sent}/${d.ack.err}err/f${v2AckFmtIdx}`);
+      parts.push(`ack=${d.ack.sent}/${d.ack.err}err/${v2Ack.exhausted ? 'LOPPU' : v2AckCandLabel(V2_ACK_CANDS[v2Ack.idx])}${v2Ack.saved ? '✓' : '?'}`);
       if (v2XferPending !== null) parts.push('jono=' + v2XferPending);
       if (d.xfer) parts.push('xfer=' + d.xfer);
       if (d.subFail.length) parts.push('tilaus-virhe=' + d.subFail.join(','));
@@ -1451,7 +1454,7 @@
     let rezeroNoticeTimer = null;
     let disconnectedByUser = false;
     let pinNoticeTimerId = null;
-    const BLE_DIAG_MAX = 120;
+    const BLE_DIAG_MAX = 300;
     const bleDiagLog = [];
     function logBleDiag(kind, msg) {
       bleDiagLog.push({ ts: new Date().toTimeString().slice(0, 8), kind: String(kind || 'info'), msg: String(msg || '') });
@@ -2146,72 +2149,93 @@
       return buf;
     }
 
-    // ACK format for 0xD2 records. The documented 9-byte form gets E0 52 09 from fw-2.90.8,
-    // so on an E0 52 error the next candidate is tried and the working one is remembered.
-    const KEY_V2_ACK_FMT = 'gpath_v2_ackfmt';
-    const V2_ACK_FORMATS = [
-      { id: 'set+seq', enc: (r) => v2PackAck([[r.setId, 4], [r.recSeq, 4]]) },
-      { id: 'set+seq+recboot', enc: (r) => v2PackAck([[r.setId, 4], [r.recSeq, 4]], r.recBootId) },
-      { id: 'set+fragseq', enc: (r) => v2PackAck([[r.setId, 4], [r.fragSeq, 4]]) },
-      { id: 'set+seq+boot', enc: (r) => v2PackAck([[r.setId, 4], [r.recSeq, 4]], v2BootId) },
-      { id: 'req+set+seq+boot', enc: (r) => v2PackAck([[++v2ReqId, 4], [r.setId, 4], [r.recSeq, 4]], v2BootId) },
-      { id: 'req+set+seq+recboot', enc: (r) => v2PackAck([[++v2ReqId, 4], [r.setId, 4], [r.recSeq, 4]], r.recBootId) },
-      { id: 'fragseq', enc: (r) => v2PackAck([[r.fragSeq, 4]]) },
-      { id: 'set+win', enc: (r) => v2PackAck([[r.setId, 4], [r.windowId, 4]]) },
-      { id: 'seq+set', enc: (r) => v2PackAck([[r.recSeq, 4], [r.setId, 4]]) }
-    ];
-    let v2AckFmtIdx = (() => {
-      try {
-        const v = parseInt(localStorage.getItem(KEY_V2_ACK_FMT) || '0', 10);
-        return Number.isFinite(v) && v >= 0 && v < 9 ? v : 0;
-      } catch { return 0; }
+    // ACK (0x52) discovery for 0xD2 records.
+    // fw-2.90.8 answers the documented [0x52, setId, recSeq] with E0 52 09 and 17-byte variants with
+    // E0 52 02 (length), so the payload is 9 bytes but holds other u32 fields of the record.
+    // Candidates are tried one by one; a candidate fails on E0 52 xx, on a write error, or when the
+    // Pin re-sends the same record (~2 s retry) although we ACKed it. A working one is remembered.
+    const KEY_V2_ACK_CAND = 'gpath_v2_ackcand2';
+    const V2_ACK_OFFS = [0x10, 0x14, 'frag', 0x24, 0x20, 0x08, 0x0C, 0x18, 0x1C, 0x28, 0x2C, 0x00];
+    const V2_ACK_CANDS = (() => {
+      const out = [];
+      const seen = new Set();
+      const add = (f) => { const k = f.join(','); if (!seen.has(k)) { seen.add(k); out.push(f); } };
+      [[0x10, 0x14], [0x14, 0x10], [0x10, 'frag'], ['frag', 0x10], [0x14], ['frag'],
+       [0x10, 0x24], [0x24, 0x14], [0x14, 0x24], [0x10, 0x20], [0x20, 0x14]].forEach(add);
+      for (const x of V2_ACK_OFFS) for (const y of V2_ACK_OFFS) if (x !== y) add([x, y]);
+      for (const x of V2_ACK_OFFS) add([x]);
+      return out;
     })();
-    let v2RecentAcks = [];
-    function v2PackAck(fields, boot = null) {
-      const withBoot = Boolean(boot && boot.length === 8);
-      const len = 1 + fields.reduce((a, f) => a + f[1], 0) + (withBoot ? 8 : 0);
-      const buf = new Uint8Array(len);
+    function v2AckCandLabel(f) { return (f || []).map((x) => x === 'frag' ? 'frag' : '0x' + x.toString(16)).join('+'); }
+    const v2Ack = { idx: 0, busy: false, lastKey: '', lastAt: 0, okKeys: new Set(), saved: false, exhausted: false };
+    (() => {
+      try {
+        const saved = localStorage.getItem(KEY_V2_ACK_CAND);
+        const i = V2_ACK_CANDS.findIndex((f) => v2AckCandLabel(f) === saved);
+        if (i >= 0) { v2Ack.idx = i; v2Ack.saved = true; }
+      } catch {}
+    })();
+    let v2WriteErrCount = 0;
+    function v2AckFieldVal(rec, f) {
+      if (f === 'frag') return (rec.fragSeq || 0) >>> 0;
+      if (!rec.raw) return 0;
+      return new DataView(rec.raw.buffer, rec.raw.byteOffset, rec.raw.byteLength).getUint32(f, true);
+    }
+    function v2EncodeAckCand(rec, f) {
+      const buf = new Uint8Array(1 + 4 * f.length);
       const dv = new DataView(buf.buffer);
-      buf[0] = 0x52;
-      let o = 1;
-      for (const [val, size] of fields) { dv.setUint32(o, (val || 0) >>> 0, true); o += size; }
-      if (withBoot) buf.set(boot, o);
+      buf[0] = V2_CMD_ACK_RESULT;
+      f.forEach((x, i) => dv.setUint32(1 + 4 * i, v2AckFieldVal(rec, x), true));
       return buf;
     }
-    function v2SendAck(rec, fmtIdx = v2AckFmtIdx) {
-      const fmt = V2_ACK_FORMATS[fmtIdx];
-      const entry = { rec, fmtIdx, at: Date.now(), errored: false, settled: false };
-      v2RecentAcks.push(entry);
-      if (v2RecentAcks.length > 12) v2RecentAcks.shift();
-      if (v2Diag) v2Diag.ack.sent++;
-      writeBytes(fmt.enc(rec));
-      // No E0 within 1.5 s => this format is accepted; remember it
-      setTimeout(() => {
-        entry.settled = true;
-        if (!entry.errored && fmtIdx === v2AckFmtIdx) {
-          try {
-            if (localStorage.getItem(KEY_V2_ACK_FMT) !== String(fmtIdx)) {
-              localStorage.setItem(KEY_V2_ACK_FMT, String(fmtIdx));
-              logBleDiag('v2-ack-ok', `ACK-muoto ${fmt.id} hyväksytty`);
-            }
-          } catch {}
-        }
-      }, 1500);
-    }
-    function v2OnAckError(status) {
-      if (v2Diag) v2Diag.ack.err++;
-      const now = Date.now();
-      const entry = v2RecentAcks.find((a) => !a.errored && !a.settled && now - a.at < 3000);
-      if (!entry) return;
-      entry.errored = true;
-      if (entry.fmtIdx !== v2AckFmtIdx) return; // format already switched; newer ACKs are in flight
-      if (v2AckFmtIdx + 1 >= V2_ACK_FORMATS.length) {
-        logBleDiag('v2-ack-fmt', `Kaikki ACK-muodot hylätty (status=0x${status.toString(16)})`);
+    async function v2AckRecord(rec) {
+      const key = `${rec.setId}:${rec.recSeq}`;
+      const st = v2Ack;
+      if (st.exhausted || !dataChar) return;
+      if (!st.busy && key === st.lastKey && Date.now() - st.lastAt < 3500) {
+        // Pin re-sent a record we already ACKed without error -> this candidate doesn't really ACK
+        logBleDiag('v2-ack-fmt', `ACK ${v2AckCandLabel(V2_ACK_CANDS[st.idx])} ei kuittaa (tietue ${key} tuli uudelleen)`);
+        st.idx++;
+        st.okKeys.clear();
+        st.saved = false;
+      }
+      if (st.busy) {
+        // Search running for another record; once a candidate is proven, ACK others right away
+        if (st.okKeys.size >= 2) writeBytes(v2EncodeAckCand(rec, V2_ACK_CANDS[st.idx]));
         return;
       }
-      v2AckFmtIdx++;
-      logBleDiag('v2-ack-fmt', `ACK ${V2_ACK_FORMATS[entry.fmtIdx].id} hylätty (0x${status.toString(16)}) -> kokeillaan ${V2_ACK_FORMATS[v2AckFmtIdx].id}`);
-      v2SendAck(entry.rec, v2AckFmtIdx);
+      st.busy = true;
+      try {
+        while (st.idx < V2_ACK_CANDS.length) {
+          const f = V2_ACK_CANDS[st.idx];
+          const errBefore = v2WriteErrCount;
+          const wait = v2WaitForEvent((e) => e.kind === 'e0' && e.opcode === V2_CMD_ACK_RESULT, 500);
+          await writeBytes(v2EncodeAckCand(rec, f));
+          if (v2Diag) v2Diag.ack.sent++;
+          const r = await wait;
+          if (v2WriteErrCount !== errBefore || (r && r.status !== 0)) {
+            if (v2Diag) v2Diag.ack.err++;
+            logBleDiag('v2-ack-fmt', `ACK ${v2AckCandLabel(f)} hylätty (${r ? 'E0 52 ' + r.status.toString(16).padStart(2, '0') : 'kirjoitusvirhe'})`);
+            st.idx++;
+            st.okKeys.clear();
+            st.saved = false;
+            continue;
+          }
+          st.lastKey = key;
+          st.lastAt = Date.now();
+          st.okKeys.add(key);
+          if (st.okKeys.size >= 2 && !st.saved) {
+            st.saved = true;
+            try { localStorage.setItem(KEY_V2_ACK_CAND, v2AckCandLabel(f)); } catch {}
+            logBleDiag('v2-ack-ok', `ACK-muoto ${v2AckCandLabel(f)} toimii (${st.okKeys.size} tietuetta kuitattu)`);
+          }
+          return;
+        }
+        st.exhausted = true;
+        logBleDiag('v2-ack-fmt', 'Yksikään ACK-muoto ei kelvannut Pinille');
+      } finally {
+        st.busy = false;
+      }
     }
 
     function v2EncodeAckResult(setId, recSeq) {
@@ -2343,7 +2367,7 @@
         version, kind, flags, validBit,
         setId, recSeq, repIndex, windowId,
         fragSeq: bytes.fragSeq || recSeq,
-        recBootId: bytes.slice(8, 16),
+        raw: bytes,
         startUs, endUs,
         meanVel: Number.isFinite(meanVelMmS) ? meanVelMmS / 1000.0 : NaN,
         romCm: Number.isFinite(romMm) ? romMm / 10.0 : null,
@@ -2848,6 +2872,7 @@
       let busyRetries = 0;
       v2StaleSetIdAtStart = v2LastSeenSetId;
       v2LateStartUntil = 0;
+      v2RecFloor = v2XferHead ? { sess: v2XferHead.sess, seq: v2XferHead.lastSeq } : null;
       const isNewSet = (e, reqId) => e.kind === 'e4' && e.setId > 0 &&
         (e.reqId === (reqId & 0xFFFF) || (e.setId !== v2StaleSetIdAtStart && e.state >= 0x02));
       for (let i = v2StartModeIdx; i < V2_START_MODE_FLAGS.length; ) {
@@ -3585,14 +3610,15 @@
       if (!rec) return;
       // Acknowledge receipt (0x52) so the Pin advances its transfer window
       if (rec.setId > 0 && rec.recSeq > 0 && dataChar && pinProtocolVersion === 2) {
-        v2SendAck(rec);
+        v2AckRecord(rec);
       }
       const dedupKey = `${rec.setId}:${rec.recSeq}`;
       if (v2ProcessedResultKeys.has(dedupKey)) return;
-      if (v2OwnSetId > 0 && rec.setId !== v2OwnSetId) {
-        // Backlog from an earlier set (e.g. unacknowledged records): drain it, never count as reps of this set
+      // Record field 0x10 is a per-connection counter (not the 0xE4 setId) and 0xEB u32@12 is the last
+      // created record seq. Records created before our start command are backlog: drain, never count.
+      if (v2RecFloor && (rec.setId < v2RecFloor.sess || (rec.setId === v2RecFloor.sess && rec.recSeq <= v2RecFloor.seq))) {
         v2ProcessedResultKeys.add(dedupKey);
-        logBleDiag('v2-old-rec', `Vanhan sarjan tietue ohitettu (setId=${rec.setId}, seq=${rec.recSeq}, kind=${rec.kind}, oma=${v2OwnSetId})`);
+        logBleDiag('v2-old-rec', `Ennen sarjaa syntynyt tietue ohitettu (s=${rec.setId}, seq=${rec.recSeq}, kind=${rec.kind}, raja=${v2RecFloor.sess}/${v2RecFloor.seq})`);
         return;
       }
       v2ProcessedResultKeys.add(dedupKey);
@@ -3676,7 +3702,6 @@
         const opcode = dv.getUint8(1);
         const status = dv.getUint8(2);
         logBleDiag('v2-e0', v2HexOf(dv));
-        if (opcode === V2_CMD_ACK_RESULT && status !== 0) v2OnAckError(status);
         v2Diag.e0.push(`${opcode.toString(16)}:${status.toString(16).padStart(2, '0')}`);
         if (v2Diag.e0.length > 8) v2Diag.e0.shift();
         v2NotifyWaiters({ kind: 'e0', opcode, status });
@@ -3697,6 +3722,7 @@
         v2Diag.xfer = v2HexOf(new DataView(dv.buffer, dv.byteOffset, Math.min(dv.byteLength, 12)));
         // u16@16 looks like the number of queued (unacknowledged) result records
         v2XferPending = dv.byteLength >= 18 ? dv.getUint16(16, true) : null;
+        if (dv.byteLength >= 16) v2XferHead = { sess: dv.getUint32(4, true), lastSeq: dv.getUint32(12, true) };
         v2NotifyWaiters({ kind: 'eb' });
         return;
       }
@@ -3712,7 +3738,7 @@
 
       // 0xE1: V2 Session status
       if (b0 === 0xE1) {
-        v2DiagPacket('e1', dv);
+        if (dv.byteLength > 4 && v2Diag.e1State !== dv.getUint8(4)) { v2Diag.e1State = dv.getUint8(4); logBleDiag('v2-e1', v2HexOf(dv)); }
         const sess = v2ParseSessionStatus(dv);
         if (sess) v2Diag.sess = `0x${sess.sessionState.toString(16)}/c${sess.calRecordState}`;
         if (sess && v2CalibrationValid === null) {
@@ -3757,6 +3783,7 @@
       // 0xD2: V2Result fragment (reassembles into 128-byte record)
       if (b0 === V2_RESULT_MAGIC) {
         v2Diag.d2.frag++;
+        if (v2Diag.d2.frag <= 4) logBleDiag('v2-frag', `${v2HexOf(new DataView(dv.buffer, dv.byteOffset, Math.min(dv.byteLength, 10)))} len=${dv.byteLength} char=${label || '?'}`);
         if (dv.byteLength > 1 && dv.getUint8(1) !== V2_RESULT_VERSION) {
           v2Diag.d2.badHdr++;
           v2Diag.d2.lastBadHdr = v2HexOf(new DataView(dv.buffer, dv.byteOffset, Math.min(dv.byteLength, 8)));
@@ -3768,6 +3795,10 @@
           if (rec) {
             v2Diag.d2.rec++;
             v2Diag.d2.kinds[rec.kind] = (v2Diag.d2.kinds[rec.kind] || 0) + 1;
+            v2Diag.rawByKind = v2Diag.rawByKind || {};
+            if ((v2Diag.rawByKind[rec.kind] = (v2Diag.rawByKind[rec.kind] || 0) + 1) <= 2) {
+              logBleDiag('v2-rec-raw', `kind=${rec.kind} frag=${rec.fragSeq} ${Array.from(assembled).map((x) => x.toString(16).padStart(2, '0')).join('')}`);
+            }
             if (v2Diag.recLogged++ < 40) {
               logBleDiag('v2-rec', `set=${rec.setId} seq=${rec.recSeq} win=${rec.windowId} kind=${rec.kind} ph=${rec.phase} valid=${rec.validBit ? 1 : 0} mv=${Number.isFinite(rec.meanVel) ? rec.meanVel.toFixed(2) : '?'} aktiivinen=${v2ActiveSetId}/${setActive ? 'on' : 'off'}`);
             }

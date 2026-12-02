@@ -2031,9 +2031,9 @@ test('20. Live BLE 0x02 fallback (0x01-0x01, 0x06, stopSet) & expanded diagnosti
     return { target: { value: dv } };
   };
 
-  assert.equal(api.BLE_DIAG_MAX, 120);
-  for (let i = 0; i < 130; i++) api.logBleDiag('test', `entry-${i}`);
-  assert.equal(api.bleDiagLog.length, 120, 'bleDiagLog must cap at BLE_DIAG_MAX=120');
+  assert.equal(api.BLE_DIAG_MAX, 300);
+  for (let i = 0; i < 310; i++) api.logBleDiag('test', `entry-${i}`);
+  assert.equal(api.bleDiagLog.length, 300, 'bleDiagLog must cap at BLE_DIAG_MAX=300');
   api.bleDiagLog.length = 0;
 
   // dropped-inactive & trace-b1 & trace-truncated / trace-short
@@ -2631,8 +2631,11 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
       queueMicrotask(() => cmdChar.emit([0x86]));
     } else if (op === 0x69) {
       queueMicrotask(() => cmdChar.emit([0xE5, 0x01, bytes[1], 0x03, 0x60, 0xEA, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
-    } else if (op === 0x52 && startBehavior === 'ack_strict' && bytes.length !== 17) {
-      queueMicrotask(() => cmdChar.emit([0xE0, 0x52, 0x09]));
+    } else if (op === 0x52 && startBehavior === 'ack_strict') {
+      // Simulated firmware: only [0x52, recSeq(@0x14), session(@0x10)] is valid; 17 B -> 02, others -> 09
+      const dvb = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const ok = bytes.length === 9 && dvb.getUint32(5, true) === 7 && dvb.getUint32(1, true) >= 20;
+      if (!ok) queueMicrotask(() => cmdChar.emit([0xE0, 0x52, bytes.length === 9 ? 0x09 : 0x02]));
     } else if (op === 0x60) {
       if (startBehavior === 'cal_required') {
         queueMicrotask(() => cmdChar.emit([0xE0, 0x60, 0x06]));
@@ -2791,28 +2794,37 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   await api.stopSetOnPin(true);
   await Promise.resolve();
 
-  // 6d. Pin rejects the 9-byte ACK (E0 52 09) -> next ACK format (setId+recSeq+bootId, 17 B) is tried for the same record
+  // 6d. Queue snapshot (0xEB) before start: older records are backlog (drained, not reps).
+  //     Pin rejects [0x52, s, seq] (E0 52 09) -> ACK search finds [0x52, seq, s] and keeps it.
   startBehavior = 'ack_strict';
+  const eb = new Uint8Array(20);
+  const ebv = new DataView(eb.buffer);
+  eb[0] = 0xEB; eb[1] = 0x02; eb[2] = 0x02;
+  ebv.setUint32(4, 7, true); ebv.setUint32(8, 2, true); ebv.setUint32(12, 30, true); ebv.setUint16(16, 3, true); ebv.setUint16(18, 6, true);
+  cmdChar.emit(eb);
   await drainAllTimers(api.startSetOnPin());
   assert.equal(api.setActive, true);
-  writes.length = 0;
-  const ackRec = buildV2Result({ kind: 1, setId: 7, recSeq: 21, repIndex: 1, startUs: 9_000_000, endUs: 9_000_000, meanVelMmS: 0, romMm: 0, propVelMmS: 0, propAccMmS2: 0, phase: 1, subKind: 0 });
-  for (const frag of fragmentD2(21, ackRec, 60)) resultChar.emit(frag);
-  for (let k = 0; k < 20; k++) await Promise.resolve();
-  assert.ok(writes.some((w) => w[0] === 0x52 && w.length === 9), 'First ACK uses the documented 9-byte form');
-  const ack17 = writes.find((w) => w[0] === 0x52 && w.length === 17);
-  assert.ok(ack17, 'After E0 52 09 the 17-byte ACK (setId+recSeq+bootId) must be sent');
-  assert.equal(ack17[1], 7);
-  assert.equal(ack17[5], 21);
-  assert.deepEqual(ack17.slice(9), Array.from(bootId));
-  // Backlog record of an older set (setId=2) is ACKed but never counted as a rep of the current set
   const repsBefore = api.currentReps.length;
-  const oldRec = buildV2Result({ kind: 2, setId: 2, recSeq: 5, repIndex: 1, startUs: 1_000_000, endUs: 1_600_000, meanVelMmS: 600, romMm: 480, propVelMmS: 640, propAccMmS2: 2000, phase: 1, subKind: 1 });
   writes.length = 0;
-  for (const frag of fragmentD2(31, oldRec, 60)) resultChar.emit(frag);
-  for (let k = 0; k < 20; k++) await Promise.resolve();
-  assert.equal(api.currentReps.length, repsBefore, 'Old-set backlog record must not become a rep');
-  assert.ok(writes.some((w) => w[0] === 0x52 && w[1] === 2), 'Old-set backlog record must still be ACKed (drained)');
+  const oldRec = buildV2Result({ kind: 2, setId: 7, recSeq: 25, repIndex: 1, startUs: 1_000_000, endUs: 1_600_000, meanVelMmS: 600, romMm: 480, propVelMmS: 640, propAccMmS2: 2000, phase: 1, subKind: 1 });
+  await drainAllTimers((async () => {
+    for (const frag of fragmentD2(25, oldRec, 60)) resultChar.emit(frag);
+    for (let k = 0; k < 50; k++) await Promise.resolve();
+  })());
+  for (let k = 0; k < 200; k++) { for (const t of timers) { if (!t.cleared && t.ms <= 500) { t.cleared = true; t.fn(); } } await Promise.resolve(); }
+  assert.equal(api.currentReps.length, repsBefore, 'Record created before the start (seq <= 30) must not become a rep');
+  assert.ok(writes.some((w) => w.length === 9 && w[0] === 0x52 && w[1] === 7 && w[5] === 25), 'Documented ACK form tried first');
+  assert.ok(writes.some((w) => w.length === 9 && w[0] === 0x52 && w[1] === 25 && w[5] === 7), 'ACK search must reach [0x52, recSeq, s]');
+  // New record after start (seq 31) counts as a rep and is ACKed with the found form right away
+  writes.length = 0;
+  const newRec = buildV2Result({ kind: 2, setId: 7, recSeq: 31, repIndex: 1, startUs: 5_000_000, endUs: 5_600_000, meanVelMmS: 580, romMm: 470, propVelMmS: 610, propAccMmS2: 1900, phase: 1, subKind: 1 });
+  for (const frag of fragmentD2(31, newRec, 60)) resultChar.emit(frag);
+  for (let k = 0; k < 30; k++) await Promise.resolve();
+  assert.equal(api.currentReps.length, repsBefore + 1, 'Record created after the start must count as a rep');
+  const ack31 = writes.filter((w) => w[0] === 0x52);
+  assert.equal(ack31.length, 1, 'Found ACK form is reused without searching again');
+  assert.equal(ack31[0][1], 31);
+  assert.equal(ack31[0][5], 7);
   await api.stopSetOnPin(true);
   await Promise.resolve();
 
