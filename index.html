@@ -1255,6 +1255,7 @@
   <!-- PIN NOTICE TOAST -->
   <div id="pinNoticeToast" class="undo-toast hidden" role="status" aria-live="polite" style="border-color: var(--amber);">
     <span id="pinNoticeToastText"></span>
+    <button type="button" id="pinNoticeCopyBtn" class="hidden" style="margin-top:8px;">Kopioi loki</button>
   </div>
 
   <!-- EXERCISE MODAL -->
@@ -1353,6 +1354,8 @@
     let v2LastSeenSetId = 0;
     let v2Diag = null;
     let v2LateStartUntil = 0;
+    let v2XferPending = null;
+    let v2OwnSetId = 0; // setId started by this app; older backlog records are only ACKed (drained)
     let v2StaleSetIdAtStart = 0;
     function v2MarkSetStarted() {
       clearZeroTimer();
@@ -1365,7 +1368,8 @@
       updateSetButton();
     }
     function v2ResetDiag() {
-      v2Diag = { ready86At: 0, lease: '', sess: '', set: '', cal: '', xfer: '', subFail: [], writeErr: '', e0: [], start: '' };
+      v2Diag = { ready86At: 0, lease: '', sess: '', set: '', cal: '', xfer: '', subFail: [], writeErr: '', e0: [], start: '',
+        d2: { frag: 0, badHdr: 0, lastBadHdr: '', rec: 0, bad: 0, kinds: {} }, ack: { sent: 0, err: 0 }, unknown: 0, recLogged: 0 };
     }
     v2ResetDiag();
     function v2NoteWriteErr(arr, err) {
@@ -1385,6 +1389,10 @@
         'cal=' + (d.cal || '-')
       ];
       if (d.start) parts.push('start=' + d.start);
+      const kinds = Object.entries(d.d2.kinds).map(([k, n]) => `k${k}:${n}`).join('/');
+      parts.push(`d2=${d.d2.frag}f/${d.d2.rec}r${kinds ? '(' + kinds + ')' : ''}${d.d2.bad ? '/' + d.d2.bad + 'crc' : ''}${d.d2.badHdr ? '/hdr:' + d.d2.lastBadHdr : ''}`);
+      parts.push(`ack=${d.ack.sent}/${d.ack.err}err/f${v2AckFmtIdx}`);
+      if (v2XferPending !== null) parts.push('jono=' + v2XferPending);
       if (d.xfer) parts.push('xfer=' + d.xfer);
       if (d.subFail.length) parts.push('tilaus-virhe=' + d.subFail.join(','));
       if (d.writeErr) parts.push('write=' + d.writeErr);
@@ -1450,11 +1458,34 @@
       if (bleDiagLog.length > BLE_DIAG_MAX) bleDiagLog.shift();
       if (typeof refreshBleDiagUI === 'function') refreshBleDiagUI();
     }
-    function showPinNotice(msg, ms = 4500) {
+    async function copyBleDiagLog() {
+      const lines = bleDiagLog.map((e) => `${e.ts} [${e.kind}] ${e.msg}`);
+      if (pinProtocolVersion === 2 && typeof v2DiagSummary === 'function') lines.push('SUMMARY ' + v2DiagSummary());
+      const text = lines.join('\n') || 'Ei merkintöjä.';
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(text); return true; }
+      } catch {}
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        ta.remove();
+        return ok;
+      } catch { return false; }
+    }
+    function showPinNotice(msg, ms = 4500, opts = {}) {
       const toast = document.getElementById('pinNoticeToast');
       const txt = document.getElementById('pinNoticeToastText');
+      const copyBtn = document.getElementById('pinNoticeCopyBtn');
       if (pinNoticeTimerId) { clearTimeout(pinNoticeTimerId); pinNoticeTimerId = null; }
       if (!toast || !txt) return;
+      if (copyBtn) {
+        copyBtn.classList.toggle('hidden', !(msg && opts.copyLog));
+        copyBtn.textContent = 'Kopioi loki';
+        copyBtn.onclick = async () => { copyBtn.textContent = (await copyBleDiagLog()) ? 'Kopioitu ✓' : 'Kopiointi epäonnistui'; };
+      }
       if (!msg) { toast.classList.add('hidden'); txt.textContent = ''; return; }
       txt.textContent = msg;
       txt.style.whiteSpace = 'pre-line';
@@ -2115,6 +2146,74 @@
       return buf;
     }
 
+    // ACK format for 0xD2 records. The documented 9-byte form gets E0 52 09 from fw-2.90.8,
+    // so on an E0 52 error the next candidate is tried and the working one is remembered.
+    const KEY_V2_ACK_FMT = 'gpath_v2_ackfmt';
+    const V2_ACK_FORMATS = [
+      { id: 'set+seq', enc: (r) => v2PackAck([[r.setId, 4], [r.recSeq, 4]]) },
+      { id: 'set+seq+recboot', enc: (r) => v2PackAck([[r.setId, 4], [r.recSeq, 4]], r.recBootId) },
+      { id: 'set+fragseq', enc: (r) => v2PackAck([[r.setId, 4], [r.fragSeq, 4]]) },
+      { id: 'set+seq+boot', enc: (r) => v2PackAck([[r.setId, 4], [r.recSeq, 4]], v2BootId) },
+      { id: 'req+set+seq+boot', enc: (r) => v2PackAck([[++v2ReqId, 4], [r.setId, 4], [r.recSeq, 4]], v2BootId) },
+      { id: 'req+set+seq+recboot', enc: (r) => v2PackAck([[++v2ReqId, 4], [r.setId, 4], [r.recSeq, 4]], r.recBootId) },
+      { id: 'fragseq', enc: (r) => v2PackAck([[r.fragSeq, 4]]) },
+      { id: 'set+win', enc: (r) => v2PackAck([[r.setId, 4], [r.windowId, 4]]) },
+      { id: 'seq+set', enc: (r) => v2PackAck([[r.recSeq, 4], [r.setId, 4]]) }
+    ];
+    let v2AckFmtIdx = (() => {
+      try {
+        const v = parseInt(localStorage.getItem(KEY_V2_ACK_FMT) || '0', 10);
+        return Number.isFinite(v) && v >= 0 && v < 9 ? v : 0;
+      } catch { return 0; }
+    })();
+    let v2RecentAcks = [];
+    function v2PackAck(fields, boot = null) {
+      const withBoot = Boolean(boot && boot.length === 8);
+      const len = 1 + fields.reduce((a, f) => a + f[1], 0) + (withBoot ? 8 : 0);
+      const buf = new Uint8Array(len);
+      const dv = new DataView(buf.buffer);
+      buf[0] = 0x52;
+      let o = 1;
+      for (const [val, size] of fields) { dv.setUint32(o, (val || 0) >>> 0, true); o += size; }
+      if (withBoot) buf.set(boot, o);
+      return buf;
+    }
+    function v2SendAck(rec, fmtIdx = v2AckFmtIdx) {
+      const fmt = V2_ACK_FORMATS[fmtIdx];
+      const entry = { rec, fmtIdx, at: Date.now(), errored: false, settled: false };
+      v2RecentAcks.push(entry);
+      if (v2RecentAcks.length > 12) v2RecentAcks.shift();
+      if (v2Diag) v2Diag.ack.sent++;
+      writeBytes(fmt.enc(rec));
+      // No E0 within 1.5 s => this format is accepted; remember it
+      setTimeout(() => {
+        entry.settled = true;
+        if (!entry.errored && fmtIdx === v2AckFmtIdx) {
+          try {
+            if (localStorage.getItem(KEY_V2_ACK_FMT) !== String(fmtIdx)) {
+              localStorage.setItem(KEY_V2_ACK_FMT, String(fmtIdx));
+              logBleDiag('v2-ack-ok', `ACK-muoto ${fmt.id} hyväksytty`);
+            }
+          } catch {}
+        }
+      }, 1500);
+    }
+    function v2OnAckError(status) {
+      if (v2Diag) v2Diag.ack.err++;
+      const now = Date.now();
+      const entry = v2RecentAcks.find((a) => !a.errored && !a.settled && now - a.at < 3000);
+      if (!entry) return;
+      entry.errored = true;
+      if (entry.fmtIdx !== v2AckFmtIdx) return; // format already switched; newer ACKs are in flight
+      if (v2AckFmtIdx + 1 >= V2_ACK_FORMATS.length) {
+        logBleDiag('v2-ack-fmt', `Kaikki ACK-muodot hylätty (status=0x${status.toString(16)})`);
+        return;
+      }
+      v2AckFmtIdx++;
+      logBleDiag('v2-ack-fmt', `ACK ${V2_ACK_FORMATS[entry.fmtIdx].id} hylätty (0x${status.toString(16)}) -> kokeillaan ${V2_ACK_FORMATS[v2AckFmtIdx].id}`);
+      v2SendAck(entry.rec, v2AckFmtIdx);
+    }
+
     function v2EncodeAckResult(setId, recSeq) {
       const buf = new Uint8Array(9);
       const dv = new DataView(buf.buffer);
@@ -2209,6 +2308,7 @@
       }
       if (entry.count < V2_RESULT_SIZE) return null;
       fragMap.delete(seq);
+      entry.buf.fragSeq = seq;
       return entry.buf;
     }
 
@@ -2242,6 +2342,8 @@
       return {
         version, kind, flags, validBit,
         setId, recSeq, repIndex, windowId,
+        fragSeq: bytes.fragSeq || recSeq,
+        recBootId: bytes.slice(8, 16),
         startUs, endUs,
         meanVel: Number.isFinite(meanVelMmS) ? meanVelMmS / 1000.0 : NaN,
         romCm: Number.isFinite(romMm) ? romMm / 10.0 : null,
@@ -2669,7 +2771,7 @@
       }
       const curSet = v2ParseSetStatus(await v2ReadOptional(setChar));
       // Adopt only a set that is really running (state 0x02); a finished set keeps its old setId in 0xE4
-      if (curSet && curSet.setId > 0 && curSet.state === 0x02) v2ActiveSetId = curSet.setId;
+      if (curSet && curSet.setId > 0 && curSet.state >= 0x02) v2ActiveSetId = curSet.setId;
       if (curSet && curSet.setId > 0) v2LastSeenSetId = curSet.setId;
       if (curSet) v2Diag.set = `0x${curSet.state.toString(16)}/#${curSet.setId}`;
       if (sess) logBleDiag('v2-conn', `session state=0x${sess.sessionState.toString(16)} cal=${sess.calRecordState}; set state=${curSet ? '0x' + curSet.state.toString(16) + ' id=' + curSet.setId : '-'}`);
@@ -2725,7 +2827,7 @@
       if (v2ActiveSetId > 0) {
         // Wait for the Pin to confirm the stop; starting right after it answers E0 60 03 (busy)
         const stopWait = v2WaitForEvent(
-          (e) => (e.kind === 'e4' && e.state !== 0x02) || (e.kind === 'e0' && e.opcode === V2_CMD_STOP_SET),
+          (e) => (e.kind === 'e4' && (e.setId === 0 || e.state <= 0x01)) || (e.kind === 'e0' && e.opcode === V2_CMD_STOP_SET),
           1200
         );
         await writeBytes(v2EncodeStopSet(++v2ReqId, v2ActiveSetId, v2BootId));
@@ -2747,7 +2849,7 @@
       v2StaleSetIdAtStart = v2LastSeenSetId;
       v2LateStartUntil = 0;
       const isNewSet = (e, reqId) => e.kind === 'e4' && e.setId > 0 &&
-        (e.state === 0x02 || e.reqId === (reqId & 0xFFFF) || (e.setId !== v2StaleSetIdAtStart && e.state !== 0));
+        (e.reqId === (reqId & 0xFFFF) || (e.setId !== v2StaleSetIdAtStart && e.state >= 0x02));
       for (let i = v2StartModeIdx; i < V2_START_MODE_FLAGS.length; ) {
         const modeByte = V2_START_MODE_FLAGS[i];
         const reqId = ++v2ReqId;
@@ -2763,6 +2865,7 @@
         if (res && res.kind === 'e4' && res.setId > 0) {
           v2StartModeIdx = i;
           v2ActiveSetId = res.setId;
+          v2OwnSetId = res.setId;
           v2CalibrationValid = true;
           logBleDiag('v2-start', `V2 sarja käynnistetty (setId=${res.setId}, mode=0x${modeByte.toString(16)})`);
           return { ok: true, setId: res.setId };
@@ -2828,6 +2931,7 @@
           if (fallbackSet && fallbackSet.setId > 0 && fallbackSet.setId !== v2StaleSetIdAtStart && fallbackSet.state !== 0) {
             v2StartModeIdx = i;
             v2ActiveSetId = fallbackSet.setId;
+            v2OwnSetId = fallbackSet.setId;
             logBleDiag('v2-start', `V2 sarja käynnistetty (luettu, setId=${fallbackSet.setId}, mode=0x${modeByte.toString(16)})`);
             return { ok: true, setId: fallbackSet.setId };
           }
@@ -3048,10 +3152,12 @@
             showPinNotice('Gpath Pin vaatii 6-sivukalibroinnin virallisessa Gpath-sovelluksessa fw-2.90.8-päivityksen jälkeen ennen sarjaa.', 8000);
           } else {
             const head = res.reason === 'busy'
-              ? 'Pin ei ole valmis aloittamaan sarjaa (E0 60 03).'
+              ? (v2XferPending > 0
+                ? `Pin purkaa vielä vanhoja tuloksia (${v2XferPending} jonossa). Odota hetki ja yritä uudelleen.`
+                : 'Pin ei ole valmis aloittamaan sarjaa (E0 60 03).')
               : `Sarjan aloitus epäonnistui (V2: ${res.reason}${res.status !== undefined ? ' 0x' + res.status.toString(16) : ''}).`;
             logBleDiag('v2-summary', v2DiagSummary());
-            showPinNotice(`${head}\n${v2DiagSummary()}`, 20000);
+            showPinNotice(`${head}\n${v2DiagSummary()}`, 30000, { copyLog: true });
           }
           updateHeaderStatus();
           renderLiveSet();
@@ -3107,6 +3213,10 @@
 
     async function stopSetOnPin(autoSave = true) {
       if (setActive && pinProtocolVersion === 1) commitPendingRepFallback('stopSet', { deferPostRep: true });
+      if (setActive && pinProtocolVersion === 2 && currentReps.length === 0 && Date.now() - setStartedAt > 3000) {
+        logBleDiag('v2-summary', 'Sarja ilman toistoja: ' + v2DiagSummary());
+        showPinNotice(`Pin ei lähettänyt toistoja.\n${v2DiagSummary()}`, 30000, { copyLog: true });
+      }
       activeSetToken++;
       clearZeroTimer();
       stopAudioKeepWarm();
@@ -3475,11 +3585,16 @@
       if (!rec) return;
       // Acknowledge receipt (0x52) so the Pin advances its transfer window
       if (rec.setId > 0 && rec.recSeq > 0 && dataChar && pinProtocolVersion === 2) {
-        if (rec.setId !== v2ActiveSetId) logBleDiag('v2-ack', `ACK vieraalle tietueelle (setId=${rec.setId}, seq=${rec.recSeq}, kind=${rec.kind}, aktiivinen=${v2ActiveSetId})`);
-        writeBytes(v2EncodeAckResult(rec.setId, rec.recSeq));
+        v2SendAck(rec);
       }
       const dedupKey = `${rec.setId}:${rec.recSeq}`;
       if (v2ProcessedResultKeys.has(dedupKey)) return;
+      if (v2OwnSetId > 0 && rec.setId !== v2OwnSetId) {
+        // Backlog from an earlier set (e.g. unacknowledged records): drain it, never count as reps of this set
+        v2ProcessedResultKeys.add(dedupKey);
+        logBleDiag('v2-old-rec', `Vanhan sarjan tietue ohitettu (setId=${rec.setId}, seq=${rec.recSeq}, kind=${rec.kind}, oma=${v2OwnSetId})`);
+        return;
+      }
       v2ProcessedResultKeys.add(dedupKey);
       if (v2ProcessedResultKeys.size > 512) {
         const oldest = v2ProcessedResultKeys.values().next().value;
@@ -3561,6 +3676,7 @@
         const opcode = dv.getUint8(1);
         const status = dv.getUint8(2);
         logBleDiag('v2-e0', v2HexOf(dv));
+        if (opcode === V2_CMD_ACK_RESULT && status !== 0) v2OnAckError(status);
         v2Diag.e0.push(`${opcode.toString(16)}:${status.toString(16).padStart(2, '0')}`);
         if (v2Diag.e0.length > 8) v2Diag.e0.shift();
         v2NotifyWaiters({ kind: 'e0', opcode, status });
@@ -3579,6 +3695,8 @@
       if (b0 === 0xEB) {
         v2DiagPacket('eb', dv);
         v2Diag.xfer = v2HexOf(new DataView(dv.buffer, dv.byteOffset, Math.min(dv.byteLength, 12)));
+        // u16@16 looks like the number of queued (unacknowledged) result records
+        v2XferPending = dv.byteLength >= 18 ? dv.getUint16(16, true) : null;
         v2NotifyWaiters({ kind: 'eb' });
         return;
       }
@@ -3623,12 +3741,14 @@
           if (v2LateStartUntil && Date.now() < v2LateStartUntil && st.setId > 0 && st.setId !== v2StaleSetIdAtStart && st.state !== 0 && !setActive) {
             v2LateStartUntil = 0;
             v2ActiveSetId = st.setId;
+            v2OwnSetId = st.setId;
             logBleDiag('v2-start-late', `Myöhästynyt aloitusvastaus hyväksytty (setId=${st.setId}, state=0x${st.state.toString(16)})`);
             showPinNotice('');
             v2MarkSetStarted();
           }
-          if (st.setId > 0 && st.state === 0x02) v2ActiveSetId = st.setId;
-          else if (st.setId > 0 && st.setId === v2ActiveSetId && st.state !== 0x02) v2ActiveSetId = 0;
+          // Running set reports state 0x02/0x03/0x04 (seen on fw-2.90.8); idle is 0x00/0x01 with setId 0
+          if (st.setId > 0 && st.state >= 0x02) v2ActiveSetId = st.setId;
+          else if (v2ActiveSetId > 0 && (st.setId === 0 || (st.setId === v2ActiveSetId && st.state <= 0x01))) v2ActiveSetId = 0;
           v2NotifyWaiters({ kind: 'e4', ...st });
         }
         return;
@@ -3636,13 +3756,31 @@
 
       // 0xD2: V2Result fragment (reassembles into 128-byte record)
       if (b0 === V2_RESULT_MAGIC) {
+        v2Diag.d2.frag++;
+        if (dv.byteLength > 1 && dv.getUint8(1) !== V2_RESULT_VERSION) {
+          v2Diag.d2.badHdr++;
+          v2Diag.d2.lastBadHdr = v2HexOf(new DataView(dv.buffer, dv.byteOffset, Math.min(dv.byteLength, 8)));
+          if (v2Diag.d2.badHdr <= 5) logBleDiag('v2-frag-hdr', `Tuntematon D2-otsake: ${v2Diag.d2.lastBadHdr} (len=${dv.byteLength}, char=${label || '?'})`);
+        }
         const assembled = v2AssembleFragment(v2FragMap, dv);
         if (assembled) {
           const rec = v2ParseResultRecord(assembled);
-          if (rec) handleV2ResultRecord(rec);
-          else logBleDiag('v2-crc-err', `V2Result-paketti hylätty (CRC/muoto, char=${label || '?'})`);
+          if (rec) {
+            v2Diag.d2.rec++;
+            v2Diag.d2.kinds[rec.kind] = (v2Diag.d2.kinds[rec.kind] || 0) + 1;
+            if (v2Diag.recLogged++ < 40) {
+              logBleDiag('v2-rec', `set=${rec.setId} seq=${rec.recSeq} win=${rec.windowId} kind=${rec.kind} ph=${rec.phase} valid=${rec.validBit ? 1 : 0} mv=${Number.isFinite(rec.meanVel) ? rec.meanVel.toFixed(2) : '?'} aktiivinen=${v2ActiveSetId}/${setActive ? 'on' : 'off'}`);
+            }
+            handleV2ResultRecord(rec);
+          } else {
+            v2Diag.d2.bad++;
+            logBleDiag('v2-crc-err', `V2Result-paketti hylätty (CRC/muoto, ver=${assembled[4]} kind=${assembled[5]}, char=${label || '?'}): ${Array.from(assembled.slice(0, 24)).map((x) => x.toString(16).padStart(2, '0')).join(' ')}`);
+          }
         }
+        return;
       }
+
+      if (v2Diag.unknown++ < 10) logBleDiag('v2-unknown', `char=${label || '?'} ${v2HexOf(new DataView(dv.buffer, dv.byteOffset, Math.min(dv.byteLength, 20)))}`);
     }
 
     // --- UI Rendering (Live Set) ---

@@ -2631,6 +2631,8 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
       queueMicrotask(() => cmdChar.emit([0x86]));
     } else if (op === 0x69) {
       queueMicrotask(() => cmdChar.emit([0xE5, 0x01, bytes[1], 0x03, 0x60, 0xEA, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    } else if (op === 0x52 && startBehavior === 'ack_strict' && bytes.length !== 17) {
+      queueMicrotask(() => cmdChar.emit([0xE0, 0x52, 0x09]));
     } else if (op === 0x60) {
       if (startBehavior === 'cal_required') {
         queueMicrotask(() => cmdChar.emit([0xE0, 0x60, 0x06]));
@@ -2639,9 +2641,9 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
       } else if (startBehavior === 'busy_80' && bytes[5] === 0x80) {
         queueMicrotask(() => cmdChar.emit([0xE0, 0x60, 0x03]));
       } else if (startBehavior === 'slow_start') {
-        // Pin zeroes ~3.5 s before replying with a NEW setId in a non-idle state (not 0x02, reqId not echoed)
+        // Pin zeroes ~3.5 s before replying with a NEW setId in a running state (0x03, reqId not echoed)
         const e4 = new Uint8Array(20);
-        e4[0] = 0xE4; e4[1] = 0x01; e4[2] = 0x01;
+        e4[0] = 0xE4; e4[1] = 0x01; e4[2] = 0x03;
         new DataView(e4.buffer).setUint32(4, 8, true);
         sandbox.setTimeout(() => setChar.emit(e4), 3500);
       } else {
@@ -2781,11 +2783,36 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   await api.stopSetOnPin(true);
   await Promise.resolve();
 
-  // 6c. Slow start reply (3.5 s zeroing, new setId, state 0x01) must still start the set
+  // 6c. Slow start reply (3.5 s zeroing, new setId, state 0x03) must still start the set
   startBehavior = 'slow_start';
   await drainAllTimers(api.startSetOnPin());
   assert.equal(api.setActive, true, 'Start reply after 3.5 s must be accepted (wait is 6 s)');
   assert.equal(api.v2ActiveSetId, 8);
+  await api.stopSetOnPin(true);
+  await Promise.resolve();
+
+  // 6d. Pin rejects the 9-byte ACK (E0 52 09) -> next ACK format (setId+recSeq+bootId, 17 B) is tried for the same record
+  startBehavior = 'ack_strict';
+  await drainAllTimers(api.startSetOnPin());
+  assert.equal(api.setActive, true);
+  writes.length = 0;
+  const ackRec = buildV2Result({ kind: 1, setId: 7, recSeq: 21, repIndex: 1, startUs: 9_000_000, endUs: 9_000_000, meanVelMmS: 0, romMm: 0, propVelMmS: 0, propAccMmS2: 0, phase: 1, subKind: 0 });
+  for (const frag of fragmentD2(21, ackRec, 60)) resultChar.emit(frag);
+  for (let k = 0; k < 20; k++) await Promise.resolve();
+  assert.ok(writes.some((w) => w[0] === 0x52 && w.length === 9), 'First ACK uses the documented 9-byte form');
+  const ack17 = writes.find((w) => w[0] === 0x52 && w.length === 17);
+  assert.ok(ack17, 'After E0 52 09 the 17-byte ACK (setId+recSeq+bootId) must be sent');
+  assert.equal(ack17[1], 7);
+  assert.equal(ack17[5], 21);
+  assert.deepEqual(ack17.slice(9), Array.from(bootId));
+  // Backlog record of an older set (setId=2) is ACKed but never counted as a rep of the current set
+  const repsBefore = api.currentReps.length;
+  const oldRec = buildV2Result({ kind: 2, setId: 2, recSeq: 5, repIndex: 1, startUs: 1_000_000, endUs: 1_600_000, meanVelMmS: 600, romMm: 480, propVelMmS: 640, propAccMmS2: 2000, phase: 1, subKind: 1 });
+  writes.length = 0;
+  for (const frag of fragmentD2(31, oldRec, 60)) resultChar.emit(frag);
+  for (let k = 0; k < 20; k++) await Promise.resolve();
+  assert.equal(api.currentReps.length, repsBefore, 'Old-set backlog record must not become a rep');
+  assert.ok(writes.some((w) => w[0] === 0x52 && w[1] === 2), 'Old-set backlog record must still be ACKed (drained)');
   await api.stopSetOnPin(true);
   await Promise.resolve();
 
