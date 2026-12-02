@@ -1350,6 +1350,21 @@
     let v2StartModeIdx = 0;
     let v2CalibrationValid = null; // true / false / null
     let v2LastLeaseAt = 0;
+    let v2LastSeenSetId = 0;
+    const v2DiagLastHex = {};
+    function v2HexOf(dv) {
+      if (!dv) return '';
+      const out = [];
+      for (let i = 0; i < dv.byteLength; i++) out.push(dv.getUint8(i).toString(16).padStart(2, '0'));
+      return out.join(' ');
+    }
+    // Log a V2 status packet to BLE diagnostics only when its content changes (avoids spam)
+    function v2DiagPacket(kind, dv) {
+      const hex = v2HexOf(dv);
+      if (v2DiagLastHex[kind] === hex) return;
+      v2DiagLastHex[kind] = hex;
+      if (typeof logBleDiag === 'function') logBleDiag('v2-' + kind, hex);
+    }
     let v2NotifyBindings = [];
     let v2FragMap = new Map();
     let v2ProcessedResultKeys = new Set();
@@ -2600,6 +2615,8 @@
       const curSet = v2ParseSetStatus(await v2ReadOptional(setChar));
       // Adopt only a set that is really running (state 0x02); a finished set keeps its old setId in 0xE4
       if (curSet && curSet.setId > 0 && curSet.state === 0x02) v2ActiveSetId = curSet.setId;
+      if (curSet && curSet.setId > 0) v2LastSeenSetId = curSet.setId;
+      if (sess) logBleDiag('v2-conn', `session state=0x${sess.sessionState.toString(16)} cal=${sess.calRecordState}; set state=${curSet ? '0x' + curSet.state.toString(16) + ' id=' + curSet.setId : '-'}`);
 
       // Mandatory V2 application-ready handshake (0x06 -> 0x86) + workout lease (0x69 0x01 -> 0xE5)
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -2697,6 +2714,21 @@
             const backoff = V2_BUSY_BACKOFF_MS[busyRetries++];
             logBleDiag('v2-busy', `Pin varattu (0x03), uusi yritys ${busyRetries}/${V2_BUSY_BACKOFF_MS.length} ${backoff} ms päästä`);
             await sleep(backoff);
+            if (busyRetries === 2) {
+              // Escalation: close any set the Pin may still hold (any state) and reset the app context lease
+              const staleId = v2ActiveSetId || v2LastSeenSetId;
+              if (staleId > 0) {
+                logBleDiag('v2-busy', `Suljetaan mahdollinen vanha sarja (setId=${staleId})`);
+                const sw = v2WaitForEvent((e) => e.kind === 'e4' || (e.kind === 'e0' && e.opcode === V2_CMD_STOP_SET), 1200);
+                await writeBytes(v2EncodeStopSet(++v2ReqId, staleId, v2BootId));
+                await sw;
+                v2ActiveSetId = 0;
+              }
+              const iw = v2WaitForEvent((e) => e.kind === 'e5', 1000);
+              await writeBytes(new Uint8Array([V2_CMD_APP_CONTEXT, V2_APP_CTX_IDLE]));
+              await iw;
+              await sleep(300);
+            }
             const rw = v2WaitForEvent((e) => e.kind === 'ready86', 1200);
             await writeBytes(new Uint8Array([V2_CMD_APP_READY]));
             await rw;
@@ -3445,12 +3477,14 @@
       if (dv.byteLength === 3 && b0 === 0xE0) {
         const opcode = dv.getUint8(1);
         const status = dv.getUint8(2);
+        logBleDiag('v2-e0', v2HexOf(dv));
         v2NotifyWaiters({ kind: 'e0', opcode, status });
         return;
       }
 
       // 0xE5: V2 AppContext lease reply
       if (b0 === 0xE5 && dv.byteLength >= 8) {
+        v2DiagPacket('e5', dv);
         v2NotifyWaiters({ kind: 'e5', ctx: dv.getUint8(2), flags: dv.getUint8(3), leaseMs: dv.getUint32(4, true) });
         return;
       }
@@ -3466,6 +3500,7 @@
 
       // 0xE1: V2 Session status
       if (b0 === 0xE1) {
+        v2DiagPacket('e1', dv);
         const sess = v2ParseSessionStatus(dv);
         if (sess && v2CalibrationValid === null) {
           v2CalibrationValid = sess.calRecordState !== 0;
@@ -3482,8 +3517,10 @@
 
       // 0xE4: V2 Measurement/Set status (carries assigned setId!)
       if (b0 === 0xE4) {
+        v2DiagPacket('e4', dv);
         const st = v2ParseSetStatus(dv);
         if (st) {
+          if (st.setId > 0) v2LastSeenSetId = st.setId;
           if (st.setId > 0 && st.state === 0x02) v2ActiveSetId = st.setId;
           else if (st.setId > 0 && st.setId === v2ActiveSetId && st.state !== 0x02) v2ActiveSetId = 0;
           v2NotifyWaiters({ kind: 'e4', ...st });
