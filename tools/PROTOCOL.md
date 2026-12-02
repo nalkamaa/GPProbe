@@ -39,7 +39,7 @@ Standard services also present: `0x180a` (Device Info: `0x2a26` `"2.90.8"`, `0x2
 |---|---|---|---|
 | `0x06` | 1 B | `[0x06]` | Application-ready / awake handshake → `0x86` (1 B). **Required before `0x69` and `0x60`.** |
 | `0x41` | 1 B | `[0x41]` | Read training settings → `0xE3` (15 B, `f32@7`/`f32@11` min rep distance in mm, default 50 mm). |
-| `0x52` | 9 B | `[0x52, setId(u32), recSeq(u32)]` | Acknowledge received `0xD2` result record. |
+| `0x52` | 9 B | `[0x52, setId(u32), recSeq(u32)]` | Acknowledge received `0xD2` result record. **Rejected (`E0 52 09`) by fw-2.90.8 — see observations below.** |
 | `0x54` | 1 B | `[0x54]` | Link health query → `0xE6` (20 B). |
 | `0x60` | 14 B | `[0x60, reqId(u32), modeFlags(u8), bootId(8B)]` | Start set. `modeFlags`: `0x40` (v3), fallback `0x80` (v2) or `0x00` (v1) on `E0 60 09`. `bootId` is raw `0xEA[4..11]`. Replies with `0xE4` (`setId != 0`). |
 | `0x61` | 17 B | `[0x61, reqId(u32), setId(u32), bootId(8B)]` | Stop active set. |
@@ -50,6 +50,17 @@ Error replies have format `[0xE0, opcode, status]` (3 B):
 - `0x03`: Not ready / busy (send `0x06` first, or retry).
 - `0x06`: Calibration required (after migrating from V1 to `fw-2.90.8`, the Pin requires a one-time 6-face calibration in the official Gpath app).
 - `0x09`: Invalid parameter / `bootId` mismatch / unsupported mode flag / no active set.
+
+### fw-2.90.8 field observations (2026-12-02, Gpath Lite BLE log)
+
+- `0x60` mode `0x40` → `E0 60 09` (unsupported); `0x80` works, `0xE4` with the new setId arrives **~3.9 s** later (sensor zeroing).
+- `E0 60 03` (busy) persists while the result queue holds unacknowledged records; restarting the Pin clears it.
+- `0xE4` while a set runs: state `0x02` → `0x03`/`0x04` alternating per rep, `u16@8` = rep count, `u32@12` = ms since set start. Idle = state `0x01` (or `0x00`) with setId `0`.
+- `0xEB` transfer status: `u8@2` state (1 idle, 2 sending), `u32@4` = connection counter of the queue head, `u32@12` = last created record seq, `u16@16` = records queued, `u16@18` = 6 (retry limit?).
+- `0xD2` record field `0x10` is that per-connection counter (1, 2, 3 …), **not** the `0xE4` setId. Kinds seen: 4 (on connect), 1 (phase start), 3; kind 2 not seen yet.
+- Unacknowledged records are re-sent every ~2 s, ~4 times, then the next one; the queue keeps growing.
+- `0x52` ACK: `[0x52, u32@0x10, u32@0x14]` → `E0 52 09`; 17-byte variants → `E0 52 02` (length?); 21 bytes → ATT write error. **Correct format still unknown** — the app searches 9-byte field pairs automatically and stores the one that works.
+- `0x61` stop → `E0 61 09` observed even for a running set; the set still went idle.
 
 ### V2 Live Rep Results (`0xD2`, 128 bytes reassembled)
 
