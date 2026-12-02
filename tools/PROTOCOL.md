@@ -21,9 +21,9 @@ Source: Live GATT probing of `GPATH_Sensor` (`E8:3D:C1:23:15:8A`, `2.90.8`, `HW-
 | UUID | Props | Packet | Purpose |
 |---|---|---|---|
 | `58775354-81ea-446c-a90f-962564dc1225` | Read, Write, Notify | `0x86`, `0xE0`, `0xE3`, `0xE5`, `0xE6`, `0xEB` | Command channel & command replies |
-| `918ffb4b-d399-472f-b81f-f77f653a89bd` | Read, Notify | `0xE1` (20B) | Session status (`u16@2` connSeq, `u8@4` state, `u8@17` calibration record state) |
+| `918ffb4b-d399-472f-b81f-f77f653a89bd` | Read, Notify | `0xE1` (20B) | Session status (`u16@2` connSeq, `u8@4` state: 0 idle/1 zeroing/2 settling/3 active, `u16@6` sessionSeq, `u8@14..16` zeroing/activity flags, `u8@17` calibration record state) |
 | `5dfec28f-e5e4-4993-801a-2c84133c222b` | Read, Notify | `0xE2` (20B) | Calibration status (`u64@4` calId, `u8@12` stage, `u8@13` pose, `u8@17` flags) |
-| `c88ee236-08ae-48a4-b320-e928174d919c` | Read, Notify | `0xE4` (20B) | Measurement / active set status (`u8@2` state, `u32@4` setId, `u16@8` reqId) |
+| `c88ee236-08ae-48a4-b320-e928174d919c` | Read, Notify | `0xE4` (20B) | Measurement / active set status (`u8@2` state, `u32@4` setId, `u16@8` repCount, `u32@12` elapsedMs) |
 | `58e5c291-a7b2-4f17-9289-5e6b21db742e` | Notify | `0xD2` frags | Reassembled 128-byte `V2Result` records (live reps) |
 | `fcb733ab-655b-4310-9318-1b7454d5724d` | Read, Notify | `0xE6` (20B) | Link health (`u16@10` MTU) |
 | `38cf7f0b-4c79-47c5-9fd5-afbd8087872f` | Read, Notify | `0xEB` (20B) | Transfer status |
@@ -41,8 +41,8 @@ Standard services also present: `0x180a` (Device Info: `0x2a26` `"2.90.8"`, `0x2
 | `0x41` | 1 B | `[0x41]` | Read training settings → `0xE3` (15 B, `f32@7`/`f32@11` min rep distance in mm, default 50 mm). |
 | `0x52` | 9 B | `[0x52, setId(u32), recSeq(u32)]` | Acknowledge received `0xD2` result record. **Rejected (`E0 52 09`) by fw-2.90.8 — see observations below.** |
 | `0x54` | 1 B | `[0x54]` | Link health query → `0xE6` (20 B). |
-| `0x60` | 14 B | `[0x60, reqId(u32), modeFlags(u8), bootId(8B)]` | Start set. `modeFlags`: `0x40` (v3), fallback `0x80` (v2) or `0x00` (v1) on `E0 60 09`. `bootId` is raw `0xEA[4..11]`. Replies with `0xE4` (`setId != 0`). |
-| `0x61` | 17 B | `[0x61, reqId(u32), setId(u32), bootId(8B)]` | Stop active set. |
+| `0x60` | 14 B | `[0x60, reqId(u32), modeFlags(u8), bootId(8B)]` | Start session/set. `modeFlags`: `0x40` (v3, `E0 60 09` on fw-2.90.8), `0x80` (v2, starts session: `E1` 0→1→2→3 + `E4` 0→1 armed after ~3.9 s), or `0x00` (v1). `bootId` is raw `0xEA[4..11]`. |
+| `0x61` | 17 B | `[0x61, reqId(u32), idParam(u32), bootId(8B)]` | Stop active session/set. Sending `0xE4` `setId` returned `E0 61 09` while running; likely expects `sessionId` (`0xEB u32@4`). Client probes prioritized IDs on `E0 61 09`. |
 | `0x64` | 1 B | `[0x64]` | Transfer status query → `0xEB` (20 B). |
 | `0x69` | 2 B | `[0x69, appContext(u8)]` | App context lease (`0x01` = workout, 60 s lease; `0x02` = idle) → `0xE5` (20 B, `u32@4` lease ms). Renew every ~25 s during workout. |
 
@@ -51,16 +51,23 @@ Error replies have format `[0xE0, opcode, status]` (3 B):
 - `0x06`: Calibration required (after migrating from V1 to `fw-2.90.8`, the Pin requires a one-time 6-face calibration in the official Gpath app).
 - `0x09`: Invalid parameter / `bootId` mismatch / unsupported mode flag / no active set.
 
-### fw-2.90.8 field observations (2026-12-02, Gpath Lite BLE log)
+### fw-2.90.8 field observations (2026-12-02, Gpath Lite BLE logs)
 
-- `0x60` mode `0x40` → `E0 60 09` (unsupported); `0x80` works, `0xE4` with the new setId arrives **~3.9 s** later (sensor zeroing).
-- `E0 60 03` (busy) persists while the result queue holds unacknowledged records; restarting the Pin clears it.
-- `0xE4` while a set runs: state `0x02` → `0x03`/`0x04` alternating per rep, `u16@8` = rep count, `u32@12` = ms since set start. Idle = state `0x01` (or `0x00`) with setId `0`.
-- `0xEB` transfer status: `u8@2` state (1 idle, 2 sending), `u32@4` = connection counter of the queue head, `u32@12` = last created record seq, `u16@16` = records queued, `u16@18` = 6 (retry limit?).
-- `0xD2` record field `0x10` is that per-connection counter (1, 2, 3 …), **not** the `0xE4` setId. Kinds seen: 4 (on connect), 1 (phase start), 3; kind 2 not seen yet.
-- Unacknowledged records are re-sent every ~2 s, ~4 times, then the next one; the queue keeps growing.
-- `0x52` ACK: `[0x52, u32@0x10, u32@0x14]` → `E0 52 09`; 17-byte variants → `E0 52 02` (length?); 21 bytes → ATT write error. **Correct format still unknown** — the app searches 9-byte field pairs automatically and stores the one that works.
-- `0x61` stop → `E0 61 09` observed even for a running set; the set still went idle.
+- `0x60` mode `0x40` → `E0 60 09` (unsupported). `0x60` mode `0x80` starts a **session** (not a single `0xE4` `setId`):
+  - `0xEB` immediately initializes `u32@4 = sessionId` (e.g. `4`), `u32@8 = streamId` (e.g. `0x1b = 27`, constant for the session), `lastSeq = 0`, `pending = 0`.
+  - `0xE1` transitions `state = 0 → 1 → 2` (with zeroing bitmask `byte[15]: 0x46 → 0x42 → 0x40 → 0x00`, ~3 s) → `state = 3` (ACTIVE SESSION, ~3.9 s after `0x60`).
+  - `0xE4` transitions `0x00 → 0x01` (ARMED, `setId = 0`) and stays at `0x01/0` until bar movement begins.
+  - Inside an active session, the Pin **autonomously segments movement bouts** into sequential `0xE4` `setId`s (e.g. `30 → 0 → 31 → 0 → 32`) without additional `0x60` commands.
+- `0xE4` during a movement bout: state `0x02` (start) → `0x03` (active) ↔ `0x04` (pause/rest, matching `E1 byte[16] = 0x04`), `u16@8` = rep count (`1, 2, 3 …`), `u32@12` = elapsed ms since bout start. Armed/idle = `0x01`/`0x00` with `setId = 0`.
+- `0xEB` transfer status (20 B): `u8@1` = ver (`2`), `u8@2` = state (`1` idle, `2` sending), `u32@4` = `sessionId` (matches `0xD2` `u32@0x10`), `u32@8` = constant session/stream ID (e.g. `0x1b`), `u32@12` = `lastCreatedSeq`, `u16@16` = `pendingCount` (decrements by 1 on head drop/ACK), `u16@18` = flags (`0` normal, `4` on first timeout/drop, `6` resending after drop).
+- `0xD2` record field `0x10` is `sessionId` (matching `0xEB u32@4`), **not** `0xE4`'s auto-segmented `setId`. On session start the Pin emits `kind = 4` (`seq = 1`, `valid = 0`) as a session-start record; each 128 B record arrives in 1 fragment on iOS/Bluefy (`MTU > 136 B`).
+- Unacknowledged records are retransmitted **4 times at ~2 s intervals (~8 s/record)** before expiring and advancing the queue head; meanwhile new reps (`seq = 10..19`) accumulate behind the stuck head, and `E0 60 03` (busy) persists while the queue is blocked.
+- `0x52` ACK length & format constraints:
+  - **21 B** → rejected at Bluefy/CoreBluetooth ATT layer (`write-err: 2`, >20 B write limit; never reaches Pin).
+  - **17 B** → `E0 52 02` (invalid length).
+  - **9 B** (`[0x52, u32@0x10, u32@0x14]`) → `E0 52 09` (passes length check, fails param validation).
+  - **Correct format still being discovered**: the app uses a paced, bounded prober (`<= 17 B`, max 3 tries/record across prioritized 9 B, 13 B, and 5 B candidates including `recSeq+sess`, `req+recSeq`, `eb8+recSeq`, `e4Set+recSeq`, `e1Sess+recSeq`, etc.) and confirms via `0xEB` pending drop or 2 advancing records.
+- `0x61` stop: passing `0xE4`'s `setId` (`32`) returned **`E0 61 09`** and left set `32` running (`E4` `elapsedMs` kept ticking `6250 → 6637 → 8062 ms`). Likely expects `sessionId` (`0xEB u32@4`); the app falls back across `ebSess`, `ebStream`, `e1Sess`, `setId`, `startReq`, `0` on `E0 61 09`.
 
 ### V2 Live Rep Results (`0xD2`, 128 bytes reassembled)
 

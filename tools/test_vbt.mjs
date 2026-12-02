@@ -265,11 +265,20 @@ function loadApp(opts = {}) {
       get v2ActiveSetId() { return v2ActiveSetId; },
       get v2BootId() { return v2BootId; },
       get v2CalibrationValid() { return v2CalibrationValid; },
+      get v2SessionState() { return v2SessionState; },
+      get v2EbSessId() { return v2EbSessId; },
+      get v2EbStreamId() { return v2EbStreamId; },
+      get v2XferPending() { return v2XferPending; },
+      get v2RecFloor() { return v2RecFloor; },
+      get v2LastSeenSetId() { return v2LastSeenSetId; },
+      get v2LateStartUntil() { return v2LateStartUntil; },
+      get v2StartingSet() { return v2StartingSet; },
+      V2_BUILD_TAG, V2_ACK_CANDS, V2_ACK_MAX_TRIES_PER_REC, v2Ack, v2StopFmt,
       V2_SERVICE_UUID, V2_CHR_CMD_UUID, V2_CHR_CAPS_UUID, V2_CHR_SESSION_UUID, V2_CHR_CALIB_UUID,
-      V2_CHR_SET_UUID, V2_CHR_POWER_UUID, V2_CHR_RESULT_UUID, V2_CHR_SAMPLES_UUID,
-      v2Crc32, v2EncodeStartSet, v2EncodeStopSet, v2EncodeAckResult,
-      v2ParseCapabilities, v2ParsePowerStatus, v2ParseCalibrationStatus, v2ParseSetStatus,
-      v2AssembleFragment, v2ParseResultRecord, onV2Notification,
+      V2_CHR_SET_UUID, V2_CHR_POWER_UUID, V2_CHR_RESULT_UUID, V2_CHR_TRANSFER_UUID, V2_CHR_SAMPLES_UUID,
+      v2Crc32, v2EncodeStartSet, v2EncodeStopSet, v2EncodeAckCand, v2DiagSummary,
+      v2ParseCapabilities, v2ParsePowerStatus, v2ParseSessionStatus, v2ParseCalibrationStatus, v2ParseSetStatus,
+      v2AssembleFragment, v2ParseResultRecord, onV2Notification, formatBleDiagLogText, copyBleDiagLog,
       get bleDevice() { return bleDevice; },
       set bleDevice(v) { bleDevice = v; },
       get currentReps() { return currentReps; },
@@ -2031,9 +2040,9 @@ test('20. Live BLE 0x02 fallback (0x01-0x01, 0x06, stopSet) & expanded diagnosti
     return { target: { value: dv } };
   };
 
-  assert.equal(api.BLE_DIAG_MAX, 300);
-  for (let i = 0; i < 310; i++) api.logBleDiag('test', `entry-${i}`);
-  assert.equal(api.bleDiagLog.length, 300, 'bleDiagLog must cap at BLE_DIAG_MAX=300');
+  assert.equal(api.BLE_DIAG_MAX, 400);
+  for (let i = 0; i < 410; i++) api.logBleDiag('test', `entry-${i}`);
+  assert.equal(api.bleDiagLog.length, 400, 'bleDiagLog must cap at BLE_DIAG_MAX=400');
   api.bleDiagLog.length = 0;
 
   // dropped-inactive & trace-b1 & trace-truncated / trace-short
@@ -2541,11 +2550,18 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   assert.equal(new DataView(cmd61.buffer).getUint32(5, true), 7);
   assert.deepEqual(Array.from(cmd61.slice(9)), Array.from(bootId));
 
-  const ack52 = api.v2EncodeAckResult(7, 3);
+  const ackSampleRec = { setId: 7, recSeq: 3, fragSeq: 3, raw: new Uint8Array(128) };
+  new DataView(ackSampleRec.raw.buffer).setUint32(0x10, 7, true);
+  new DataView(ackSampleRec.raw.buffer).setUint32(0x14, 3, true);
+  const ack52 = api.v2EncodeAckCand(ackSampleRec, api.V2_ACK_CANDS[0], 1);
   assert.equal(ack52.length, 9);
   assert.equal(ack52[0], 0x52);
-  assert.equal(new DataView(ack52.buffer).getUint32(1, true), 7);
-  assert.equal(new DataView(ack52.buffer).getUint32(5, true), 3);
+  assert.equal(new DataView(ack52.buffer).getUint32(1, true), 3);
+  assert.equal(new DataView(ack52.buffer).getUint32(5, true), 7);
+  for (const cand of api.V2_ACK_CANDS) {
+    const p = api.v2EncodeAckCand(ackSampleRec, cand, 9);
+    if (p) assert.ok(p.length <= 17, `ACK candidate ${cand.id} must be <= 17 B, got ${p.length}`);
+  }
 
   // Build synthetic 128-byte V2Result record with valid CRC32
   function buildV2Result({ kind = 2, flags = 1, setId = 7, recSeq = 1, repIndex = 1, startUs = 1000000, endUs = 1500000, meanVelMmS = 620, romMm = 480, propVelMmS = 660, propAccMmS2 = 2400, phase = 1, subKind = 1 }) {
@@ -2616,7 +2632,7 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
 
   const writes = [];
   let startBehavior = 'cal_required'; // first test E0 60 06, then fallback 0x40->0x80->E4
-  let cmdChar, setChar, resultChar;
+  let cmdChar, sessChar, setChar, resultChar, samplesChar;
 
   const capsBytes = new Uint8Array([0xEA, 0x02, 0x02, 0x08, ...bootId, 0xFF, 0x03, 0x00, 0x00, 0x02, 0x01, 0x02, 0x02]);
   const powerBytes = new Uint8Array([0xEC, 0x01, 0x11, 0x42, 0xF1, 0x0E, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
@@ -2631,10 +2647,16 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
       queueMicrotask(() => cmdChar.emit([0x86]));
     } else if (op === 0x69) {
       queueMicrotask(() => cmdChar.emit([0xE5, 0x01, bytes[1], 0x03, 0x60, 0xEA, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    } else if (op === 0x61) {
+      const idleE4 = new Uint8Array(20);
+      idleE4[0] = 0xE4; idleE4[1] = 0x01; idleE4[2] = 0x01;
+      const idleE1 = new Uint8Array(sessBytes);
+      idleE1[4] = 0x00;
+      queueMicrotask(() => { setChar.emit(idleE4); sessChar.emit(idleE1); });
     } else if (op === 0x52 && startBehavior === 'ack_strict') {
-      // Simulated firmware: only [0x52, recSeq(@0x14), session(@0x10)] is valid; 17 B -> 02, others -> 09
+      // Simulated firmware: only [0x52, reqId, recSeq(@0x14)] is valid (rejects #1 recSeq+sess -> 09, accepts #2 req+recSeq)
       const dvb = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      const ok = bytes.length === 9 && dvb.getUint32(5, true) === 7 && dvb.getUint32(1, true) >= 20;
+      const ok = bytes.length === 9 && dvb.getUint32(5, true) >= 20 && dvb.getUint32(1, true) > 0 && dvb.getUint32(1, true) !== 7;
       if (!ok) queueMicrotask(() => cmdChar.emit([0xE0, 0x52, bytes.length === 9 ? 0x09 : 0x02]));
     } else if (op === 0x60) {
       if (startBehavior === 'cal_required') {
@@ -2644,7 +2666,7 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
       } else if (startBehavior === 'busy_80' && bytes[5] === 0x80) {
         queueMicrotask(() => cmdChar.emit([0xE0, 0x60, 0x03]));
       } else if (startBehavior === 'slow_start') {
-        // Pin zeroes ~3.5 s before replying with a NEW setId in a running state (0x03, reqId not echoed)
+        // Pin zeroes ~3.5 s before replying with a NEW setId in a running state (0x03)
         const e4 = new Uint8Array(20);
         e4[0] = 0xE4; e4[1] = 0x01; e4[2] = 0x03;
         new DataView(e4.buffer).setUint32(4, 8, true);
@@ -2654,22 +2676,23 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
         const dv = new DataView(e4.buffer);
         e4[0] = 0xE4; e4[1] = 0x01; e4[2] = 0x02;
         dv.setUint32(4, 7, true);
-        dv.setUint16(8, new DataView(bytes.buffer).getUint32(1, true) & 0xFFFF, true);
         queueMicrotask(() => setChar.emit(e4));
       }
     }
   });
+  sessChar = makeChar(sessBytes);
   setChar = makeChar(initSetBytes);
   resultChar = makeChar();
+  samplesChar = makeChar();
   const charMap = new Map([
     [api.V2_CHR_CMD_UUID, cmdChar],
     [api.V2_CHR_CAPS_UUID, makeChar(capsBytes)],
-    [api.V2_CHR_SESSION_UUID, makeChar(sessBytes)],
+    [api.V2_CHR_SESSION_UUID, sessChar],
     [api.V2_CHR_CALIB_UUID, makeChar(calibBytes)],
     [api.V2_CHR_SET_UUID, setChar],
     [api.V2_CHR_POWER_UUID, makeChar(powerBytes)],
     [api.V2_CHR_RESULT_UUID, resultChar],
-    [api.V2_CHR_SAMPLES_UUID, makeChar()]
+    [api.V2_CHR_SAMPLES_UUID, samplesChar]
   ]);
 
   let requestedOpts = null;
@@ -2709,11 +2732,13 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   assert.ok(requestedOpts.filters.some((f) => f.services && f.services.includes(api.V2_SERVICE_UUID)), 'requestDevice must include V2_SERVICE_UUID in filters');
   assert.ok(requestedOpts.optionalServices.includes(api.V2_SERVICE_UUID), 'optionalServices must include V2_SERVICE_UUID');
   assert.equal(api.pinProtocolVersion, 2);
+  assert.equal(samplesChar._listeners.length, 0, 'Must NOT subscribe to unused 0xD0 samplesChar');
   assert.deepEqual(Array.from(api.v2BootId), Array.from(bootId));
   assert.equal(els.get('batteryText').textContent, '• 66%');
   assert.equal(api.zeroing, false, 'V2 connect must be ready immediately without V1 3s zeroing');
   assert.ok(writes.some((w) => w.length === 1 && w[0] === 0x06), 'Must send 0x06 applicationReady');
   assert.ok(writes.some((w) => w.length === 2 && w[0] === 0x69 && w[1] === 0x01), 'Must send 0x69 0x01 workout lease');
+  assert.ok(writes.some((w) => w.length === 1 && w[0] === 0x64), 'Must prime 0xEB transfer status with 0x64 on connect');
 
   // 3. Start set when Pin replies E0 60 06 -> calibration required notice, set does NOT activate
   els.get('exerciseSelect').value = 'Penkkipunnerrus';
@@ -2742,7 +2767,7 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   assert.ok(Math.abs(api.currentReps[0].rangeOfMotionCm - 48.0) < 1e-2);
   assert.ok(Math.abs(api.currentReps[0].propulsiveVelocity - 0.66) < 1e-3);
   assert.ok(Math.abs(api.currentReps[0].propulsiveAcceleration - 2.4) < 1e-2);
-  assert.ok(writes.some((w) => w.length === 9 && w[0] === 0x52 && w[1] === 7 && w[5] === 1), 'Must ACK 0xD2 with 0x52');
+  assert.ok(writes.some((w) => w.length === 9 && w[0] === 0x52 && w[1] === 1 && w[5] === 7), 'Must ACK 0xD2 with prioritized 0x52 (recSeq+sess)');
 
   const rep1Ecc = buildV2Result({ kind: 2, setId: 7, recSeq: 2, repIndex: 1, startUs: 1_700_000, endUs: 2_500_000, meanVelMmS: 380, romMm: 480, phase: 2, subKind: 0 });
   for (const frag of fragmentD2(2, rep1Ecc, 64)) resultChar.emit(frag);
@@ -2762,13 +2787,12 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   assert.ok(writes.some((w) => w.length === 17 && w[0] === 0x61 && w[5] === 7), 'stopSetOnPin must send 0x61 with setId=7');
   assert.equal(api.currentSetSaved, true);
 
-  // 6b. Persistent E0 60 03 (busy) in mode 0x80 -> retries, escalation (0x61 stale stop, 0x64, 0x69 0x02), then mode 0x00
+  // 6b. Persistent E0 60 03 (busy) in mode 0x80 -> retries, escalation (0x64, 0x69 0x02; no bogus 0x61 when idle), then mode 0x00
   const drainAllTimers = async (promise) => {
     let done = false;
     const p = promise.then(() => { done = true; }, () => { done = true; });
     for (let i = 0; i < 400 && !done; i++) {
       for (let k = 0; k < 30; k++) await Promise.resolve();
-      // Fire only the shortest pending timer, after microtasks (BLE replies) have settled
       const pending = timers.filter((t) => !t.cleared).sort((a, b) => a.ms - b.ms);
       if (pending.length) { pending[0].cleared = true; pending[0].fn(); }
     }
@@ -2779,7 +2803,7 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   await drainAllTimers(api.startSetOnPin());
   assert.equal(api.setActive, true, 'Persistent busy in 0x80 must fall back to mode 0x00 and start the set');
   assert.equal(writes.filter((w) => w[0] === 0x60 && w[5] === 0x80).length, 4, 'Mode 0x80: first try + 3 busy retries');
-  assert.ok(writes.some((w) => w.length === 17 && w[0] === 0x61 && w[5] === 7), 'Busy escalation must stop the last seen setId');
+  assert.equal(writes.some((w) => w[0] === 0x61), false, 'Busy escalation must NOT send bogus 0x61 when session/set is idle');
   assert.ok(writes.some((w) => w.length === 1 && w[0] === 0x64), 'Busy escalation must query transfer status (0x64)');
   assert.ok(writes.some((w) => w.length === 2 && w[0] === 0x69 && w[1] === 0x02), 'Busy escalation must reset the app context lease');
   assert.ok(writes.some((w) => w[0] === 0x60 && w[5] === 0x00), 'Must try mode 0x00 after persistent busy');
@@ -2795,7 +2819,9 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   await Promise.resolve();
 
   // 6d. Queue snapshot (0xEB) before start: older records are backlog (drained, not reps).
-  //     Pin rejects [0x52, s, seq] (E0 52 09) -> ACK search finds [0x52, seq, s] and keeps it.
+  //     Pin rejects #1 recSeq+sess (E0 52 09) -> ACK prober finds #2 req+recSeq and keeps it.
+  //     Flush any pending 240ms ACK wait from step 5 first
+  for (let k = 0; k < 50; k++) { for (const t of timers) { if (!t.cleared && t.ms <= 500) { t.cleared = true; t.fn(); } } await Promise.resolve(); }
   startBehavior = 'ack_strict';
   const eb = new Uint8Array(20);
   const ebv = new DataView(eb.buffer);
@@ -2813,8 +2839,8 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   })());
   for (let k = 0; k < 200; k++) { for (const t of timers) { if (!t.cleared && t.ms <= 500) { t.cleared = true; t.fn(); } } await Promise.resolve(); }
   assert.equal(api.currentReps.length, repsBefore, 'Record created before the start (seq <= 30) must not become a rep');
-  assert.ok(writes.some((w) => w.length === 9 && w[0] === 0x52 && w[1] === 7 && w[5] === 25), 'Documented ACK form tried first');
-  assert.ok(writes.some((w) => w.length === 9 && w[0] === 0x52 && w[1] === 25 && w[5] === 7), 'ACK search must reach [0x52, recSeq, s]');
+  assert.ok(writes.some((w) => w.length === 9 && w[0] === 0x52 && w[1] === 25 && w[5] === 7), 'Candidate #1 (recSeq+sess) tried first');
+  assert.ok(writes.some((w) => w.length === 9 && w[0] === 0x52 && w[5] === 25 && w[1] !== 7), 'ACK search must advance to req+recSeq');
   // New record after start (seq 31) counts as a rep and is ACKed with the found form right away
   writes.length = 0;
   const newRec = buildV2Result({ kind: 2, setId: 7, recSeq: 31, repIndex: 1, startUs: 5_000_000, endUs: 5_600_000, meanVelMmS: 580, romMm: 470, propVelMmS: 610, propAccMmS2: 1900, phase: 1, subKind: 1 });
@@ -2823,8 +2849,7 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   assert.equal(api.currentReps.length, repsBefore + 1, 'Record created after the start must count as a rep');
   const ack31 = writes.filter((w) => w[0] === 0x52);
   assert.equal(ack31.length, 1, 'Found ACK form is reused without searching again');
-  assert.equal(ack31[0][1], 31);
-  assert.equal(ack31[0][5], 7);
+  assert.equal(ack31[0][5], 31);
   await api.stopSetOnPin(true);
   await Promise.resolve();
 
@@ -2972,6 +2997,534 @@ test('26. Anchor warmup guard (2026-11-29 Set #3), light-day +1 set priority & l
   assert.equal(pDeload.lightDay, false, 'Deload week must not enable lightDay bonus sets');
   assert.equal(pDeload.lightDayBonusSets, 0);
   api.vbtSettings.cycle = null;
+});
+
+test('27. V2 r2: paced 0x52 ACK prober, armed E1/E4 session, 0x61 fallback, double-tap lock, reconnect reset & unified copy-log', async () => {
+  const { api, els, sandbox, timers, setNow, advanceMs } = loadApp();
+  setNow(1700002000000);
+
+  // Pre-seed legacy 8d2eca2 localStorage key ('gpath_v2_ackfmt'='4') to verify purge on connect
+  sandbox.localStorage.setItem('gpath_v2_ackfmt', '4');
+  sandbox.localStorage.setItem('gpath_v2_ackcand2', '0x10+0x14');
+
+  const bootId = new Uint8Array([0x6B, 0x0C, 0x3B, 0x5D, 0x23, 0xFC, 0xCF, 0x73]);
+  const makeChar = (initialBytes = null, onWrite = null) => {
+    const listeners = [];
+    return {
+      _listeners: listeners,
+      addEventListener(type, fn) { if (type === 'characteristicvaluechanged') listeners.push(fn); },
+      removeEventListener(type, fn) { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); },
+      async startNotifications() {},
+      async readValue() {
+        const b = initialBytes ? new Uint8Array(initialBytes) : new Uint8Array(0);
+        return new DataView(b.buffer);
+      },
+      async writeValueWithResponse(val) { if (onWrite) await onWrite(new Uint8Array(val)); },
+      emit(bytes) {
+        const dv = bytes instanceof DataView ? bytes : new DataView(new Uint8Array(bytes).buffer);
+        listeners.slice().forEach((fn) => fn({ target: { value: dv } }));
+      }
+    };
+  };
+
+  function buildRec({ kind = 2, flags = 1, sessId = 4, recSeq = 1, repIndex = 1, meanVelMmS = 610, romMm = 470, propVelMmS = 640, propAccMmS2 = 2100, phase = 1, subKind = 1 }) {
+    const rec = new Uint8Array(128);
+    const dv = new DataView(rec.buffer);
+    rec[0] = 0x47; rec[1] = 0x50; rec[2] = 0x52; rec[3] = 0x32;
+    rec[4] = 2; rec[5] = kind;
+    dv.setUint16(6, flags, true);
+    rec.set(bootId, 8);
+    dv.setUint32(0x10, sessId, true);
+    dv.setUint32(0x14, recSeq, true);
+    dv.setUint32(0x20, repIndex, true);
+    dv.setUint32(0x24, recSeq, true);
+    dv.setUint32(0x30, 1_000_000, true);
+    dv.setUint32(0x38, 1_600_000, true);
+    dv.setFloat32(0x40, meanVelMmS, true);
+    dv.setFloat32(0x48, romMm, true);
+    dv.setFloat32(0x4C, propVelMmS, true);
+    dv.setFloat32(0x68, propAccMmS2, true);
+    rec[0x5C] = phase; rec[0x5D] = 1; rec[0x5E] = subKind;
+    dv.setUint32(124, api.v2Crc32(rec, 124), true);
+    return rec;
+  }
+  function makeSingleFrag(seq, rec128) {
+    const f = new Uint8Array(8 + 128);
+    const dv = new DataView(f.buffer);
+    f[0] = 0xD2; f[1] = 0x02;
+    dv.setUint32(2, seq, true);
+    dv.setUint16(6, 0, true);
+    f.set(rec128, 8);
+    return new DataView(f.buffer);
+  }
+  function makeE1(connSeq, state, sessionSeq) {
+    const b = new Uint8Array(20);
+    const dv = new DataView(b.buffer);
+    b[0] = 0xE1; b[1] = 0x02;
+    dv.setUint16(2, connSeq, true);
+    b[4] = state;
+    dv.setUint16(6, sessionSeq, true);
+    b[17] = 0x02;
+    return b;
+  }
+  function makeE4(state, setId, repCount, elapsedMs) {
+    const b = new Uint8Array(20);
+    const dv = new DataView(b.buffer);
+    b[0] = 0xE4; b[1] = 0x01; b[2] = state;
+    dv.setUint32(4, setId, true);
+    dv.setUint16(8, repCount, true);
+    dv.setUint32(12, elapsedMs, true);
+    return b;
+  }
+  function makeEB(state, sessId, streamId, lastSeq, pending, flags = 0) {
+    const b = new Uint8Array(20);
+    const dv = new DataView(b.buffer);
+    b[0] = 0xEB; b[1] = 0x02; b[2] = state;
+    dv.setUint32(4, sessId, true);
+    dv.setUint32(8, streamId, true);
+    dv.setUint32(12, lastSeq, true);
+    dv.setUint16(16, pending, true);
+    dv.setUint16(18, flags, true);
+    return b;
+  }
+
+  // Verify 0xE4 parses repCount & elapsedMs (NOT reqId)
+  const parsedE4 = api.v2ParseSetStatus(new DataView(makeE4(0x03, 32, 3, 3500).buffer));
+  assert.equal(parsedE4.state, 3);
+  assert.equal(parsedE4.setId, 32);
+  assert.equal(parsedE4.repCount, 3);
+  assert.equal(parsedE4.elapsedMs, 3500);
+  assert.equal(parsedE4.reqId, undefined);
+
+  const writes = [];
+  let ackMode = 'reject_all'; // first test pacing (<=3 tries/rec), then accept eb8+recSeq
+  let stopAcceptVal = 4; // firmware accepts ebSessId=4 on 0x61, rejects setId=32 with E0 61 09
+
+  const capsBytes = new Uint8Array([0xEA, 0x02, 0x02, 0x08, ...bootId, 0xFF, 0x03, 0x00, 0x00, 0x02, 0x01, 0x02, 0x02]);
+  const powerBytes = new Uint8Array([0xEC, 0x01, 0x11, 0x55, 0xF1, 0x0E, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const calibBytes = new Uint8Array([0xE2, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x06, 0, 0, 0, 0x03, 0, 0]);
+  const initEbBytes = makeEB(1, 3, 27, 0, 0, 0);
+
+  let cmdChar, sessChar, setChar, resultChar, transferChar;
+  cmdChar = makeChar(null, async (bytes) => {
+    writes.push(Array.from(bytes));
+    const op = bytes[0];
+    if (op === 0x06) {
+      queueMicrotask(() => cmdChar.emit([0x86]));
+    } else if (op === 0x69) {
+      queueMicrotask(() => cmdChar.emit([0xE5, 0x01, bytes[1], 0x03, 0x60, 0xEA, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    } else if (op === 0x60) {
+      if (bytes[5] === 0x40) {
+        queueMicrotask(() => cmdChar.emit([0xE0, 0x60, 0x09]));
+      } else {
+        // Real fw-2.90.8 mode 0x80 sequence: EB init sess=4 stream=27 -> E1 1->2 -> E4 st=1 (armed) -> E1 st=3 (~3.9 s)
+        sandbox.setTimeout(() => {
+          transferChar.emit(makeEB(1, 4, 27, 0, 0, 0));
+          sessChar.emit(makeE1(0x336, 1, 7));
+        }, 100);
+        sandbox.setTimeout(() => sessChar.emit(makeE1(0x337, 2, 7)), 800);
+        sandbox.setTimeout(() => setChar.emit(makeE4(1, 0, 0, 0)), 3000);
+        sandbox.setTimeout(() => sessChar.emit(makeE1(0x33b, 3, 7)), 3900);
+      }
+    } else if (op === 0x61) {
+      const idParam = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(5, true);
+      if (idParam === stopAcceptVal) {
+        queueMicrotask(() => {
+          setChar.emit(makeE4(0, 0, 0, 0));
+          sessChar.emit(makeE1(0x370, 0, 7));
+        });
+      } else {
+        queueMicrotask(() => cmdChar.emit([0xE0, 0x61, 0x09]));
+      }
+    } else if (op === 0x52) {
+      assert.ok(bytes.length <= 17, `Every 0x52 write must be <= 17 B, got ${bytes.length}`);
+      const dvb = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      if (ackMode === 'reject_all') {
+        queueMicrotask(() => cmdChar.emit([0xE0, 0x52, 0x09]));
+      } else if (ackMode === 'accept_eb8') {
+        // Accept only [0x52, ebStreamId(27), recSeq]
+        const ok = bytes.length === 9 && dvb.getUint32(1, true) === 27;
+        if (!ok) queueMicrotask(() => cmdChar.emit([0xE0, 0x52, 0x09]));
+      }
+    }
+  });
+  sessChar = makeChar(makeE1(0x335, 0, 6));
+  setChar = makeChar(makeE4(0, 0, 0, 0));
+  resultChar = makeChar();
+  transferChar = makeChar(initEbBytes);
+
+  const charMap = new Map([
+    [api.V2_CHR_CMD_UUID, cmdChar],
+    [api.V2_CHR_CAPS_UUID, makeChar(capsBytes)],
+    [api.V2_CHR_SESSION_UUID, sessChar],
+    [api.V2_CHR_CALIB_UUID, makeChar(calibBytes)],
+    [api.V2_CHR_SET_UUID, setChar],
+    [api.V2_CHR_POWER_UUID, makeChar(powerBytes)],
+    [api.V2_CHR_RESULT_UUID, resultChar],
+    [api.V2_CHR_TRANSFER_UUID, transferChar]
+  ]);
+  const mockDev = {
+    name: 'GPATH_Sensor',
+    addEventListener() {},
+    removeEventListener() {},
+    gatt: {
+      connected: false,
+      async connect() {
+        this.connected = true;
+        return {
+          async getPrimaryService(u) {
+            if (u !== api.V2_SERVICE_UUID) { const e = new Error('NotFound'); e.name = 'NotFoundError'; throw e; }
+            return { async getCharacteristic(c) { if (!charMap.has(c)) throw new Error('NotFound'); return charMap.get(c); } };
+          }
+        };
+      },
+      disconnect() { this.connected = false; }
+    }
+  };
+  sandbox.navigator.bluetooth = { async requestDevice() { return mockDev; } };
+
+  const drainAllTimers = async (promise) => {
+    let done = false;
+    const p = promise.then(() => { done = true; }, () => { done = true; });
+    for (let i = 0; i < 400 && !done; i++) {
+      for (let k = 0; k < 30; k++) await Promise.resolve();
+      const pending = timers.filter((t) => !t.cleared).sort((a, b) => a.ms - b.ms);
+      if (pending.length) { pending[0].cleared = true; pending[0].fn(); }
+    }
+    return p;
+  };
+
+  // 1. Connect: legacy keys purged, 0xEB primed from transferChar (sess=3, stream=27)
+  await api.connectPin();
+  assert.equal(sandbox.localStorage.getItem('gpath_v2_ackfmt'), null, 'Legacy gpath_v2_ackfmt must be purged');
+  assert.equal(sandbox.localStorage.getItem('gpath_v2_ackcand2'), null, 'Legacy gpath_v2_ackcand2 must be purged');
+  assert.equal(api.v2EbSessId, 3, '0xEB sessionId must be primed on connect');
+  assert.equal(api.v2EbStreamId, 27, '0xEB streamId must be primed on connect');
+  assert.ok(api.v2DiagSummary().includes(`ver=${api.V2_BUILD_TAG}`), 'SUMMARY must include build tag');
+
+  // 2. Start set in mode 0x80 -> double-tap locked + armed completion (E1=3, E4=1) at 3.9s!
+  els.get('exerciseSelect').value = 'Penkkipunnerrus';
+  els.get('weightInput').value = '100';
+  els.get('targetRepsInput').value = '5';
+  els.get('workoutDate').value = '2026-12-02';
+  writes.length = 0;
+  const startPromise = api.startSetOnPin();
+  await Promise.resolve();
+  assert.equal(api.v2StartingSet, true, 'v2StartingSet lock must be active during 0x60 zeroing');
+  assert.equal(els.get('mainSetActionBtn').disabled, true, 'Main start button must be disabled during V2 start');
+  // Double-tap while starting must be ignored (no second 0x60)
+  await api.startSetOnPin();
+  await drainAllTimers(startPromise);
+  assert.equal(api.v2StartingSet, false);
+  assert.equal(api.setActive, true, 'Armed session (E1=3, E4=1) must activate set without 6s timeout');
+  assert.equal(writes.filter((w) => w[0] === 0x60 && w[5] === 0x80).length, 1, 'Double-tap must not send duplicate 0x60');
+  assert.ok(api.bleDiagLog.some((e) => e.kind === 'v2-tx' && e.msg.includes('start:0x80')), 'Outgoing 0x60 hex must be logged');
+
+  // 3. Auto-segmented E4 bouts (30 -> 0 -> 31 -> 0 -> 32) keep setActive=true and track activeSetId=32
+  setChar.emit(makeE4(2, 30, 0, 0));
+  assert.equal(api.v2ActiveSetId, 30);
+  setChar.emit(makeE4(1, 0, 0, 0));
+  assert.equal(api.setActive, true, 'Returning E4 to armed state 0x01 must NOT deactivate set');
+  setChar.emit(makeE4(2, 32, 1, 400));
+  assert.equal(api.v2ActiveSetId, 32);
+
+  // 4. Pacing test: when Pin rejects all ACKs, prober tries AT MOST 3 candidates per record (no 144-write flood!)
+  writes.length = 0;
+  const sessionStartRec = buildRec({ kind: 4, flags: 0, sessId: 4, recSeq: 1 });
+  // Use fragSeq=101 (!== recSeq=1) so tries 1..3 are recSeq+sess, req+recSeq, req+frag (leaving #4 eb8+recSeq for step 5)
+  resultChar.emit(makeSingleFrag(101, sessionStartRec));
+  for (let k = 0; k < 40; k++) {
+    for (let m = 0; m < 10; m++) await Promise.resolve();
+    const pending = timers.filter((t) => !t.cleared && t.ms <= 300).sort((a, b) => a.ms - b.ms);
+    if (pending.length) { pending[0].cleared = true; pending[0].fn(); }
+  }
+  const ackWritesRec1 = writes.filter((w) => w[0] === 0x52);
+  assert.equal(ackWritesRec1.length, api.V2_ACK_MAX_TRIES_PER_REC,
+    `Paced prober must try exactly ${api.V2_ACK_MAX_TRIES_PER_REC} candidates per record when all rejected, got ${ackWritesRec1.length}`);
+  assert.ok(api.bleDiagLog.some((e) => e.kind === 'v2-rec-raw' && e.msg.length > 250), 'Full 128 B v2-rec-raw hex must be logged');
+  assert.ok(api.bleDiagLog.some((e) => e.kind === 'v2-tx' && e.msg.startsWith('ack:')), 'Outgoing 0x52 probe hex must be logged');
+
+  // 5. Switch mock to accept eb8+recSeq (27 + recSeq); confirm via 0xEB pending drop (3 -> 2, flags=0)
+  //    AND verify zero-field record (sessId=0, recSeq=0) still gets ACKed!
+  ackMode = 'accept_eb8';
+  transferChar.emit(makeEB(2, 4, 27, 2, 3, 0));
+  writes.length = 0;
+  const rep1 = buildRec({ kind: 2, flags: 1, sessId: 4, recSeq: 2, meanVelMmS: 640, romMm: 500 });
+  resultChar.emit(makeSingleFrag(2, rep1));
+  for (let k = 0; k < 40; k++) {
+    for (let m = 0; m < 10; m++) await Promise.resolve();
+    const pending = timers.filter((t) => !t.cleared && t.ms <= 300).sort((a, b) => a.ms - b.ms);
+    if (pending.length) { pending[0].cleared = true; pending[0].fn(); }
+  }
+  assert.equal(api.currentReps.length, 1, 'New session rep (sess=4 > floor sess=3) must NOT be dropped as backlog');
+  // Emit 0xEB pending drop without timeout flag -> confirms eb8+recSeq immediately!
+  transferChar.emit(makeEB(2, 4, 27, 2, 2, 0));
+  assert.equal(api.v2Ack.verified, true, '0xEB pending drop without timeout flag must verify ACK candidate');
+  assert.equal(sandbox.localStorage.getItem('gpath_v2_ackcand3'), 'eb8+recSeq');
+
+  // Verified fast-path: two rapid records (including sessId=0, recSeq=0) BOTH send ACK immediately without 240ms blocking!
+  writes.length = 0;
+  const zeroRec = buildRec({ kind: 4, flags: 0, sessId: 0, recSeq: 0 });
+  const rep2 = buildRec({ kind: 2, flags: 1, sessId: 4, recSeq: 3, meanVelMmS: 600, romMm: 490 });
+  resultChar.emit(makeSingleFrag(99, zeroRec));
+  resultChar.emit(makeSingleFrag(3, rep2));
+  for (let k = 0; k < 20; k++) await Promise.resolve();
+  const fastAcks = writes.filter((w) => w[0] === 0x52);
+  assert.equal(fastAcks.length, 2, 'Verified fast-path must ACK both rapid records (incl. zero-field) immediately without blocking');
+  assert.equal(new DataView(new Uint8Array(fastAcks[0]).buffer).getUint32(1, true), 27);
+  assert.equal(new DataView(new Uint8Array(fastAcks[0]).buffer).getUint32(5, true), 0);
+  assert.equal(new DataView(new Uint8Array(fastAcks[1]).buffer).getUint32(5, true), 3);
+
+  // 6. Stop-set 0x61 fallback: force saved='setId' (32) -> Pin returns E0 61 09 -> falls back to ebSess (4) -> succeeds & persists!
+  sandbox.localStorage.setItem('gpath_v2_stopfmt', 'setId');
+  api.v2StopFmt.savedKind = 'setId';
+  writes.length = 0;
+  await drainAllTimers(api.stopSetOnPin(true));
+  const stopWrites = writes.filter((w) => w[0] === 0x61);
+  assert.equal(stopWrites.length, 2, 'Must try saved setId=32 (rejected E0 61 09) then fall back to ebSess=4');
+  assert.equal(new DataView(new Uint8Array(stopWrites[0]).buffer).getUint32(5, true), 32);
+  assert.equal(new DataView(new Uint8Array(stopWrites[1]).buffer).getUint32(5, true), 4);
+  assert.equal(api.v2StopFmt.savedKind, 'ebSess', 'Working 0x61 param kind must be remembered');
+  assert.equal(sandbox.localStorage.getItem('gpath_v2_stopfmt'), 'ebSess');
+  assert.ok(api.bleDiagLog.some((e) => e.kind === 'v2-tx' && e.msg.includes('stop:ebSess=4')));
+
+  // 7. Unified copy-log: both #bleDiagCopyBtn and copyBleDiagLog() emit identical text with SUMMARY + ver=v2-r2
+  let clipSettings = '';
+  sandbox.navigator.clipboard = { async writeText(txt) { clipSettings = txt; } };
+  api.renderVbtSettingsCard();
+  assert.ok(els.get('bleDiagSummary').textContent.includes(api.V2_BUILD_TAG), '#bleDiagSummary must display build tag');
+  await els.get('anaSettingsCard').querySelector('#bleDiagCopyBtn').dispatch('click');
+  const directText = api.formatBleDiagLogText();
+  assert.equal(clipSettings, directText, '#bleDiagCopyBtn and copyBleDiagLog must produce identical output');
+  assert.ok(clipSettings.includes(`SUMMARY ver=${api.V2_BUILD_TAG}`), 'Settings Kopioi loki must include SUMMARY with build tag');
+
+  // 8. Disconnect resets all V2 runtime state cleanly
+  await drainAllTimers(api.disconnectPin());
+  assert.equal(api.v2BootId, null);
+  assert.equal(api.v2ActiveSetId, 0);
+  assert.equal(api.v2SessionState, 0);
+  assert.equal(api.v2EbSessId, 0);
+  assert.equal(api.v2EbStreamId, 0);
+  assert.equal(api.v2XferPending, null);
+  assert.equal(api.v2RecFloor, null);
+  assert.equal(api.v2LastSeenSetId, 0);
+  assert.equal(api.v2LateStartUntil, 0);
+});
+
+test('28. V2 r2 edge-case guards: retransmitted fragSeq dedup/rejection, verified !pkt preservation, stop write-err/armed/disconnect races', async () => {
+  const { api, els, sandbox, timers, setNow, advanceMs } = loadApp();
+  setNow(1700003000000);
+
+  const bootId = new Uint8Array([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
+  const makeChar = (initialBytes = null, onWrite = null) => {
+    const listeners = [];
+    return {
+      _listeners: listeners,
+      addEventListener(type, fn) { if (type === 'characteristicvaluechanged') listeners.push(fn); },
+      removeEventListener(type, fn) { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); },
+      async startNotifications() {},
+      async readValue() {
+        const b = initialBytes ? new Uint8Array(initialBytes) : new Uint8Array(0);
+        return new DataView(b.buffer);
+      },
+      async writeValueWithResponse(val) { if (onWrite) await onWrite(new Uint8Array(val)); },
+      emit(bytes) {
+        const dv = bytes instanceof DataView ? bytes : new DataView(new Uint8Array(bytes).buffer);
+        listeners.slice().forEach((fn) => fn({ target: { value: dv } }));
+      }
+    };
+  };
+  function buildRec({ kind = 2, flags = 1, sessId = 5, recSeq = 1, meanVelMmS = 620, romMm = 480, phase = 1, subKind = 1 }) {
+    const rec = new Uint8Array(128);
+    const dv = new DataView(rec.buffer);
+    rec[0] = 0x47; rec[1] = 0x50; rec[2] = 0x52; rec[3] = 0x32;
+    rec[4] = 2; rec[5] = kind;
+    dv.setUint16(6, flags, true);
+    rec.set(bootId, 8);
+    dv.setUint32(0x10, sessId, true);
+    dv.setUint32(0x14, recSeq, true);
+    dv.setUint32(0x20, 1, true);
+    dv.setUint32(0x24, recSeq, true);
+    dv.setUint32(0x30, 1_000_000, true);
+    dv.setUint32(0x38, 1_600_000, true);
+    dv.setFloat32(0x40, meanVelMmS, true);
+    dv.setFloat32(0x48, romMm, true);
+    dv.setFloat32(0x4C, meanVelMmS + 20, true);
+    dv.setFloat32(0x68, 2000, true);
+    rec[0x5C] = phase; rec[0x5D] = 1; rec[0x5E] = subKind;
+    dv.setUint32(124, api.v2Crc32(rec, 124), true);
+    return rec;
+  }
+  function makeFrag(fragSeq, rec128) {
+    const f = new Uint8Array(8 + 128);
+    const dv = new DataView(f.buffer);
+    f[0] = 0xD2; f[1] = 0x02;
+    dv.setUint32(2, fragSeq, true);
+    dv.setUint16(6, 0, true);
+    f.set(rec128, 8);
+    return new DataView(f.buffer);
+  }
+  function makeE1(state, sessionSeq = 9) {
+    const b = new Uint8Array(20);
+    const dv = new DataView(b.buffer);
+    b[0] = 0xE1; b[1] = 0x02; dv.setUint16(2, 1, true); b[4] = state; dv.setUint16(6, sessionSeq, true); b[17] = 2;
+    return b;
+  }
+  function makeE4(state, setId = 0) {
+    const b = new Uint8Array(20);
+    const dv = new DataView(b.buffer);
+    b[0] = 0xE4; b[1] = 0x01; b[2] = state; dv.setUint32(4, setId, true);
+    return b;
+  }
+
+  let stopMode = 'armed_reject_then_accept';
+  const writes = [];
+  let cmdChar, sessChar, setChar, resultChar;
+  cmdChar = makeChar(null, async (bytes) => {
+    writes.push(Array.from(bytes));
+    const op = bytes[0];
+    if (op === 0x06) queueMicrotask(() => cmdChar.emit([0x86]));
+    else if (op === 0x69) queueMicrotask(() => cmdChar.emit([0xE5, 0x01, bytes[1], 0x03, 0x60, 0xEA, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    else if (op === 0x60) {
+      queueMicrotask(() => {
+        setChar.emit(makeE4(1, 0));
+        sessChar.emit(makeE1(3, 9));
+      });
+    } else if (op === 0x61) {
+      const idParam = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(5, true);
+      if (stopMode === 'write_err') {
+        throw new Error('GATT write error');
+      } else if (stopMode === 'armed_reject_then_accept') {
+        if (idParam === 9) {
+          // Pin emits an already-armed E4(st=1, id=0) BEFORE E0 61 09 -> must NOT falsely confirm stop!
+          queueMicrotask(() => {
+            setChar.emit(makeE4(1, 0));
+            cmdChar.emit([0xE0, 0x61, 0x09]);
+          });
+        } else {
+          queueMicrotask(() => sessChar.emit(makeE1(0, 9)));
+        }
+      } else if (stopMode === 'disconnect_mid_stop') {
+        queueMicrotask(() => api.onDisconnected());
+      }
+    }
+  });
+  sessChar = makeChar(makeE1(0, 9));
+  setChar = makeChar(makeE4(0, 0));
+  resultChar = makeChar();
+  const capsBytes = new Uint8Array([0xEA, 0x02, 0x02, 0x08, ...bootId, 0xFF, 0x03, 0, 0, 2, 1, 2, 2]);
+  const calibBytes = new Uint8Array([0xE2, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 3, 0, 0]);
+  const powerBytes = new Uint8Array([0xEC, 0x01, 0x11, 0x50, 0xF1, 0x0E, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const charMap = new Map([
+    [api.V2_CHR_CMD_UUID, cmdChar],
+    [api.V2_CHR_CAPS_UUID, makeChar(capsBytes)],
+    [api.V2_CHR_SESSION_UUID, sessChar],
+    [api.V2_CHR_CALIB_UUID, makeChar(calibBytes)],
+    [api.V2_CHR_SET_UUID, setChar],
+    [api.V2_CHR_POWER_UUID, makeChar(powerBytes)],
+    [api.V2_CHR_RESULT_UUID, resultChar]
+  ]);
+  const mockDev = {
+    name: 'GPATH_Sensor',
+    addEventListener() {},
+    removeEventListener() {},
+    gatt: {
+      connected: false,
+      async connect() {
+        this.connected = true;
+        return {
+          async getPrimaryService(u) {
+            if (u !== api.V2_SERVICE_UUID) { const e = new Error('NotFound'); e.name = 'NotFoundError'; throw e; }
+            return { async getCharacteristic(c) { if (!charMap.has(c)) throw new Error('NotFound'); return charMap.get(c); } };
+          }
+        };
+      },
+      disconnect() { this.connected = false; }
+    }
+  };
+  sandbox.navigator.bluetooth = { async requestDevice() { return mockDev; } };
+
+  const flushShortTimers = async () => {
+    for (let k = 0; k < 30; k++) {
+      for (let m = 0; m < 10; m++) await Promise.resolve();
+      const pending = timers.filter((t) => !t.cleared && t.ms <= 350).sort((a, b) => a.ms - b.ms);
+      if (pending.length) { pending[0].cleared = true; pending[0].fn(); }
+    }
+  };
+  const drainAllTimers = async (promise) => {
+    let done = false;
+    const p = promise.then(() => { done = true; }, () => { done = true; });
+    for (let i = 0; i < 200 && !done; i++) {
+      for (let k = 0; k < 20; k++) await Promise.resolve();
+      const pending = timers.filter((t) => !t.cleared).sort((a, b) => a.ms - b.ms);
+      if (pending.length) { pending[0].cleared = true; pending[0].fn(); }
+    }
+    return p;
+  };
+
+  // 1. Retransmitted record with INCREMENTING fragSeq (10 -> 11) for same (setId=5, recSeq=1):
+  //    must NOT double-count rep AND must reject tentative candidate on re-delivery instead of confirming!
+  await api.connectPin();
+  els.get('exerciseSelect').value = 'Penkkipunnerrus';
+  els.get('weightInput').value = '100';
+  els.get('targetRepsInput').value = '5';
+  els.get('workoutDate').value = '2026-12-02';
+  await api.startSetOnPin();
+  assert.equal(api.setActive, true);
+  const repRec = buildRec({ kind: 2, flags: 1, sessId: 5, recSeq: 1 });
+  resultChar.emit(makeFrag(10, repRec));
+  await flushShortTimers();
+  assert.equal(api.currentReps.length, 1);
+  assert.equal(api.v2Ack.verified, false);
+  const firstCandId = api.V2_ACK_CANDS[api.v2Ack.idx].id;
+
+  advanceMs(2000); // ~2 s Pin retransmission with incremented fragSeq=11
+  resultChar.emit(makeFrag(11, repRec));
+  await flushShortTimers();
+  assert.equal(api.currentReps.length, 1, 'Retransmit with incremented fragSeq must NOT double-count rep');
+  assert.equal(api.v2Ack.verified, false, 'Retransmit with incremented fragSeq must NOT falsely confirm ACK');
+  assert.ok(api.v2Ack.rejected.has(firstCandId), 'Tentative ACK candidate must be rejected on re-delivery with new fragSeq');
+
+  // 2. Armed-state stop: E4(st=1, id=0) before E0 61 09 must NOT falsely save e1Sess; falls back to startReq!
+  sandbox.localStorage.removeItem('gpath_v2_stopfmt');
+  api.v2StopFmt.savedKind = '';
+  writes.length = 0;
+  await drainAllTimers(api.stopSetOnPin(true));
+  const stopWrites = writes.filter((w) => w[0] === 0x61);
+  assert.equal(stopWrites.length, 2, 'Armed stop must ignore E4(st=1,id=0), see E0 61 09 on e1Sess=9, and fall back');
+  assert.equal(api.v2StopFmt.savedKind, 'startReq', 'Must save the candidate that actually succeeded, not rejected e1Sess');
+
+  // 3. Stop write error must NOT persist savedKind
+  await api.startSetOnPin();
+  sandbox.localStorage.removeItem('gpath_v2_stopfmt');
+  api.v2StopFmt.savedKind = '';
+  stopMode = 'write_err';
+  await drainAllTimers(api.stopSetOnPin(true));
+  assert.equal(api.v2StopFmt.savedKind, '', 'Write error on 0x61 must NOT set savedKind');
+  assert.equal(sandbox.localStorage.getItem('gpath_v2_stopfmt'), null, 'Write error on 0x61 must NOT persist to localStorage');
+
+  // 4. Verified context-dependent ACK candidate (eb8+recSeq) when ebStreamId===0 must NOT clobber v2Ack.idx!
+  const eb8Idx = api.V2_ACK_CANDS.findIndex((c) => c.id === 'eb8+recSeq');
+  assert.ok(eb8Idx >= 0);
+  sandbox.localStorage.setItem('gpath_v2_ackcand3', 'eb8+recSeq');
+  await drainAllTimers(api.disconnectPin());
+  await api.connectPin();
+  assert.equal(api.v2EbStreamId, 0, 'ebStreamId is 0 before 0xEB arrives');
+  assert.equal(api.v2Ack.verified, true);
+  assert.equal(api.v2Ack.idx, eb8Idx);
+  writes.length = 0;
+  resultChar.emit(makeFrag(20, buildRec({ kind: 4, flags: 0, sessId: 5, recSeq: 9 })));
+  await flushShortTimers();
+  assert.equal(api.v2Ack.idx, eb8Idx, 'Missing context for verified candidate must NOT clobber v2Ack.idx');
+  assert.equal(writes.filter((w) => w[0] === 0x52).length, 0, 'Must skip writing rather than falling into unverified probing');
+
+  // 5. Disconnect mid-stop must NOT persist KEY_V2_STOP_FMT
+  await api.startSetOnPin();
+  sandbox.localStorage.removeItem('gpath_v2_stopfmt');
+  api.v2StopFmt.savedKind = '';
+  stopMode = 'disconnect_mid_stop';
+  await drainAllTimers(api.stopSetOnPin(true));
+  assert.equal(sandbox.localStorage.getItem('gpath_v2_stopfmt'), null, 'Disconnect during 0x61 must NOT persist stop format');
 });
 
 let failed = 0;
