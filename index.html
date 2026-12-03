@@ -1407,7 +1407,7 @@
     }
     function v2ResetDiag() {
       v2Diag = { ready86At: 0, lease: '', sess: '', set: '', cal: '', xfer: '', subFail: [], writeErr: '', e0: [], start: '',
-        d2: { frag: 0, badHdr: 0, lastBadHdr: '', rec: 0, bad: 0, kinds: {} }, ackSent: 0, ackErr: 0, unknown: 0, recLogged: 0, txAckLogged: 0 };
+        d2: { frag: 0, badHdr: 0, lastBadHdr: '', rec: 0, bad: 0, kinds: {} }, ackSent: 0, ackErr: 0, unknown: 0, recLogged: 0, txAckLogged: 0, loss: 0 };
     }
     v2ResetDiag();
     function v2NoteWriteErr(arr, err) {
@@ -1449,6 +1449,7 @@
       if (d.subFail.length) parts.push('tilaus-virhe=' + d.subFail.join(','));
       if (d.writeErr) parts.push('write=' + d.writeErr);
       if (d.e0.length) parts.push('E0=' + d.e0.slice(-4).join(','));
+      if (d.loss > 0) parts.push('loss=' + d.loss);
       return parts.join(' · ');
     }
     const v2DiagLastHex = {};
@@ -1586,8 +1587,65 @@
       }
     }
 
+    function escHtml(s) {
+      return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function sanitizeWorkouts(raw) {
+      if (!Array.isArray(raw)) return [];
+      const fallbackEx = (Array.isArray(exercises) && exercises.length > 0) ? exercises[0] : DEFAULT_EXERCISES[0];
+      const out = [];
+      for (const w of raw) {
+        if (!w || typeof w !== 'object' || typeof w.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(w.date) || !Array.isArray(w.sets)) continue;
+        const cleanSets = [];
+        for (const s of w.sets) {
+          if (!s || typeof s !== 'object' || !Array.isArray(s.reps)) continue;
+          const cleanReps = [];
+          for (const r of s.reps) {
+            if (!r || typeof r !== 'object') continue;
+            if (r.meanVelocity === null || r.meanVelocity === undefined || (typeof r.meanVelocity === 'string' && r.meanVelocity.trim() === '')) continue;
+            const mv = Number(r.meanVelocity);
+            if (!Number.isFinite(mv)) continue;
+            const rom = (r.rangeOfMotionCm !== null && r.rangeOfMotionCm !== undefined && Number.isFinite(Number(r.rangeOfMotionCm))) ? Number(r.rangeOfMotionCm) : 0;
+            const pwr = (r.power !== null && r.power !== undefined && Number.isFinite(Number(r.power))) ? Number(r.power) : 0;
+            const low = (r.loweringVelocity !== null && r.loweringVelocity !== undefined && (typeof r.loweringVelocity !== 'string' || r.loweringVelocity.trim() !== '') && Number.isFinite(Number(r.loweringVelocity))) ? Number(r.loweringVelocity) : null;
+            cleanReps.push({
+              ...r,
+              meanVelocity: mv,
+              rangeOfMotionCm: rom,
+              power: pwr,
+              loweringVelocity: low
+            });
+          }
+          if (cleanReps.length === 0) continue;
+          const ex = (typeof s.exercise === 'string' && s.exercise.trim().length > 0) ? s.exercise : fallbackEx;
+          const wt = (s.weightKg !== null && s.weightKg !== undefined && Number.isFinite(Number(s.weightKg))) ? Number(s.weightKg) : 0;
+          const trNum = Number(s.targetReps);
+          const tr = (Number.isFinite(trNum) && Math.trunc(trNum) > 0) ? Math.trunc(trNum) : 5;
+          cleanSets.push({
+            ...s,
+            exercise: ex,
+            weightKg: wt,
+            targetReps: tr,
+            reps: cleanReps
+          });
+        }
+        if (cleanSets.length === 0) continue;
+        out.push({ ...w, sets: cleanSets });
+      }
+      return out;
+    }
+
     const memoryStore = {};
     let exercises = loadJSON(KEY_EXERCISES, [...DEFAULT_EXERCISES]);
+    if (Array.isArray(exercises)) {
+      exercises = exercises.filter((e) => typeof e === 'string' && e.trim().length > 0);
+    }
     if (!Array.isArray(exercises) || exercises.length === 0) {
       exercises = [...DEFAULT_EXERCISES];
     } else {
@@ -1598,10 +1656,7 @@
         saveJSON(KEY_EXERCISES, exercises);
       }
     }
-    let workouts = loadJSON(KEY_WORKOUTS, []); // [{ date: 'YYYY-MM-DD', sets: [...] }]
-    if (!Array.isArray(workouts)) {
-      workouts = [];
-    }
+    let workouts = sanitizeWorkouts(loadJSON(KEY_WORKOUTS, [])); // [{ date: 'YYYY-MM-DD', sets: [...] }]
 
     let calYear = new Date().getFullYear();
     let calMonth = new Date().getMonth();
@@ -2055,6 +2110,7 @@
         lastWebCueAt = 0;
         lastWebCueCtxTime = -1;
         ensureAudio({ skipWavUnlock: true });
+        if (setActive || (zeroing && autoStartAfterZero)) startAudioKeepWarm();
         if (allowWavFallback && cueKey && CUE_WAV_URIS[cueKey]) {
           playWavCue(cueKey, notes, false);
           return;
@@ -2154,6 +2210,8 @@
     let activeUtterance = null;
     let speechVoiceFi = null;
     let speechDeferTimer = null;
+    let speechDeferDone = null;
+    let speechLastCancelAt = 0;
 
     function refreshSpeechVoices() {
       if (typeof window === 'undefined' || !('speechSynthesis' in window) || !window.speechSynthesis) return null;
@@ -2191,8 +2249,8 @@
         u.lang = 'fi-FI';
         u.volume = 0;
         if (speechVoiceFi) u.voice = speechVoiceFi;
-        speechDiag.unlocked = true;
         window.speechSynthesis.speak(u);
+        speechDiag.unlocked = true;
       } catch (err) {
         speechDiag.err++;
         speechDiag.lastErr = String(err && err.message ? err.message : err);
@@ -2234,15 +2292,22 @@
         if (speechDeferTimer) {
           clearTimeout(speechDeferTimer);
           speechDeferTimer = null;
+          const prevDone = speechDeferDone;
+          speechDeferDone = null;
+          if (prevDone) prevDone();
         }
         const synth = window.speechSynthesis;
         speechDiag.spoken++;
+        const elapsedSinceCancel = Date.now() - speechLastCancelAt;
         // Avoid iOS WebKit bug where calling cancel() right before speak() drops the newly queued utterance:
         // only cancel if already speaking/pending, and defer speak() by 60 ms after cancel().
         if (synth.speaking || synth.pending) {
           synth.cancel();
+          speechLastCancelAt = Date.now();
+          speechDeferDone = finishOnce;
           speechDeferTimer = setTimeout(() => {
             speechDeferTimer = null;
+            if (speechDeferDone === finishOnce) speechDeferDone = null;
             try { synth.speak(u); } catch (e) {
               speechDiag.err++;
               speechDiag.lastErr = String(e && e.message ? e.message : e);
@@ -2250,6 +2315,19 @@
               finishOnce();
             }
           }, 60);
+        } else if (speechLastCancelAt > 0 && elapsedSinceCancel < 60) {
+          const waitMs = Math.max(10, 60 - elapsedSinceCancel);
+          speechDeferDone = finishOnce;
+          speechDeferTimer = setTimeout(() => {
+            speechDeferTimer = null;
+            if (speechDeferDone === finishOnce) speechDeferDone = null;
+            try { synth.speak(u); } catch (e) {
+              speechDiag.err++;
+              speechDiag.lastErr = String(e && e.message ? e.message : e);
+              if (typeof logBleDiag === 'function') logBleDiag('tts-err', speechDiag.lastErr);
+              finishOnce();
+            }
+          }, waitMs);
         } else {
           synth.speak(u);
         }
@@ -2281,6 +2359,7 @@
         if (typeof window !== 'undefined' && 'speechSynthesis' in window && window.speechSynthesis &&
             (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
           window.speechSynthesis.cancel();
+          speechLastCancelAt = Date.now();
         }
       } catch {}
       if (extraVoiceSafetyTimer) {
@@ -2847,6 +2926,7 @@
 
     function v2ParseResultRecord(bytes) {
       if (!bytes || bytes.length !== V2_RESULT_SIZE) return null;
+      if (bytes[0] !== 0x47 || bytes[1] !== 0x50 || bytes[2] !== 0x56 || bytes[3] !== 0x32) return null;
       const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       const version = dv.getUint8(4);
       const kind = dv.getUint8(5);
@@ -2857,6 +2937,7 @@
       const flags = dv.getUint16(6, true);
       const sessionId = dv.getUint32(0x10, true);
       const recSeq = dv.getUint32(0x14, true);
+      if (bytes.fragSeq && recSeq !== bytes.fragSeq) return null;
       const segmentId = dv.getUint32(0x20, true);
       const phaseId = dv.getUint32(0x24, true);
       const e4SetId = dv.getUint32(0x28, true);
@@ -2873,6 +2954,9 @@
       const reasonCode = dv.getUint8(0x5D);
       const subKind = dv.getUint8(0x5E); // 1 = valid propulsive phase (gates mpv@0x4C & propAcc@0x68)
       const setEvent = dv.getUint8(0x5F);
+      const problemBits = dv.getUint32(0x70, true);
+      const terminalLoss = dv.getUint32(0x78, true);
+      const hasTerminalLoss = (problemBits !== 0 || terminalLoss !== 0);
       // Official libapp.so V2Result.qualified: bit 0 of flags@0x06
       const validBit = (flags & 0x01) !== 0;
       const peakVel = (Number.isFinite(peakVelMmS) && peakVelMmS > 0) ? peakVelMmS / 1000.0 : null;
@@ -2890,7 +2974,8 @@
         peakVel,
         romCm: Number.isFinite(romMm) ? romMm / 10.0 : null,
         propVel, propAcc,
-        phase, reasonCode, signalQuality: reasonCode, subKind, setEvent
+        phase, reasonCode, signalQuality: reasonCode, subKind, setEvent,
+        problemBits, terminalLoss, hasTerminalLoss
       };
     }
 
@@ -3066,7 +3151,7 @@
             v2WarmupGen++;
             v2WarmupPromise = null;
             if ((v2ActiveSessionId > 0 || (v2EbSessId > 0 && v2EbState >= 1 && v2EbState <= 7) || v2ActiveSetId > 0 || v2SessionState === 0x03) && v2BootId) {
-              await v2StopSetCommand({ waitMs: 300 });
+              await v2StopSetCommand({ waitMs: 1000, waitTerminal: true });
               await sleep(50);
             }
             await writeBytes(new Uint8Array([V2_CMD_APP_CONTEXT, V2_APP_CTX_IDLE]));
@@ -3168,10 +3253,10 @@
         releaseScreenWakeLock();
         updateHeaderStatus();
         updateSetButton();
-        console.error(err);
         const errMsg = (err && (err.message || String(err))) || '';
         const cancelled = (err && err.name === 'NotFoundError') || /cancel/i.test(errMsg);
         if (!cancelled) {
+          console.error(err);
           logBleDiag('connect-err', `Yhdistäminen epäonnistui: ${errMsg}`);
           showPinNotice(`Yhdistäminen epäonnistui: ${errMsg || 'BLE-virhe'}`, 6000);
         }
@@ -4086,6 +4171,7 @@
     const MIN_VALID_ROM_CM  = 12.0;
 
     function handlePostLiveRep(meanVel) {
+      vbtCutoffSoundPlayed = false;
       if (!isFreeMode() && vbtOnNewRep()) return; // set auto-stopped at the velocity-loss cutoff
 
       const targetReps = parseInt(document.getElementById('targetRepsInput').value, 10) || 5;
@@ -4102,7 +4188,7 @@
         stopSetOnPin(true, { keepWarmDelayMs: 700 });
       } else {
         setTimeout(() => speakRepVelocity(meanVel), 340);
-        soundRep();
+        if (!vbtCutoffSoundPlayed) soundRep();
         renderLiveSet();
         updateSetButton();
       }
@@ -4356,6 +4442,11 @@
       if (v2ProcessedResultKeys.size > 512) {
         const oldest = v2ProcessedResultKeys.values().next().value;
         v2ProcessedResultKeys.delete(oldest);
+      }
+
+      if ((rec.kind === 5 && rec.hasTerminalLoss) || (rec.problemBits !== undefined && rec.problemBits !== 0)) {
+        if (v2Diag) v2Diag.loss = (v2Diag.loss || 0) + 1;
+        logBleDiag('v2-loss', `kind=${rec.kind} problemBits=0x${(rec.problemBits >>> 0).toString(16)} terminalLoss=${rec.terminalLoss || 0}`);
       }
 
       // kind=1: phase started (capture start timestamp only)
@@ -4654,8 +4745,8 @@
             key: 'str-spd',
             label: 'Nopeusvoima (Voimapainotteinen)',
             subLabel: '45–65% 1RM',
-            rangeText: '0.75 – 0.95 m/s',
-            minVel: 0.75,
+            rangeText: '0.70 – 0.95 m/s',
+            minVel: 0.70,
             maxVel: 0.95,
             cssClass: 'zone-str-spd',
             icon: '🔵'
@@ -4977,7 +5068,11 @@
     function qFromTwoVectors(from, to) {
       const f = v3.unit(from), t = v3.unit(to);
       const d = v3.dot(f, t);
-      if (d < -0.9999) return [0, 1, 0, 0];
+      if (d < -0.9999) {
+        const ortho = Math.abs(f[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+        const ax = v3.unit(v3.cross(f, ortho));
+        return [0, ax[0], ax[1], ax[2]];
+      }
       const c = v3.cross(f, t);
       return qNorm([1 + d, c[0], c[1], c[2]]);
     }
@@ -5673,8 +5768,8 @@
     );
     if (!VBT_GOALS[vbtSettings.goal]) vbtSettings.goal = 'maxStrength';
     if (vbtSettings.audioMode !== 'loud' && vbtSettings.audioMode !== 'ambient') vbtSettings.audioMode = 'loud';
-    if (!vbtSettings.mvtOverride || typeof vbtSettings.mvtOverride !== 'object') vbtSettings.mvtOverride = {};
-    if (!vbtSettings.refMax || typeof vbtSettings.refMax !== 'object') vbtSettings.refMax = {};
+    if (!vbtSettings.mvtOverride || typeof vbtSettings.mvtOverride !== 'object' || Array.isArray(vbtSettings.mvtOverride)) vbtSettings.mvtOverride = {};
+    if (!vbtSettings.refMax || typeof vbtSettings.refMax !== 'object' || Array.isArray(vbtSettings.refMax)) vbtSettings.refMax = {};
     Object.keys(DEFAULT_REF_MAX).forEach((k) => {
       if (!(k in vbtSettings.refMax)) {
         vbtSettings.refMax[k] = { ...DEFAULT_REF_MAX[k] };
@@ -5734,6 +5829,7 @@
 
     let vbtCutoffAlerted = false;
     let vbtFailureAlerted = false;
+    let vbtCutoffSoundPlayed = false;
 
     function getLiftKey(exerciseName) {
       const p = getVbtProfileForExercise(exerciseName);
@@ -6928,6 +7024,7 @@
 
     // Called right after a new rep was pushed during an active set. Returns true if the set was auto-stopped.
     function vbtOnNewRep() {
+      vbtCutoffSoundPlayed = false;
       const exercise = (activeSetMeta && activeSetMeta.exercise) || getCurrentSelectedExerciseName();
       const weightKg = (activeSetMeta && activeSetMeta.weightKg) || 0;
       const dateStr = document.getElementById('workoutDate').value || todayISO();
@@ -6939,7 +7036,7 @@
       if ((overCutoff && !vbtCutoffAlerted) || (nearFailure && !vbtFailureAlerted)) {
         if (overCutoff) vbtCutoffAlerted = true;
         if (nearFailure) vbtFailureAlerted = true;
-        if (vbtSettings.cutoffSound) soundCutoff();
+        if (vbtSettings.cutoffSound) { soundCutoff(); vbtCutoffSoundPlayed = true; }
         if (vbtSettings.autoStopOnCutoff) { stopSetOnPin(true, { keepWarmDelayMs: vbtSettings.cutoffSound ? 700 : 0 }); return true; }
       }
       return false;
@@ -7096,8 +7193,10 @@
     }
 
     function buildLVProfileSVG(prof) {
+      if (!prof) return '';
+      const pts = (prof.allPoints && prof.allPoints.length) ? prof.allPoints : (prof.points || []);
+      if (!pts.length) return '';
       const W = 340, H = 210, padL = 36, padR = 12, padT = 14, padB = 26;
-      const pts = prof.allPoints && prof.allPoints.length ? prof.allPoints : prof.points;
       const loads = pts.map((p) => p.load);
       const xMaxData = Math.max(...loads, prof.valid ? prof.e1RM : 0);
       const xMin = Math.max(0, Math.floor((Math.min(...loads) * 0.85) / 10) * 10);
@@ -7138,6 +7237,7 @@
     }
 
     function buildTrendSVG(points) {
+      if (!Array.isArray(points) || !points.length) return '';
       const W = 340, H = 150, padL = 36, padR = 12, padT = 14, padB = 24;
       const vals = points.map((p) => p.e1RM);
       let yMin = Math.floor(Math.min(...vals) * 0.95 / 5) * 5;
@@ -7219,7 +7319,7 @@
         const cur = getCurrentSelectedExerciseName();
         anaExercise = exList.includes(cur) ? cur : exList[0];
       }
-      exSel.innerHTML = exList.map((e) => `<option value="${e.replace(/"/g, '&quot;')}" ${e === anaExercise ? 'selected' : ''}>${e}</option>`).join('');
+      exSel.innerHTML = exList.map((e) => `<option value="${escHtml(e)}" ${e === anaExercise ? 'selected' : ''}>${escHtml(e)}</option>`).join('');
       const dates = [...new Set(setsForExercise(anaExercise).map((x) => x.date))].sort().reverse();
       if (!anaDate || !dates.includes(anaDate)) anaDate = dates[0];
       dateSel.innerHTML = dates.map((d) => `<option value="${d}" ${d === anaDate ? 'selected' : ''}>${fmtDateFi(d)}</option>`).join('');
@@ -8040,7 +8140,7 @@
       const forecastHtml = buildSetupForecastData(plan.exercise, curWeight, dateStr).detailHtml;
 
       if (opts.fullDetails) {
-        const head = `<div class="row" style="margin-bottom:6px;"><strong style="font-size:14px;">🧠 Päivän suositus · ${plan.exercise}</strong><span style="font-size:11px; color:var(--muted);">${plan.goal.short} · Prilepin + VBT</span></div>`;
+        const head = `<div class="row" style="margin-bottom:6px;"><strong style="font-size:14px;">🧠 Päivän suositus · ${escHtml(plan.exercise)}</strong><span style="font-size:11px; color:var(--muted);">${plan.goal.short} · Prilepin + VBT</span></div>`;
         if (plan.stage === 'needRef') {
           const vr = plan.refVel ? `${fmtV(Math.min(...plan.refVel))}–${fmtV(Math.max(...plan.refVel))} m/s` : '';
           return `${head}
@@ -8177,7 +8277,30 @@
       if (n <= 2) return weekInBlock === 1 ? 'opt' : 'high';
       return ['low', 'opt', 'high'][Math.min(2, Math.floor((weekInBlock - 1) * 3 / n))];
     }
-    function getCycle() { return vbtSettings.cycle && vbtSettings.cycle.active ? vbtSettings.cycle : null; }
+    function isValidCycle(c) {
+      return Boolean(
+        c && typeof c === 'object' &&
+        typeof c.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(c.startDate) &&
+        Array.isArray(c.blocks) && c.blocks.length > 0 &&
+        c.blocks.every((b) => b && typeof b === 'object' && CYCLE_PHASES[b.phase] && Number.isFinite(Number(b.weeks)) && Number(b.weeks) > 0)
+      );
+    }
+    if (vbtSettings.cycle) {
+      if (!isValidCycle(vbtSettings.cycle)) {
+        vbtSettings.cycle = null;
+      } else {
+        vbtSettings.cycle.inserts = Array.isArray(vbtSettings.cycle.inserts)
+          ? vbtSettings.cycle.inserts.filter((d) => typeof d === 'string')
+          : [];
+      }
+    }
+    function getCycle() {
+      if (!isValidCycle(vbtSettings.cycle)) return null;
+      vbtSettings.cycle.inserts = Array.isArray(vbtSettings.cycle.inserts)
+        ? vbtSettings.cycle.inserts.filter((d) => typeof d === 'string')
+        : [];
+      return vbtSettings.cycle.active ? vbtSettings.cycle : null;
+    }
     function getContextDate() {
       const el = document.getElementById('workoutDate');
       return (el && el.value) || todayISO();
@@ -8298,6 +8421,8 @@
       let acc = 0; for (let i = 0; i <= st.blockIdx; i++) acc += c.blocks[i].weeks;
       const shiftWeeks = acc - st.weekIdx;
       c.startDate = addDaysIso(c.startDate, -7 * shiftWeeks);
+      const mon = mondayOf(getContextDate());
+      if (Array.isArray(c.inserts)) c.inserts = c.inserts.filter((d) => d !== mon);
       saveVbtSettings(); onVbtSettingsChanged();
     }
     function insertDeloadThisWeek() {
@@ -8347,7 +8472,7 @@
       const dateStr = getContextDate(); // jakso näytetään aina treenipäivän (Treeni-välilehden päivä) mukaan
       const c = getCycle();
       if (!c) {
-        const blocks = (vbtSettings.cycle && vbtSettings.cycle.blocks) || DEFAULT_CYCLE_BLOCKS;
+        const blocks = (isValidCycle(vbtSettings.cycle) && vbtSettings.cycle.blocks) || DEFAULT_CYCLE_BLOCKS;
         el.innerHTML = `
           <strong style="font-size:14px;">📅 Jaksosuunnittelija</strong>
           <p class="vbt-verdict">Blokkiperiodisaatio: <strong>Kerääminen</strong> (perusvoima 70–80 %) → <strong>Muuntaminen</strong> (maksimivoima 80–90 %) → <strong>Realisointi</strong> (piikkaus 85–95 %) → <strong>Kevennys / testi</strong>. Jakso valitsee tavoitteen automaattisesti ja säätää Prilepin-volyymia viikoittain (alaraja → optimi → yläraja → kevennys).</p>
@@ -8371,7 +8496,7 @@
         const a = weeklyVolume(ex, mon), b = weeklyVolume(ex, addDaysIso(mon, -7));
         const ongoing = mondayOf(todayISO()) === mon;
         const chg = (b.reps && !ongoing) ? Math.round((a.reps / b.reps - 1) * 100) : null;
-        return `<tr><td>${ex}</td><td>${a.reps} <span style="color:var(--muted)">(${a.sets})</span></td><td>${b.reps}</td><td class="${chg === null ? '' : chg > 30 ? 'amber' : ''}">${chg === null ? (ongoing ? 'kesken' : '--') : (chg > 0 ? '+' : '') + chg + ' %'}</td><td>${Math.round(a.tonnage)}</td></tr>`;
+        return `<tr><td>${escHtml(ex)}</td><td>${a.reps} <span style="color:var(--muted)">(${a.sets})</span></td><td>${b.reps}</td><td class="${chg === null ? '' : chg > 30 ? 'amber' : ''}">${chg === null ? (ongoing ? 'kesken' : '--') : (chg > 0 ? '+' : '') + chg + ' %'}</td><td>${Math.round(a.tonnage)}</td></tr>`;
       }).join('');
       const sugg = cycleSuggestions(dateStr);
       let wavePlan = '';
@@ -8393,7 +8518,7 @@
         ${buildCycleTimelineSVG(st)}
         <div style="font-size:12px; margin:4px 0;">${cycleBadgeText(dateStr)}</div>
         ${wavePlan}
-        ${sugg.length ? `<div style="margin-top:6px;">${sugg.map((x) => `<div class="vbt-alert ${x.type === 'progress' ? '' : 'amber'}" style="${x.type === 'progress' ? 'background:rgba(34,197,94,0.14); border:1px solid rgba(34,197,94,0.5); color:#86efac;' : ''} font-weight:600; font-size:12px;">${x.text}</div>`).join('')}</div>` : ''}
+        ${sugg.length ? `<div style="margin-top:6px;">${sugg.map((x) => `<div class="vbt-alert ${x.type === 'progress' ? '' : 'amber'}" style="${x.type === 'progress' ? 'background:rgba(34,197,94,0.14); border:1px solid rgba(34,197,94,0.5); color:#86efac;' : ''} font-weight:600; font-size:12px;">${escHtml(x.text)}</div>`).join('')}</div>` : ''}
         <div style="font-size:12px; font-weight:700; margin:10px 0 4px;">Viikkovolyymi (työsarjat, lämmittely pois)</div>
         <div style="overflow-x:auto;"><table class="ana-table"><thead><tr><th>Liike</th><th>Tämä vk</th><th>Ed. vk</th><th>Muutos</th><th>kg</th></tr></thead><tbody>${volRows || '<tr><td colspan="5" style="color:var(--muted)">Ei dataa</td></tr>'}</tbody></table></div>
         <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:10px;">
@@ -9041,7 +9166,7 @@
         const dropPct = (s.reps && s.reps.length >= 2) ? qa.vlFinal : null;
         const tm = s.time ? ` <span style="color:var(--muted); font-weight:500;">${String(s.time).slice(0, 5)}</span>` : '';
         const parts = [
-          `<strong>#${idx + 1}/${sets.length}</strong>${tm} ${s.exercise}`,
+          `<strong>#${idx + 1}/${sets.length}</strong>${tm} ${escHtml(s.exercise)}`,
           `${s.weightKg} × ${count}`
         ];
         if (bestVel > 0) parts.push(`${bestVel.toFixed(2)} m/s`);
@@ -9181,7 +9306,7 @@
           }
           heroSubEl.innerHTML = parts.map((p) => `<span>${p}</span>`).join('');
         } else {
-          heroSubEl.innerHTML = `<span>${currentExercise} · ${activeWeight} kg</span>`;
+          heroSubEl.innerHTML = `<span>${escHtml(currentExercise)} · ${activeWeight} kg</span>`;
         }
       }
 
@@ -9339,7 +9464,7 @@
         row.className = 'ex-row' + (ex === currentSelected ? ' selected-ex' : '');
         row.innerHTML = `
           <span style="cursor:pointer; flex:1; padding: 4px 0; font-weight: ${ex === currentSelected ? '700' : '500'};">
-            ${ex === currentSelected ? '✓ ' : ''}${ex}
+            ${ex === currentSelected ? '✓ ' : ''}${escHtml(ex)}
           </span>
           <button type="button" class="danger" style="padding:5px 10px; font-size:12px; flex-shrink:0;">Poista</button>
         `;
@@ -9440,7 +9565,7 @@
           html += `
             <div class="history-set">
               <div class="row" style="gap: 8px;">
-                <strong>#${sIdx + 1}/${w.sets.length} ${s.exercise}${s.time ? ` <span style="color:var(--muted); font-weight:500; font-size:12px;">${String(s.time).slice(0, 5)}</span>` : ''}</strong>
+                <strong>#${sIdx + 1}/${w.sets.length} ${escHtml(s.exercise)}${s.time ? ` <span style="color:var(--muted); font-weight:500; font-size:12px;">${String(s.time).slice(0, 5)}</span>` : ''}</strong>
                 <div style="display:flex; align-items:center; gap:8px;">
                   <span style="color:var(--muted); font-size:13px;">${s.weightKg} kg • ${setRepCount(s)}/${s.targetReps} toistoa</span>
                   <button type="button" class="danger" data-del-date="${w.date}" data-del-idx="${sIdx}" style="padding: 4px 8px; font-size: 11px; border-radius: 6px;">🗑 Poista</button>
@@ -9562,10 +9687,14 @@
       renderLiveSet();
     });
 
-    renderExerciseSelect();
-    renderLiveSet();
-    renderCalendar();
-    renderHistoryList();
+    try {
+      renderExerciseSelect();
+      renderLiveSet();
+      renderCalendar();
+      renderHistoryList();
+    } catch (e) {
+      console.error('Startup render error:', e);
+    }
 
     document.getElementById('connectBtn').addEventListener('click', connectPin);
     document.getElementById('mainSetActionBtn').addEventListener('click', () => {

@@ -342,7 +342,11 @@ function loadApp(opts = {}) {
       handleTraceNotification, finalizeTrace, analyzeTrace, attachTraceToRecentSet, matchTraceReps,
       saveCsvFile, exportCSV, exportRawTracesCSV,
       buildSetAnalysisHTML, buildTraceSectionHTML, buildVerdict, buildShortRestFinding, buildCSV,
-      playExtraRepVoiceCue, speakRepVelocity, startAudioKeepWarm
+      playExtraRepVoiceCue, speakRepVelocity, startAudioKeepWarm, playWebAudioCue,
+      sanitizeWorkouts, isValidCycle, getCycle, getCycleState, advanceToNextBlock, insertDeloadThisWeek, startCycle,
+      cycleSuggestions, renderCycleCard, escHtml, buildLVProfileSVG, buildTrendSVG, buildDailyPlanHTML,
+      classifyVbtVelocity, qFromTwoVectors, vbtOnNewRep, handlePostLiveRep, VBT_PROFILES,
+      get exercises() { return exercises; }
     };
   `, sandbox);
 
@@ -2848,7 +2852,7 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   // Unqualified noise record (real 20:31:43 flags=0x0002) is ACKed with 0x65 (sessionId=1, resultId=3, crc32=0xAF60DFA4) but NOT counted as a rep
   for (let k = 0; k < 30; k++) await Promise.resolve();
   writes.length = 0;
-  for (const frag of fragmentD2(4, realRecBytes, 128)) resultChar.emit(frag);
+  for (const frag of fragmentD2(3, realRecBytes, 128)) resultChar.emit(frag);
   for (let k = 0; k < 20; k++) await Promise.resolve();
   assert.equal(api.currentReps.length, 2, 'Unqualified flags=0x0002 noise must NOT become a rep');
   const noiseAck = writes.find((w) => w.length === 13 && w[0] === 0x65);
@@ -3344,7 +3348,7 @@ test('27. V2 r4: 0x64 stale-session cleanup, lastRequestId sync, armed E1/E4 ses
   resultChar.emit(makeSingleFrag(1, sessionStartRec));
   resultChar.emit(makeSingleFrag(2, noiseRec));
   resultChar.emit(makeSingleFrag(3, qualRepRec));
-  resultChar.emit(makeSingleFrag(4, oldBacklogRec));
+  resultChar.emit(makeSingleFrag(9, oldBacklogRec));
   for (let k = 0; k < 25; k++) await Promise.resolve();
 
   const ack65s = writes.filter((w) => w[0] === 0x65);
@@ -3379,7 +3383,7 @@ test('27. V2 r4: 0x64 stale-session cleanup, lastRequestId sync, armed E1/E4 ses
   // Emit kind=5 terminal record AFTER set stopped (!setActive) -> must STILL send 13 B 0x65 ACK
   writes.length = 0;
   const terminalRec = buildRec({ kind: 5, flags: 0, sessId: 4, recSeq: 4 });
-  resultChar.emit(makeSingleFrag(5, terminalRec));
+  resultChar.emit(makeSingleFrag(4, terminalRec));
   for (let k = 0; k < 20; k++) await Promise.resolve();
   const postStopAcks = writes.filter((w) => w[0] === 0x65);
   assert.equal(postStopAcks.length, 1, 'Post-stop kind=5 terminal record while !setActive must still be ACKed with 0x65');
@@ -3576,7 +3580,7 @@ test('28. V2 r4 edge-case guards: retransmitted fragSeq dedup with 0x65 re-ACK, 
     return p;
   };
 
-  // 1. Retransmitted record with INCREMENTING fragSeq (10 -> 11) for same (sessionId=5, recSeq=1):
+  // 1. Retransmitted record (same sessionId=5, recSeq=1, fragSeq=1):
   //    must NOT double-count rep, MUST re-send 13 B 0x65 ACK so firmware clears its queue!
   await api.connectPin();
   els.get('exerciseSelect').value = 'Penkkipunnerrus';
@@ -3588,15 +3592,15 @@ test('28. V2 r4 edge-case guards: retransmitted fragSeq dedup with 0x65 re-ACK, 
   assert.equal(api.v2ActiveSessionId, 5);
   writes.length = 0;
   const repRec = buildRec({ kind: 2, flags: 1, sessId: 5, recSeq: 1 });
-  resultChar.emit(makeFrag(10, repRec));
+  resultChar.emit(makeFrag(1, repRec));
   for (let k = 0; k < 20; k++) await Promise.resolve();
   assert.equal(api.currentReps.length, 1);
   assert.equal(writes.filter((w) => w[0] === 0x65).length, 1);
 
-  advanceMs(2000); // ~2 s Pin retransmission with incremented fragSeq=11
-  resultChar.emit(makeFrag(11, repRec));
+  advanceMs(2000); // ~2 s Pin retransmission with matching fragSeq=1
+  resultChar.emit(makeFrag(1, repRec));
   for (let k = 0; k < 20; k++) await Promise.resolve();
-  assert.equal(api.currentReps.length, 1, 'Retransmit with incremented fragSeq must NOT double-count rep');
+  assert.equal(api.currentReps.length, 1, 'Retransmitted record must NOT double-count rep');
   assert.equal(writes.filter((w) => w[0] === 0x65).length, 2, 'Retransmitted record must still get 0x65 ACK');
 
   // 2. E0 65 09 increments v2Diag.ackErr and is reflected in SUMMARY ack65=sent/err
@@ -4160,6 +4164,314 @@ test('30. V2 r8: loweringWarnSound toggle (default false), iOS speech synthesis 
   assert.equal(els.get('undoToastText').textContent, '✓ Sarja #1 poistettu (1 jäljellä)');
   api.performUndo();
   assert.equal(api.workouts[0].sets.length, 2, 'performUndo must restore deleted set');
+});
+
+test('31. Regression suite for BUG-01..BUG-14: storage/cycle sanitization, V2 drain/magic/fragSeq/loss, bench 0.72, qFromTwoVectors, advanceToNextBlock, escHtml XSS, empty SVGs, cutoff+rep, audio/TTS & connectPin cancel', async () => {
+  // 1. BUG-01 & BUG-02: Corrupted storage & cycle must NOT crash startup; valid data & legacy sets preserved
+  const validOldSet = {
+    exercise: 'Maastaveto', weightKg: 140, targetReps: 3, touchAndGo: true, time: '19:26:46',
+    reps: [{ meanVelocity: 0.45, rangeOfMotionCm: 42, power: 618, loweringVelocity: null, propulsiveVelocity: 0.48 }]
+  };
+  const { api: corruptApi, els: corruptEls } = loadApp({
+    initialStorage: {
+      gpath_exercises_v1: JSON.stringify([null, 123, '', '   ']),
+      gpath_workouts_v1: JSON.stringify([
+        null,
+        { date: 'bad-date', sets: [validOldSet] },
+        { date: '2026-10-29', sets: [null, {}, { exercise: '', reps: [null, {}] }, validOldSet] }
+      ]),
+      gpath_vbt_settings_v1: JSON.stringify({
+        goal: 'bad', audioMode: 'bad', mvtOverride: [], refMax: { squat: 'bad', bench: null },
+        cycle: { active: true }
+      })
+    }
+  });
+  assert.ok(corruptApi.exercises.includes('Jalkakyykky') && corruptApi.exercises.length >= 4, 'Corrupt exercises falls back to defaults');
+  assert.equal(corruptApi.workouts.length, 1, 'Only valid 2026-10-29 workout retained');
+  assert.equal(corruptApi.workouts[0].sets.length, 1, 'Empty/null sets pruned while valid legacy set retained');
+  assert.equal(corruptApi.workouts[0].sets[0].touchAndGo, true, 'Extra set fields preserved');
+  assert.equal(corruptApi.workouts[0].sets[0].reps[0].loweringVelocity, null, 'Null loweringVelocity preserved');
+  assert.equal(corruptApi.workouts[0].sets[0].reps[0].propulsiveVelocity, 0.48, 'Extra rep fields preserved');
+  assert.equal(corruptApi.vbtSettings.cycle, null, 'Corrupt cycle reset to null');
+  assert.equal(corruptApi.getCycle(), null);
+  assert.equal(corruptApi.getCycleState('2026-12-03'), null);
+  assert.ok(!Array.isArray(corruptApi.vbtSettings.mvtOverride));
+  assert.ok(!Array.isArray(corruptApi.vbtSettings.refMax));
+  // Verify startup event listeners actually bound (click connectBtn shouldn't throw)
+  assert.ok(corruptEls.get('connectBtn'));
+
+  // 2. BUG-04, BUG-05, BUG-07: V2 magic, fragSeq, problemBits/terminalLoss & disconnectPin drain
+  const { api, els, sandbox, timers, setNow, advanceMs } = loadApp();
+  setNow(1700006000000);
+
+  const bootId = new Uint8Array([0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
+  function makeGpv2({ magic = 'GPV2', kind = 2, flags = 1, sessId = 20, recSeq = 1, problemBits = 0, terminalLoss = 0, fragSeq = recSeq } = {}) {
+    const rec = new Uint8Array(128);
+    const dv = new DataView(rec.buffer);
+    for (let i = 0; i < 4; i++) rec[i] = magic.charCodeAt(i);
+    rec[4] = 2; rec[5] = kind;
+    dv.setUint16(6, flags, true);
+    rec.set(bootId, 8);
+    dv.setUint32(0x10, sessId, true);
+    dv.setUint32(0x14, recSeq, true);
+    dv.setUint32(0x20, 1, true);
+    dv.setUint32(0x24, recSeq, true);
+    dv.setFloat32(0x40, 620, true);
+    dv.setFloat32(0x48, 460, true);
+    rec[0x5C] = 1; rec[0x5E] = 1;
+    dv.setUint32(0x70, problemBits, true);
+    dv.setUint32(0x78, terminalLoss, true);
+    dv.setUint32(124, api.v2Crc32(rec, 124), true);
+    if (fragSeq !== null) rec.fragSeq = fragSeq;
+    return rec;
+  }
+
+  assert.equal(api.v2ParseResultRecord(makeGpv2({ magic: 'BAD!' })), null, 'BUG-07: non-GPV2 magic must return null');
+  assert.equal(api.v2ParseResultRecord(makeGpv2({ recSeq: 5, fragSeq: 9 })), null, 'BUG-07: recSeq !== fragSeq must return null');
+  const lossRec = api.v2ParseResultRecord(makeGpv2({ kind: 5, recSeq: 7, problemBits: 0x05, terminalLoss: 2 }));
+  assert.ok(lossRec);
+  assert.equal(lossRec.problemBits, 0x05, 'BUG-05: problemBits must be parsed');
+  assert.equal(lossRec.terminalLoss, 2, 'BUG-05: terminalLoss must be parsed');
+  assert.equal(lossRec.hasTerminalLoss, true, 'BUG-05: hasTerminalLoss must be true');
+
+  // disconnectPin drains delayed 0xD2 (including kind=5 terminalLoss) before state=8 and 0x69 0x01
+  const makeChar = (initialBytes = null, onWrite = null) => {
+    const listeners = [];
+    return {
+      addEventListener(t, fn) { if (t === 'characteristicvaluechanged') listeners.push(fn); },
+      removeEventListener(t, fn) { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); },
+      async startNotifications() {},
+      async readValue() { return new DataView(new Uint8Array(initialBytes || []).buffer); },
+      async writeValueWithResponse(v) { if (onWrite) await onWrite(new Uint8Array(v)); },
+      emit(b) {
+        const dv = b instanceof DataView ? b : new DataView(new Uint8Array(b).buffer);
+        listeners.slice().forEach((fn) => fn({ target: { value: dv } }));
+      }
+    };
+  };
+  const makeEB = (state, sessId, reqId, lastSeq = 0) => {
+    const b = new Uint8Array(20); const dv = new DataView(b.buffer);
+    b[0] = 0xEB; b[1] = 0x02; b[2] = state; dv.setUint32(4, sessId, true); dv.setUint32(8, reqId, true); dv.setUint32(12, lastSeq, true);
+    return b;
+  };
+  const makeFrag = (seq, rec) => {
+    const f = new Uint8Array(8 + 128); const dv = new DataView(f.buffer);
+    f[0] = 0xD2; f[1] = 0x02; dv.setUint32(2, seq, true); dv.setUint16(6, 0, true); f.set(rec, 8);
+    return new DataView(f.buffer);
+  };
+
+  let curSess = 0, curReq = 0, curEbState = 0;
+  const writes = [];
+  let cmdChar, sessChar, setChar, resultChar, transferChar;
+  cmdChar = makeChar(null, async (bytes) => {
+    writes.push(Array.from(bytes));
+    const op = bytes[0];
+    const dvb = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (op === 0x06) queueMicrotask(() => cmdChar.emit([0x86]));
+    else if (op === 0x69) queueMicrotask(() => cmdChar.emit([0xE5, 0x01, bytes[1], 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    else if (op === 0x64) queueMicrotask(() => transferChar.emit(makeEB(curEbState, curSess, curReq, 0)));
+    else if (op === 0x60) {
+      curReq = dvb.getUint32(1, true); curSess = 20; curEbState = 2;
+      queueMicrotask(() => {
+        transferChar.emit(makeEB(2, curSess, curReq, 0));
+        const e1 = new Uint8Array(20); e1[0] = 0xE1; e1[1] = 0x02; e1[4] = 3; e1[17] = 2;
+        sessChar.emit(e1);
+        const e4 = new Uint8Array(20); e4[0] = 0xE4; e4[1] = 0x01; e4[2] = 1;
+        setChar.emit(e4);
+      });
+    } else if (op === 0x61) {
+      curReq = dvb.getUint32(1, true);
+      curEbState = 7; // draining first!
+      queueMicrotask(() => transferChar.emit(makeEB(7, curSess, curReq, 0)));
+      sandbox.setTimeout(() => {
+        resultChar.emit(makeFrag(1, makeGpv2({ kind: 5, sessId: curSess, recSeq: 1, problemBits: 0x04, terminalLoss: 3 })));
+      }, 120);
+      sandbox.setTimeout(() => {
+        curEbState = 8;
+        transferChar.emit(makeEB(8, curSess, curReq, 1));
+      }, 220);
+    }
+  });
+  sessChar = makeChar([0xE1, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0]);
+  setChar = makeChar([0xE4, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  resultChar = makeChar();
+  transferChar = makeChar(makeEB(0, 0, 0, 0));
+  const charMap = new Map([
+    [api.V2_CHR_CMD_UUID, cmdChar],
+    [api.V2_CHR_CAPS_UUID, makeChar([0xEA, 0x02, 0x02, 0x08, ...bootId, 0xFF, 0x03, 0, 0, 2, 1, 2, 2])],
+    [api.V2_CHR_SESSION_UUID, sessChar],
+    [api.V2_CHR_CALIB_UUID, makeChar([0xE2, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 3, 0, 0])],
+    [api.V2_CHR_SET_UUID, setChar],
+    [api.V2_CHR_POWER_UUID, makeChar([0xEC, 0x01, 0x11, 0x55, 0xF1, 0x0E, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])],
+    [api.V2_CHR_RESULT_UUID, resultChar],
+    [api.V2_CHR_TRANSFER_UUID, transferChar]
+  ]);
+  const mockDev = {
+    name: 'GPATH_Sensor', addEventListener() {}, removeEventListener() {},
+    gatt: {
+      connected: false,
+      async connect() {
+        this.connected = true;
+        return {
+          async getPrimaryService(u) {
+            if (u !== api.V2_SERVICE_UUID) throw new Error('NotFound');
+            return { async getCharacteristic(c) { if (!charMap.has(c)) throw new Error('NotFound'); return charMap.get(c); } };
+          }
+        };
+      },
+      disconnect() { this.connected = false; }
+    }
+  };
+  sandbox.navigator.bluetooth = { async requestDevice() { return mockDev; } };
+  const drainTimers = async (promise) => {
+    let done = false;
+    const p = promise.then(() => { done = true; }, () => { done = true; });
+    for (let i = 0; i < 400 && !done; i++) {
+      for (let k = 0; k < 25; k++) await Promise.resolve();
+      const pending = timers.filter((t) => !t.cleared).sort((a, b) => a.ms - b.ms);
+      if (pending.length) { pending[0].cleared = true; pending[0].fn(); }
+    }
+    return p;
+  };
+  await api.connectPin();
+  await drainTimers(api.v2WarmupPromise);
+  writes.length = 0;
+  await drainTimers(api.disconnectPin());
+  const ackIdx = writes.findIndex((w) => w[0] === 0x65);
+  const idleIdx = writes.findIndex((w) => w[0] === 0x69 && w[1] === 0x01);
+  assert.ok(ackIdx >= 0 && idleIdx > ackIdx, 'BUG-04: disconnectPin must drain & ACK 0xD2 before 0x69 0x01');
+  assert.equal(api.v2Diag.loss, 1, 'BUG-05: kind=5 terminalLoss must increment v2Diag.loss');
+  assert.ok(api.v2DiagSummary().includes('loss=1'), 'BUG-05: SUMMARY must include loss=1');
+  assert.ok(api.bleDiagLog.some((e) => e.kind === 'v2-loss' && e.msg.includes('0x4') && e.msg.includes('terminalLoss=3')));
+
+  // 3. BUG-06: Bench 0.72 m/s zone
+  const benchZone = api.classifyVbtVelocity('Penkkipunnerrus', 0.72);
+  assert.ok(benchZone && benchZone.key === 'str-spd', `BUG-06: 0.72 m/s bench must be str-spd, got ${benchZone && benchZone.key}`);
+
+  // 4. BUG-10: qFromTwoVectors antiparallel X-axis
+  const q180 = api.qFromTwoVectors([1, 0, 0], [-1, 0, 0]);
+  assert.ok(Math.abs(Math.hypot(...q180) - 1) < 1e-6, 'BUG-10: unit quaternion');
+  // Rotate [1,0,0] by q180: q * [0,1,0,0] * q^-1 -> [-1, 0, 0]
+  const [qw, qx, qy, qz] = q180;
+  const rx = qw*qw + qx*qx - qy*qy - qz*qz;
+  assert.ok(Math.abs(rx - (-1)) < 1e-6, `BUG-10: q180 must rotate [1,0,0] to [-1,0,0], got rx=${rx}`);
+
+  // 5. BUG-11: advanceToNextBlock clears current week insert
+  els.get('workoutDate').value = '2026-11-02';
+  api.startCycle('2026-11-02', [{ phase: 'accum', weeks: 2 }, { phase: 'trans', weeks: 2 }]);
+  api.insertDeloadThisWeek();
+  assert.equal(api.getCycleState('2026-11-02').wave, 'deload');
+  api.advanceToNextBlock();
+  const stAfter = api.getCycleState('2026-11-02');
+  assert.equal(stAfter.phase.key, 'trans');
+  assert.ok(!stAfter.inserted, 'BUG-11: inserted deload must be cleared on advanceToNextBlock');
+  assert.notEqual(stAfter.wave, 'deload');
+
+  // 6. BUG-12: escHtml XSS protection
+  const xssName = 'Jalkakyykky <img src=x onerror=alert(1)>';
+  assert.equal(api.escHtml(xssName), 'Jalkakyykky &lt;img src=x onerror=alert(1)&gt;');
+  api.workouts = [
+    { date: '2026-10-15', sets: [{ exercise: xssName, weightKg: 100, targetReps: 5, reps: [makeRep(0.7, 50)] }] },
+    { date: '2026-11-02', sets: [{ exercise: xssName, weightKg: 100, targetReps: 5, reps: [makeRep(0.5, 50)] }] }
+  ];
+  api.renderCycleCard();
+  assert.ok(!els.get('anaCycleCard').innerHTML.includes('<img src=x'), 'BUG-12: renderCycleCard must escape exercise HTML');
+  const planHtml = api.buildDailyPlanHTML({ stage: 'needRef', exercise: xssName, goal: { short: 'Voima' }, refVel: [0.5, 0.7], refRange: [80, 100] }, { fullDetails: true });
+  assert.ok(!planHtml.includes('<img src=x'), 'BUG-12: buildDailyPlanHTML must escape exercise HTML');
+
+  // 7. BUG-13: Empty SVG guards
+  assert.equal(api.buildTrendSVG([]), '', 'BUG-13: buildTrendSVG([]) returns empty string');
+  assert.equal(api.buildLVProfileSVG({ points: [], allPoints: [] }), '', 'BUG-13: buildLVProfileSVG empty returns empty string');
+
+  // 8. BUG-08: cutoff + rep sound deduplication when autoStopOnCutoff === false
+  api.vbtSettings.mode = 'guided';
+  api.vbtSettings.autoStopOnCutoff = false;
+  api.vbtSettings.cutoffSound = true;
+  api.vbtSettings.audioMode = 'loud';
+  els.get('exerciseSelect').value = 'Penkkipunnerrus';
+  els.get('weightInput').value = '100';
+  els.get('targetRepsInput').value = '5';
+  api.activeSetMeta = { exercise: 'Penkkipunnerrus', weightKg: 100, targetReps: 5 };
+  api.currentReps = [makeRep(0.80, 45), makeRep(0.40, 45)]; // 50% VL > 15% cutoff
+  const wavBeforeCut = api.audioDiag.wavPlayed;
+  api.handlePostLiveRep(0.40);
+  for (let k = 0; k < 5; k++) await Promise.resolve();
+  assert.equal(api.audioDiag.wavPlayed, wavBeforeCut + 1, 'BUG-08: only soundCutoff() plays (no duplicate soundRep())');
+
+  // 9. BUG-09: Frozen-clock keepWarm restart, unlockSpeechSynthesis order, speakText onDone, playExtraRepVoiceCue cancel timestamp
+  let fakeCtxTime = 1.0;
+  sandbox.AudioContext = class {
+    constructor() { this.state = 'running'; this.destination = {}; }
+    get currentTime() { return fakeCtxTime; }
+    resume() { return Promise.resolve(); }
+    createBuffer() { return {}; }
+    createBufferSource() { return { connect() {}, start() {} }; }
+    createOscillator() { return { type: 'sine', frequency: { value: 0, setValueAtTime() {} }, connect() {}, start() {}, stop() {}, disconnect() {} }; }
+    createGain() { return { gain: { value: 0, setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {}, disconnect() {} }; }
+  };
+  api.vbtSettings.audioMode = 'ambient';
+  api.audioCtx = null;
+  api.setActive = true;
+  api.playWebAudioCue([{ freq: 880, durationMs: 100 }], 'rep', true);
+  const oldOsc = api.keepWarmOsc;
+  advanceMs(500); // fakeCtxTime still 1.0 -> frozen!
+  api.playWebAudioCue([{ freq: 880, durationMs: 100 }], 'rep', true);
+  assert.ok(api.keepWarmOsc && api.keepWarmOsc !== oldOsc, 'BUG-09: frozen-clock watchdog must restart keepWarmOsc');
+  api.setActive = false;
+
+  api.speechDiag.unlocked = false;
+  sandbox.speechSynthesis = {
+    speaking: false, pending: false,
+    getVoices: () => [],
+    cancel() {},
+    speak() { throw new Error('tts-blocked'); }
+  };
+  api.unlockSpeechSynthesis();
+  assert.equal(api.speechDiag.unlocked, false, 'BUG-09: failed speak() must NOT mark speechDiag.unlocked = true');
+
+  const spoken = [];
+  let speakingFlag = true;
+  sandbox.speechSynthesis = {
+    get speaking() { return speakingFlag; },
+    set speaking(v) { speakingFlag = v; },
+    pending: false,
+    getVoices: () => [],
+    cancel() { speakingFlag = false; },
+    speak(u) { spoken.push(u); }
+  };
+  let done1 = false, done2 = false;
+  api.speakText('eka', { onDone: () => { done1 = true; } });
+  api.speakText('toka', { onDone: () => { done2 = true; } });
+  assert.equal(done1, true, 'BUG-09: superseded deferred speakText must invoke previous onDone');
+  assert.equal(done2, false);
+  const t2 = timers.find((t) => !t.cleared && t.ms >= 10 && t.ms <= 60);
+  assert.ok(t2, 'BUG-09: second speakText after recent cancel must defer ~60 ms');
+  t2.cleared = true; t2.fn();
+  assert.equal(spoken.length, 1);
+  assert.equal(spoken[0].text, 'toka');
+
+  // playExtraRepVoiceCue cancel updates speechLastCancelAt -> subsequent fallback speakText defers 60 ms
+  speakingFlag = true;
+  const spokenBeforeCue = spoken.length;
+  sandbox.Audio = class {
+    constructor() {}
+    load() {} pause() {}
+    play() { return Promise.reject(new Error('blocked')); }
+  };
+  api.playExtraRepVoiceCue();
+  for (let k = 0; k < 5; k++) await Promise.resolve();
+  assert.equal(spoken.length, spokenBeforeCue, 'BUG-09: speakText right after playExtraRepVoiceCue cancel() must defer');
+
+  // 10. BUG-14: connectPin cancellation does NOT call console.error
+  const origErr = sandbox.console.error;
+  let errCount = 0;
+  sandbox.console.error = () => { errCount++; };
+  sandbox.navigator.bluetooth = { async requestDevice() { const e = new Error('User cancelled'); e.name = 'NotFoundError'; throw e; } };
+  api.bleDevice = null;
+  api.dataChar = null;
+  await api.connectPin();
+  sandbox.console.error = origErr;
+  assert.equal(errCount, 0, 'BUG-14: User-cancelled connectPin must not call console.error');
 });
 
 let failed = 0;

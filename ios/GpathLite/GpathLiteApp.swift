@@ -636,14 +636,14 @@ struct HistoryView: View {
     }
 
     private var csvDocumentForSelection: CSVDocument {
-        let list = filteredWorkouts.isEmpty ? workouts : filteredWorkouts
+        let list = filterByDate ? filteredWorkouts : workouts
         let fmt = ISO8601DateFormatter()
         fmt.formatOptions = [.withFullDate]
         let name = filterByDate ? "gpath_\(fmt.string(from: selectedDate)).csv" : "gpath_all_workouts.csv"
         return CSVDocument(text: CSVExporter.export(workouts: list), filename: name)
     }
 
-    private func deleteSet(_ set: ExerciseSet, from workout: Workout) {
+    private func deleteSet(_ set: LiftSet, from workout: Workout) {
         workout.sets.removeAll { $0.id == set.id }
         modelContext.delete(set)
         if workout.sets.isEmpty {
@@ -666,7 +666,7 @@ struct HistoryView: View {
                 if filteredWorkouts.isEmpty {
                     ContentUnavailableView("Ei tallennettuja sarjoja",
                                            systemImage: "dumbbell",
-                                           description: Text("Tee sarja Treeni-välilehdellä ja paina Tallenna sarja."))
+                                           description: Text("Tee sarja Treeni-välilehdellä."))
                 } else {
                     List {
                         ForEach(filteredWorkouts) { workout in
