@@ -1334,12 +1334,14 @@
     const V2_RESULT_MAGIC      = 0xD2;
     const V2_RESULT_VERSION    = 0x02;
     const V2_RESULT_SIZE       = 128;
-    const V2_BUILD_TAG         = 'v2-r8';
+    const V2_BUILD_TAG         = 'v2-r9';
 
     // --- Storage Keys ---
     const KEY_EXERCISES = 'gpath_exercises_v1';
     const KEY_WORKOUTS  = 'gpath_workouts_v1';
+    const KEY_SELECTED_EXERCISE = 'gpath_selected_exercise_v1';
     const ADD_NEW_EX_VALUE = '__add_new_exercise__';
+    let lastSelectedExercise = null;
 
     const DEFAULT_EXERCISES = [
       'Jalkakyykky',
@@ -1390,6 +1392,7 @@
     let v2WarmupGen = 0;         // invalidated on disconnect/rezero so stale warmups cannot leak
     let v2StartReqId = 0;
     let v2StaleSetIdAtStart = 0;
+    let v2ImuRangeWarnedInSet = false;
     function v2IsSessionWarm() {
       return Boolean(dataChar && pinProtocolVersion === 2 && v2ActiveSessionId > 0 && v2SessionState === 0x03 && v2EbState === 2 && v2SetState >= 0x01);
     }
@@ -1407,7 +1410,7 @@
     }
     function v2ResetDiag() {
       v2Diag = { ready86At: 0, lease: '', sess: '', set: '', cal: '', xfer: '', subFail: [], writeErr: '', e0: [], start: '',
-        d2: { frag: 0, badHdr: 0, lastBadHdr: '', rec: 0, bad: 0, kinds: {} }, ackSent: 0, ackErr: 0, unknown: 0, recLogged: 0, txAckLogged: 0, loss: 0 };
+        d2: { frag: 0, badHdr: 0, lastBadHdr: '', rec: 0, bad: 0, kinds: {} }, ackSent: 0, ackErr: 0, unknown: 0, recLogged: 0, txAckLogged: 0, loss: 0, imuRange: 0 };
     }
     v2ResetDiag();
     function v2NoteWriteErr(arr, err) {
@@ -1450,6 +1453,7 @@
       if (d.writeErr) parts.push('write=' + d.writeErr);
       if (d.e0.length) parts.push('E0=' + d.e0.slice(-4).join(','));
       if (d.loss > 0) parts.push('loss=' + d.loss);
+      if (d.imuRange > 0) parts.push('imuRange=' + d.imuRange);
       return parts.join(' · ');
     }
     const v2DiagLastHex = {};
@@ -1513,7 +1517,7 @@
     let rezeroNoticeTimer = null;
     let disconnectedByUser = false;
     let pinNoticeTimerId = null;
-    const BLE_DIAG_MAX = 400;
+    const BLE_DIAG_MAX = 600;
     const bleDiagLog = [];
     function logBleDiag(kind, msg) {
       bleDiagLog.push({ ts: new Date().toTimeString().slice(0, 8), kind: String(kind || 'info'), msg: String(msg || '') });
@@ -2757,6 +2761,12 @@
       return state === 0 || state === 8 || state === 9 || state === 10;
     }
 
+    async function v2WaitForTerminalEb(timeoutMs = 17500) {
+      if (!dataChar || pinProtocolVersion !== 2) return null;
+      if (v2IsTerminalEbState(v2EbState)) return { kind: 'eb', state: v2EbState, sessionId: v2EbSessId };
+      return v2WaitForEvent((e) => e.kind === 'eb' && v2IsTerminalEbState(e.state), timeoutMs);
+    }
+
     // Deterministic Stop Session (0x61): 17 B [0x61, reqId(4), sessionId(4), bootId(8)]
     async function v2StopSetCommand(opts = {}) {
       if (!dataChar || pinProtocolVersion !== 2 || !v2BootId) return { ok: false, reason: 'not_ready' };
@@ -2813,6 +2823,10 @@
         const reason = (res && res.kind === 'e0') ? `E0 61 ${res.status.toString(16).padStart(2, '0')}` : 'kirjoitusvirhe';
         logBleDiag('v2-stop-err', `0x61 (sess=${sessionId}) hylätty (${reason})`);
         return { ok: false, reason: 'stop_rejected', status: res && res.kind === 'e0' ? res.status : undefined };
+      }
+      if (waitTerminal && !res && v2EbState >= 1 && v2EbState <= 7) {
+        logBleDiag('v2-stop-timeout', `0x61 (sess=${sessionId}) odottaa yhä vapautumista (state=${v2EbState})`);
+        return { ok: false, reason: 'drain_timeout', sessionId, ebState: v2EbState };
       }
       logBleDiag('v2-stop', `V2 sessio lopetettu (sess=${sessionId})`);
       return { ok: true, sessionId };
@@ -2979,6 +2993,18 @@
       };
     }
 
+    function v2FormatProblemBits(bits) {
+      const b = bits >>> 0;
+      const flags = [
+        [0x01, 'IMU_SAMPLE_GAP'],
+        [0x02, 'IMU_CONTINUITY_LOST'],
+        [0x04, 'IMU_INVALID_INPUT'],
+        [0x08, 'IMU_RANGE_LIMIT'],
+        [0x10, 'IMU_RECOVERY_TIMEOUT']
+      ];
+      return flags.filter(([mask]) => (b & mask) !== 0).map(([, name]) => name).join(',');
+    }
+
     function v2WaitForEvent(predicate, timeoutMs = 2000) {
       return new Promise((resolve) => {
         const waiter = { predicate, resolve: null, timer: null };
@@ -3025,6 +3051,7 @@
       v2SetStartSeq = 0;
       v2StartReqId = 0;
       v2StaleSetIdAtStart = 0;
+      v2ImuRangeWarnedInSet = false;
       v2LastConcStartUs = 0;
       v2LastEccEndUs = 0;
       for (const k of Object.keys(v2DiagLastHex)) delete v2DiagLastHex[k];
@@ -3577,12 +3604,17 @@
         if (!dataChar) return { ok: false, reason: 'disconnected' };
       }
 
-      // 2. If a prior session is still active/draining (state 1..7), stop it with 0x61 and wait for terminal state {0,8,9,10}
-      if (v2EbSessId > 0 && v2EbState >= 1 && v2EbState <= 7) {
+      // 2. If a prior session is still draining (state 7), wait for terminal state {0,8,9,10} without duplicate 0x61;
+      //    if active (state 1..6), stop it with 0x61 and wait for terminal state {0,8,9,10}.
+      if (v2EbSessId > 0 && v2EbState === 7) {
+        logBleDiag('v2-prestop', `Odotetaan edellisen session tyhjentymistä (sess=${v2EbSessId}, state=7)`);
+        await v2WaitForTerminalEb(17500);
+        await sleep(150);
+      } else if (v2EbSessId > 0 && v2EbState >= 1 && v2EbState <= 6) {
         logBleDiag('v2-prestop', `Suljetaan keskeneräinen sessio ennen aloitusta (sess=${v2EbSessId}, state=${v2EbState})`);
-        await v2StopSetCommand({ sessionId: v2EbSessId, waitTerminal: true, waitMs: 3000 });
+        await v2StopSetCommand({ sessionId: v2EbSessId, waitTerminal: true, waitMs: 17500 });
         await sleep(200);
-      } else if (v2ActiveSetId > 0 || v2SessionState === 0x03) {
+      } else if ((v2ActiveSetId > 0 || v2SessionState === 0x03) && !(v2EbSessId > 0 && v2EbState >= 8)) {
         await v2StopSetCommand({ waitTerminal: true, waitMs: 1500 });
         await sleep(200);
       }
@@ -3674,9 +3706,12 @@
             await sleep(backoff);
             if (busyRetries === 2) {
               await v2ProbeSessionStatus(600);
-              if (v2EbSessId > 0 && v2EbState >= 1 && v2EbState <= 7) {
+              if (v2EbSessId > 0 && v2EbState === 7) {
+                logBleDiag('v2-busy', `Odotetaan session tyhjentymistä (sess=${v2EbSessId}, state=7)`);
+                await v2WaitForTerminalEb(17500);
+              } else if (v2EbSessId > 0 && v2EbState >= 1 && v2EbState <= 6) {
                 logBleDiag('v2-busy', `Suljetaan aktiivinen sessio (sess=${v2EbSessId}, state=${v2EbState})`);
-                await v2StopSetCommand({ sessionId: v2EbSessId, waitTerminal: true, waitMs: 1500 });
+                await v2StopSetCommand({ sessionId: v2EbSessId, waitTerminal: true, waitMs: 17500 });
               }
               const iw = v2WaitForEvent((e) => e.kind === 'e5', 1000);
               await writeBytes(new Uint8Array([V2_CMD_APP_CONTEXT, V2_APP_CTX_IDLE]));
@@ -3821,10 +3856,14 @@
         zeroing = true;
         updateHeaderStatus();
         updateSetButton();
-        showRezeroStatus('Nollataan anturia (pidä paikallaan ~4 s)…', 0);
+        showRezeroStatus('Nollataan anturia (odota jopa ~15 s)…', 0);
         try {
-          if (v2BootId && (v2ActiveSessionId > 0 || (v2EbSessId > 0 && v2EbState >= 1 && v2EbState <= 7) || v2SessionState === 0x03)) {
-            await v2StopSetCommand({ waitTerminal: true, waitMs: 2500 });
+          if (v2BootId && v2EbSessId > 0 && v2EbState === 7) {
+            await v2WaitForTerminalEb(17500);
+            await sleep(150);
+          } else if (v2BootId && (v2ActiveSessionId > 0 || (v2EbSessId > 0 && v2EbState >= 1 && v2EbState <= 6) || v2SessionState === 0x03)) {
+            await v2StopSetCommand({ waitTerminal: true, waitMs: 17500 });
+            if (v2EbState === 7) await v2WaitForTerminalEb(17500);
             await sleep(150);
           }
           if (!dataChar) return;
@@ -3955,6 +3994,7 @@
       if (!opts.resuming || !activeSetMeta) activeSetMeta = snapshotCurrentSetMeta();
       vbtCutoffAlerted = false;
       vbtFailureAlerted = false;
+      v2ImuRangeWarnedInSet = false;
       lastTraceStatus = '';
       lastTraceFailed = false;
       setStartedAt = Date.now();
@@ -4444,9 +4484,22 @@
         v2ProcessedResultKeys.delete(oldest);
       }
 
-      if ((rec.kind === 5 && rec.hasTerminalLoss) || (rec.problemBits !== undefined && rec.problemBits !== 0)) {
+      if (rec.kind === 5) {
+        if (rec.hasTerminalLoss) {
+          if (v2Diag) v2Diag.loss = (v2Diag.loss || 0) + 1;
+          logBleDiag('v2-loss', `kind=5 stat0x70=0x${(rec.problemBits >>> 0).toString(16)}(${rec.problemBits >>> 0}) terminalLoss=${rec.terminalLoss || 0}`);
+        }
+      } else if (rec.problemBits) {
         if (v2Diag) v2Diag.loss = (v2Diag.loss || 0) + 1;
-        logBleDiag('v2-loss', `kind=${rec.kind} problemBits=0x${(rec.problemBits >>> 0).toString(16)} terminalLoss=${rec.terminalLoss || 0}`);
+        const names = v2FormatProblemBits(rec.problemBits);
+        logBleDiag('v2-loss', `kind=${rec.kind} problemBits=0x${(rec.problemBits >>> 0).toString(16)}${names ? ' [' + names + ']' : ''} terminalLoss=${rec.terminalLoss || 0}`);
+        if ((rec.problemBits & 0x08) !== 0) {
+          if (v2Diag) v2Diag.imuRange = (v2Diag.imuRange || 0) + 1;
+          if (setActive && !v2ImuRangeWarnedInSet) {
+            v2ImuRangeWarnedInSet = true;
+            showPinNotice('⚠ Anturin mittausalue ylittyi (IMU_RANGE_LIMIT) – tärähdys voi vääristää toistoa', 4500);
+          }
+        }
       }
 
       // kind=1: phase started (capture start timestamp only)
@@ -4641,7 +4694,9 @@
             if ((v2Diag.rawByKind[rawKey] = (v2Diag.rawByKind[rawKey] || 0) + 1) <= 2) {
               logBleDiag('v2-rec-raw', `kind=${rec.kind} ph=${rec.phase} frag=${rec.fragSeq} ${Array.from(assembled).map((x) => x.toString(16).padStart(2, '0')).join('')}`);
             }
-            if (v2Diag.recLogged++ < 40) {
+            if (rec.kind === 2) {
+              logBleDiag('v2-rec', `set=${rec.setId} seq=${rec.recSeq} win=${rec.windowId} kind=2 ph=${rec.phase} valid=${rec.validBit ? 1 : 0} mv=${Number.isFinite(rec.meanVel) ? rec.meanVel.toFixed(2) : '?'} rom=${rec.romCm !== null ? rec.romCm.toFixed(1) : '-'}cm fl=0x${rec.flags.toString(16)} rc=${rec.reasonCode} sub=${rec.subKind} aktiivinen=${v2ActiveSetId}/${setActive ? 'on' : 'off'}`);
+            } else if (v2Diag.recLogged++ < 40) {
               logBleDiag('v2-rec', `set=${rec.setId} seq=${rec.recSeq} win=${rec.windowId} kind=${rec.kind} ph=${rec.phase} valid=${rec.validBit ? 1 : 0} mv=${Number.isFinite(rec.meanVel) ? rec.meanVel.toFixed(2) : '?'} aktiivinen=${v2ActiveSetId}/${setActive ? 'on' : 'off'}`);
             }
             handleV2ResultRecord(rec);
@@ -9423,7 +9478,15 @@
     // --- Exercises Management ---
     function renderExerciseSelect(selectedVal) {
       const sel = document.getElementById('exerciseSelect');
-      const targetVal = selectedVal || sel.value || exercises[0];
+      let targetVal = selectedVal;
+      if (!targetVal) {
+        if (sel.value && exercises.includes(sel.value)) {
+          targetVal = sel.value;
+        } else {
+          const savedEx = loadJSON(KEY_SELECTED_EXERCISE, null);
+          targetVal = (savedEx && exercises.includes(savedEx)) ? savedEx : exercises[0];
+        }
+      }
       sel.innerHTML = '';
       exercises.forEach((ex) => {
         const opt = document.createElement('option');
@@ -9441,6 +9504,9 @@
       } else if (exercises.length > 0) {
         sel.value = exercises[0];
       }
+      if (exercises.includes(sel.value)) {
+        lastSelectedExercise = sel.value;
+      }
     }
 
     function addNewExercise(rawName) {
@@ -9451,6 +9517,7 @@
         saveJSON(KEY_EXERCISES, exercises);
       }
       renderExerciseSelect(val);
+      saveJSON(KEY_SELECTED_EXERCISE, val);
       renderExerciseModal();
       return true;
     }
@@ -9470,6 +9537,7 @@
         `;
         row.querySelector('span').addEventListener('click', () => {
           renderExerciseSelect(ex);
+          saveJSON(KEY_SELECTED_EXERCISE, ex);
           renderLiveSet();
           document.getElementById('exerciseModal').classList.add('hidden');
         });
@@ -9479,6 +9547,7 @@
           if (exercises.length === 0) exercises.push(...DEFAULT_EXERCISES);
           saveJSON(KEY_EXERCISES, exercises);
           renderExerciseSelect();
+          saveJSON(KEY_SELECTED_EXERCISE, document.getElementById('exerciseSelect').value);
           renderLiveSet();
           renderExerciseModal();
         });
@@ -9860,10 +9929,13 @@
       if (e.target.value === ADD_NEW_EX_VALUE) {
         const inlineForm = document.getElementById('inlineExerciseForm');
         inlineForm.classList.remove('hidden');
-        renderExerciseSelect(exercises[0]);
+        const restoreEx = (lastSelectedExercise && exercises.includes(lastSelectedExercise)) ? lastSelectedExercise : exercises[0];
+        renderExerciseSelect(restoreEx);
         renderLiveSet();
         setTimeout(() => document.getElementById('inlineExerciseInput').focus(), 50);
       } else {
+        saveJSON(KEY_SELECTED_EXERCISE, e.target.value);
+        lastSelectedExercise = e.target.value;
         // If previous set has unsaved reps, save it under its original exercise before switching!
         if (!currentSetSaved && currentReps.length > 0) {
           stopSetOnPin(true);

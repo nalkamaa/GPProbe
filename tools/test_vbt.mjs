@@ -290,10 +290,11 @@ function loadApp(opts = {}) {
       CUE_WAV_URIS, SILENT_WAV_URI, createWavDataUri, wavAudioPool, audioDiag, getAudioMode, configureAudioSession,
       speechDiag, refreshSpeechVoices, unlockSpeechSynthesis, speakText, deleteSavedSet, performUndo, hideUndoToast,
       V2_BUILD_TAG, V2_CMD_ACK_RESULT, V2_CMD_END_SET, V2_APP_CTX_IDLE, V2_APP_CTX_WORKOUT, V2_START_MODE_FLAGS,
+      KEY_SELECTED_EXERCISE, ADD_NEW_EX_VALUE,
       V2_SERVICE_UUID, V2_CHR_CMD_UUID, V2_CHR_CAPS_UUID, V2_CHR_SESSION_UUID, V2_CHR_CALIB_UUID,
       V2_CHR_SET_UUID, V2_CHR_POWER_UUID, V2_CHR_RESULT_UUID, V2_CHR_TRANSFER_UUID, V2_CHR_SAMPLES_UUID,
       v2Crc32, v2EncodeStartSet, v2EncodeStopSet, v2EncodeEndSet, v2EncodeAckResult, v2DiagSummary,
-      v2IsSessionWarm, v2EnsureSessionRunning, v2StopSetCommand,
+      v2IsSessionWarm, v2EnsureSessionRunning, v2StopSetCommand, v2WaitForTerminalEb, v2FormatProblemBits, v2StartSetCommand,
       v2ParseCapabilities, v2ParsePowerStatus, v2ParseSessionStatus, v2ParseCalibrationStatus, v2ParseSetStatus, v2ParseSessionEb,
       v2AssembleFragment, v2ParseResultRecord, onV2Notification, formatBleDiagLogText, copyBleDiagLog,
       get bleDevice() { return bleDevice; },
@@ -2062,9 +2063,9 @@ test('20. Live BLE 0x02 fallback (0x01-0x01, 0x06, stopSet) & expanded diagnosti
     return { target: { value: dv } };
   };
 
-  assert.equal(api.BLE_DIAG_MAX, 400);
-  for (let i = 0; i < 410; i++) api.logBleDiag('test', `entry-${i}`);
-  assert.equal(api.bleDiagLog.length, 400, 'bleDiagLog must cap at BLE_DIAG_MAX=400');
+  assert.equal(api.BLE_DIAG_MAX, 600);
+  for (let i = 0; i < 610; i++) api.logBleDiag('test', `entry-${i}`);
+  assert.equal(api.bleDiagLog.length, 600, 'bleDiagLog must cap at BLE_DIAG_MAX=600');
   api.bleDiagLog.length = 0;
 
   // dropped-inactive & trace-b1 & trace-truncated / trace-short
@@ -2572,7 +2573,7 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   assert.equal(new DataView(cmd61.buffer).getUint32(5, true), 7);
   assert.deepEqual(Array.from(cmd61.slice(9)), Array.from(bootId));
 
-  assert.equal(api.V2_BUILD_TAG, 'v2-r8');
+  assert.equal(api.V2_BUILD_TAG, 'v2-r9');
   assert.equal(api.V2_CHR_RESULT_UUID, 'd8a1fb32-0f18-46ed-a6bd-1d807c8a1153', 'V2_CHR_RESULT_UUID must be d8a1fb32 (0xD2 Results Stream)');
   assert.equal(api.V2_CHR_SAMPLES_UUID, '58e5c291-a7b2-4f17-9289-5e6b21db742e', 'V2_CHR_SAMPLES_UUID must be 58e5c291 (0xD0 Samples Stream)');
   assert.equal(api.V2_CMD_ACK_RESULT, 0x65);
@@ -3297,8 +3298,8 @@ test('27. V2 r4: 0x64 stale-session cleanup, lastRequestId sync, armed E1/E4 ses
   assert.equal(api.v2EbLastReqId, 27, '0xEB lastRequestId must be primed on connect');
   assert.ok(api.v2ReqId >= 27, 'v2ReqId must sync to >= 0xEB lastRequestId');
   assert.ok(writes.some((w) => w[0] === 0x69 && w[1] === 0x03), 'Connect must send 0x69 0x03 (workoutFg)');
-  assert.equal(api.V2_BUILD_TAG, 'v2-r8');
-  assert.ok(api.v2DiagSummary().includes('ver=v2-r8'), 'SUMMARY must include ver=v2-r8');
+  assert.equal(api.V2_BUILD_TAG, 'v2-r9');
+  assert.ok(api.v2DiagSummary().includes('ver=v2-r9'), 'SUMMARY must include ver=v2-r9');
   assert.ok(api.v2DiagSummary().includes('audio='), 'SUMMARY must include audio diagnostics');
 
   // 2. Start set joins background warm-up (0x64 probe -> 0x61 stale stop sess=3 -> 0x60 mode 0x80 with reqId > 27);
@@ -3394,15 +3395,15 @@ test('27. V2 r4: 0x64 stale-session cleanup, lastRequestId sync, armed E1/E4 ses
   assert.equal(api.v2Diag.ackSent, 5);
   assert.equal(api.v2Diag.ackErr, 0);
 
-  // 6. Unified copy-log: both #bleDiagCopyBtn and copyBleDiagLog() emit identical text with SUMMARY ver=v2-r8 & ack65=5/0
+  // 6. Unified copy-log: both #bleDiagCopyBtn and copyBleDiagLog() emit identical text with SUMMARY ver=v2-r9 & ack65=5/0
   let clipSettings = '';
   sandbox.navigator.clipboard = { async writeText(txt) { clipSettings = txt; } };
   api.renderVbtSettingsCard();
-  assert.ok(els.get('bleDiagSummary').textContent.includes('v2-r8'), '#bleDiagSummary must display v2-r8');
+  assert.ok(els.get('bleDiagSummary').textContent.includes('v2-r9'), '#bleDiagSummary must display v2-r9');
   await els.get('anaSettingsCard').querySelector('#bleDiagCopyBtn').dispatch('click');
   const directText = api.formatBleDiagLogText();
   assert.equal(clipSettings, directText, '#bleDiagCopyBtn and copyBleDiagLog must produce identical output');
-  assert.ok(clipSettings.includes('SUMMARY ver=v2-r8'), 'Settings Kopioi loki must include SUMMARY ver=v2-r8');
+  assert.ok(clipSettings.includes('SUMMARY ver=v2-r9'), 'Settings Kopioi loki must include SUMMARY ver=v2-r9');
   assert.ok(clipSettings.includes('ack65=5/0'), 'SUMMARY must report ack65=5/0');
   assert.ok(clipSettings.includes('audio='), 'SUMMARY must report audio state');
 
@@ -4472,6 +4473,216 @@ test('31. Regression suite for BUG-01..BUG-14: storage/cycle sanitization, V2 dr
   await api.connectPin();
   sandbox.console.error = origErr;
   assert.equal(errCount, 0, 'BUG-14: User-cancelled connectPin must not call console.error');
+});
+
+test('32. Selected exercise persistence, V2 15s drain wait, IMU_RANGE_LIMIT & uncapped kind=2 logging', async () => {
+  // 1. KEY_SELECTED_EXERCISE persistence + ADD_NEW_EX_VALUE keeps lastSelectedExercise
+  const app1 = loadApp();
+  assert.equal(app1.els.get('exerciseSelect').value, 'Jalkakyykky', 'Default without saved exercise must be exercises[0] (Jalkakyykky)');
+  app1.els.get('exerciseSelect').value = 'Maastaveto';
+  app1.els.get('exerciseSelect').dispatch('change');
+  assert.equal(JSON.parse(app1.storage.get(app1.api.KEY_SELECTED_EXERCISE)), 'Maastaveto');
+
+  const app2 = loadApp({ initialStorage: Object.fromEntries(app1.storage) });
+  assert.equal(app2.els.get('exerciseSelect').value, 'Maastaveto', 'Reload must restore saved KEY_SELECTED_EXERCISE');
+  app2.els.get('exerciseSelect').value = app2.api.ADD_NEW_EX_VALUE;
+  app2.els.get('exerciseSelect').dispatch('change');
+  assert.equal(app2.els.get('exerciseSelect').value, 'Maastaveto', 'Selecting ADD_NEW_EX_VALUE must restore Maastaveto instead of Jalkakyykky');
+  assert.equal(app2.els.get('inlineExerciseForm').classList.contains('hidden'), false);
+
+  // 2. V2 rezeroPin() with 15,000 ms eb.state=7 -> eb.state=9 drain simulation (no duplicate 0x61 or E0 60 03)
+  const { api, els, sandbox, timers, setNow, advanceMs } = loadApp();
+  setNow(1700007000000);
+  const bootId = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+  const makeChar = (initialBytes = null, onWrite = null) => {
+    const listeners = [];
+    return {
+      addEventListener(t, fn) { if (t === 'characteristicvaluechanged') listeners.push(fn); },
+      removeEventListener(t, fn) { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); },
+      async startNotifications() {},
+      async readValue() { return new DataView(new Uint8Array(initialBytes || []).buffer); },
+      async writeValueWithResponse(v) { if (onWrite) await onWrite(new Uint8Array(v)); },
+      emit(b) {
+        const dv = b instanceof DataView ? b : new DataView(new Uint8Array(b).buffer);
+        listeners.slice().forEach((fn) => fn({ target: { value: dv } }));
+      }
+    };
+  };
+  const makeEB = (state, sessId, reqId, lastSeq = 0, flags = 0) => {
+    const b = new Uint8Array(20); const dv = new DataView(b.buffer);
+    b[0] = 0xEB; b[1] = 0x02; b[2] = state; dv.setUint32(4, sessId, true); dv.setUint32(8, reqId, true); dv.setUint32(12, lastSeq, true);
+    b[18] = flags;
+    return b;
+  };
+  const makeGpv2 = ({ kind = 2, flags = 1, sessId = 10, recSeq = 1, meanVelMmS = 650, romMm = 480, phase = 1, reasonCode = 0, subKind = 1, problemBits = 0, terminalLoss = 0 }) => {
+    const rec = new Uint8Array(128);
+    const dv = new DataView(rec.buffer);
+    rec[0] = 0x47; rec[1] = 0x50; rec[2] = 0x56; rec[3] = 0x32;
+    rec[4] = 2; rec[5] = kind;
+    dv.setUint16(6, flags, true);
+    rec.set(bootId, 8);
+    dv.setUint32(0x10, sessId, true);
+    dv.setUint32(0x14, recSeq, true);
+    dv.setUint32(0x20, 1, true);
+    dv.setUint32(0x24, recSeq, true);
+    dv.setFloat32(0x40, meanVelMmS, true);
+    dv.setFloat32(0x48, romMm, true);
+    rec[0x5C] = phase;
+    rec[0x5D] = reasonCode;
+    rec[0x5E] = subKind;
+    dv.setUint32(0x70, problemBits, true);
+    dv.setUint32(0x78, terminalLoss, true);
+    dv.setUint32(124, api.v2Crc32(rec, 124), true);
+    return rec;
+  };
+  const makeFrag = (seq, rec) => {
+    const f = new Uint8Array(8 + 128); const dv = new DataView(f.buffer);
+    f[0] = 0xD2; f[1] = 0x02; dv.setUint32(2, seq, true); dv.setUint16(6, 0, true); f.set(rec, 8);
+    return new DataView(f.buffer);
+  };
+
+  let curSess = 0, curReq = 0, curEbState = 0, nextSessId = 10;
+  const writes = [];
+  let cmdChar, sessChar, setChar, resultChar, transferChar;
+  cmdChar = makeChar(null, async (bytes) => {
+    writes.push(Array.from(bytes));
+    const op = bytes[0];
+    const dvb = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (op === 0x06) queueMicrotask(() => cmdChar.emit([0x86]));
+    else if (op === 0x69) queueMicrotask(() => cmdChar.emit([0xE5, 0x01, bytes[1], 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    else if (op === 0x64) queueMicrotask(() => transferChar.emit(makeEB(curEbState, curSess, curReq, 0)));
+    else if (op === 0x60) {
+      if (curEbState === 7) {
+        queueMicrotask(() => cmdChar.emit([0xE0, 0x60, 0x03]));
+        return;
+      }
+      curReq = dvb.getUint32(1, true);
+      curSess = nextSessId++;
+      curEbState = 2;
+      queueMicrotask(() => {
+        transferChar.emit(makeEB(2, curSess, curReq, 0));
+        const e1 = new Uint8Array(20); e1[0] = 0xE1; e1[1] = 0x02; e1[4] = 3; e1[17] = 2;
+        sessChar.emit(e1);
+        const e4 = new Uint8Array(20); e4[0] = 0xE4; e4[1] = 0x01; e4[2] = 1;
+        setChar.emit(e4);
+      });
+    } else if (op === 0x61) {
+      curReq = dvb.getUint32(1, true);
+      curEbState = 7;
+      queueMicrotask(() => transferChar.emit(makeEB(7, curSess, curReq, 0, 0x03)));
+      sandbox.setTimeout(() => {
+        curEbState = 9;
+        transferChar.emit(makeEB(9, curSess, curReq, 0, 0x00));
+      }, 15000);
+    }
+  });
+  sessChar = makeChar([0xE1, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0]);
+  setChar = makeChar([0xE4, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  resultChar = makeChar();
+  transferChar = makeChar(makeEB(0, 0, 0, 0));
+  const charMap = new Map([
+    [api.V2_CHR_CMD_UUID, cmdChar],
+    [api.V2_CHR_CAPS_UUID, makeChar([0xEA, 0x02, 0x02, 0x08, ...bootId, 0xFF, 0x03, 0, 0, 2, 1, 2, 2])],
+    [api.V2_CHR_SESSION_UUID, sessChar],
+    [api.V2_CHR_CALIB_UUID, makeChar([0xE2, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 3, 0, 0])],
+    [api.V2_CHR_SET_UUID, setChar],
+    [api.V2_CHR_POWER_UUID, makeChar([0xEC, 0x01, 0x11, 0x55, 0xF1, 0x0E, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])],
+    [api.V2_CHR_RESULT_UUID, resultChar],
+    [api.V2_CHR_TRANSFER_UUID, transferChar]
+  ]);
+  const mockDev = {
+    name: 'GPATH_Sensor', addEventListener() {}, removeEventListener() {},
+    gatt: {
+      connected: false,
+      async connect() {
+        this.connected = true;
+        return {
+          async getPrimaryService(u) {
+            if (u !== api.V2_SERVICE_UUID) throw new Error('NotFound');
+            return { async getCharacteristic(c) { if (!charMap.has(c)) throw new Error('NotFound'); return charMap.get(c); } };
+          }
+        };
+      },
+      disconnect() { this.connected = false; }
+    }
+  };
+  sandbox.navigator.bluetooth = { async requestDevice() { return mockDev; } };
+  const drainTimers = async (promise) => {
+    let done = false;
+    let val;
+    const p = promise.then((v) => { done = true; val = v; }, (e) => { done = true; throw e; });
+    for (let i = 0; i < 400 && !done; i++) {
+      for (let k = 0; k < 25; k++) await Promise.resolve();
+      const pending = timers.filter((t) => !t.cleared).sort((a, b) => a.ms - b.ms);
+      if (pending.length) { pending[0].cleared = true; advanceMs(pending[0].ms); pending[0].fn(); }
+    }
+    await p;
+    return val;
+  };
+
+  await api.connectPin();
+  await drainTimers(api.v2WarmupPromise);
+  assert.equal(api.v2ActiveSessionId, 10);
+
+  writes.length = 0;
+  api.bleDiagLog.length = 0;
+  await drainTimers(api.rezeroPin());
+  assert.equal(writes.filter((w) => w[0] === 0x61).length, 1, 'rezeroPin must send only one 0x61 during 15s drain');
+  assert.equal(writes.filter((w) => w[0] === 0x60).length, 1, 'rezeroPin must start fresh session with 0x60 after drain completes');
+  assert.ok(!api.bleDiagLog.some((e) => e.kind === 'v2-start-err'), 'rezeroPin must NOT trigger E0 60 03');
+  assert.equal(api.v2ActiveSessionId, 11);
+  assert.equal(api.v2IsSessionWarm(), true);
+
+  // Verify drain_timeout when waitMs < 15000 and v2StartSetCommand waits without duplicate 0x61
+  writes.length = 0;
+  api.bleDiagLog.length = 0;
+  const stopRes = await drainTimers(api.v2StopSetCommand({ waitTerminal: true, waitMs: 500 }));
+  assert.equal(stopRes.ok, false);
+  assert.equal(stopRes.reason, 'drain_timeout');
+  assert.equal(stopRes.ebState, 7);
+  assert.ok(api.bleDiagLog.some((e) => e.kind === 'v2-stop-timeout'));
+  assert.ok(!api.bleDiagLog.some((e) => e.kind === 'v2-stop'));
+  await drainTimers(api.v2StartSetCommand());
+  assert.equal(writes.filter((w) => w[0] === 0x61).length, 1, 'v2StartSetCommand in state=7 must wait via v2WaitForTerminalEb without duplicate 0x61');
+  assert.equal(api.v2ActiveSessionId, 12);
+
+  // 3. IMU_RANGE_LIMIT (kind=3, problemBits=0x08) warning once per set vs kind=5 stat0x70=0x248
+  await api.startSetOnPin();
+  assert.equal(api.setActive, true);
+  api.bleDiagLog.length = 0;
+  resultChar.emit(makeFrag(1, makeGpv2({ kind: 3, sessId: 12, recSeq: 1, problemBits: 0x08, terminalLoss: 0 })));
+  for (let k = 0; k < 20; k++) await Promise.resolve();
+  assert.equal(api.v2Diag.imuRange, 1);
+  assert.ok(api.v2DiagSummary().includes('imuRange=1'));
+  assert.ok(api.bleDiagLog.some((e) => e.kind === 'v2-loss' && e.msg.includes('[IMU_RANGE_LIMIT]')));
+  assert.equal(els.get('pinNoticeToast').classList.contains('hidden'), false, 'IMU_RANGE_LIMIT must show #pinNoticeToast');
+  assert.ok(els.get('pinNoticeToastText').textContent.includes('IMU_RANGE_LIMIT'));
+
+  els.get('pinNoticeToast').classList.add('hidden');
+  resultChar.emit(makeFrag(2, makeGpv2({ kind: 3, sessId: 12, recSeq: 2, problemBits: 0x08, terminalLoss: 0 })));
+  for (let k = 0; k < 20; k++) await Promise.resolve();
+  assert.equal(api.v2Diag.imuRange, 2);
+  assert.equal(els.get('pinNoticeToast').classList.contains('hidden'), true, 'IMU_RANGE_LIMIT toast must show at most once per set');
+
+  api.bleDiagLog.length = 0;
+  resultChar.emit(makeFrag(3, makeGpv2({ kind: 5, sessId: 12, recSeq: 3, problemBits: 0x248, terminalLoss: 0 })));
+  for (let k = 0; k < 20; k++) await Promise.resolve();
+  assert.equal(api.v2Diag.imuRange, 2, 'kind=5 0x70=0x248 must NOT increment v2Diag.imuRange');
+  assert.ok(api.bleDiagLog.some((e) => e.kind === 'v2-loss' && e.msg.includes('stat0x70=0x248(584)')));
+  assert.ok(!api.bleDiagLog.some((e) => e.msg.includes('IMU_RANGE_LIMIT')), 'kind=5 must NOT emit IMU_RANGE_LIMIT');
+
+  // 4. Uncapped kind=2 logging (even when v2Diag.recLogged = 50, both valid=1 and valid=0)
+  api.v2Diag.recLogged = 50;
+  api.bleDiagLog.length = 0;
+  resultChar.emit(makeFrag(4, makeGpv2({ kind: 2, flags: 0x0001, sessId: 12, recSeq: 4, meanVelMmS: 650, romMm: 480, phase: 1, reasonCode: 0, subKind: 1 })));
+  resultChar.emit(makeFrag(5, makeGpv2({ kind: 2, flags: 0x0002, sessId: 12, recSeq: 5, meanVelMmS: 120, romMm: 150, phase: 2, reasonCode: 4, subKind: 0 })));
+  for (let k = 0; k < 25; k++) await Promise.resolve();
+  const recLogs = api.bleDiagLog.filter((e) => e.kind === 'v2-rec');
+  assert.equal(recLogs.length, 2, 'Both valid=1 and valid=0 kind=2 records must log even when recLogged >= 40');
+  assert.ok(recLogs[0].msg.includes('kind=2 ph=1 valid=1') && recLogs[0].msg.includes('rom=48.0cm') && recLogs[0].msg.includes('fl=0x1') && recLogs[0].msg.includes('rc=0') && recLogs[0].msg.includes('sub=1'));
+  assert.ok(recLogs[1].msg.includes('kind=2 ph=2 valid=0') && recLogs[1].msg.includes('rom=15.0cm') && recLogs[1].msg.includes('fl=0x2') && recLogs[1].msg.includes('rc=4') && recLogs[1].msg.includes('sub=0'));
+
+  await drainTimers(api.disconnectPin());
 });
 
 let failed = 0;
