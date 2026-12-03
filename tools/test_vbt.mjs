@@ -288,6 +288,7 @@ function loadApp(opts = {}) {
       get keepWarmStopTimer() { return keepWarmStopTimer; },
       ensureAudio, startAudioKeepWarm, stopAudioKeepWarm, playCue, soundReady, soundRep, soundTargetReached, soundLoweringWarn, soundCutoff,
       CUE_WAV_URIS, SILENT_WAV_URI, createWavDataUri, wavAudioPool, audioDiag, getAudioMode, configureAudioSession,
+      speechDiag, refreshSpeechVoices, unlockSpeechSynthesis, speakText, deleteSavedSet, performUndo, hideUndoToast,
       V2_BUILD_TAG, V2_CMD_ACK_RESULT, V2_CMD_END_SET, V2_APP_CTX_IDLE, V2_APP_CTX_WORKOUT, V2_START_MODE_FLAGS,
       V2_SERVICE_UUID, V2_CHR_CMD_UUID, V2_CHR_CAPS_UUID, V2_CHR_SESSION_UUID, V2_CHR_CALIB_UUID,
       V2_CHR_SET_UUID, V2_CHR_POWER_UUID, V2_CHR_RESULT_UUID, V2_CHR_TRANSFER_UUID, V2_CHR_SAMPLES_UUID,
@@ -2567,7 +2568,7 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   assert.equal(new DataView(cmd61.buffer).getUint32(5, true), 7);
   assert.deepEqual(Array.from(cmd61.slice(9)), Array.from(bootId));
 
-  assert.equal(api.V2_BUILD_TAG, 'v2-r7');
+  assert.equal(api.V2_BUILD_TAG, 'v2-r8');
   assert.equal(api.V2_CHR_RESULT_UUID, 'd8a1fb32-0f18-46ed-a6bd-1d807c8a1153', 'V2_CHR_RESULT_UUID must be d8a1fb32 (0xD2 Results Stream)');
   assert.equal(api.V2_CHR_SAMPLES_UUID, '58e5c291-a7b2-4f17-9289-5e6b21db742e', 'V2_CHR_SAMPLES_UUID must be 58e5c291 (0xD0 Samples Stream)');
   assert.equal(api.V2_CMD_ACK_RESULT, 0x65);
@@ -3292,8 +3293,8 @@ test('27. V2 r4: 0x64 stale-session cleanup, lastRequestId sync, armed E1/E4 ses
   assert.equal(api.v2EbLastReqId, 27, '0xEB lastRequestId must be primed on connect');
   assert.ok(api.v2ReqId >= 27, 'v2ReqId must sync to >= 0xEB lastRequestId');
   assert.ok(writes.some((w) => w[0] === 0x69 && w[1] === 0x03), 'Connect must send 0x69 0x03 (workoutFg)');
-  assert.equal(api.V2_BUILD_TAG, 'v2-r7');
-  assert.ok(api.v2DiagSummary().includes('ver=v2-r7'), 'SUMMARY must include ver=v2-r7');
+  assert.equal(api.V2_BUILD_TAG, 'v2-r8');
+  assert.ok(api.v2DiagSummary().includes('ver=v2-r8'), 'SUMMARY must include ver=v2-r8');
   assert.ok(api.v2DiagSummary().includes('audio='), 'SUMMARY must include audio diagnostics');
 
   // 2. Start set joins background warm-up (0x64 probe -> 0x61 stale stop sess=3 -> 0x60 mode 0x80 with reqId > 27);
@@ -3389,15 +3390,15 @@ test('27. V2 r4: 0x64 stale-session cleanup, lastRequestId sync, armed E1/E4 ses
   assert.equal(api.v2Diag.ackSent, 5);
   assert.equal(api.v2Diag.ackErr, 0);
 
-  // 6. Unified copy-log: both #bleDiagCopyBtn and copyBleDiagLog() emit identical text with SUMMARY ver=v2-r7 & ack65=5/0
+  // 6. Unified copy-log: both #bleDiagCopyBtn and copyBleDiagLog() emit identical text with SUMMARY ver=v2-r8 & ack65=5/0
   let clipSettings = '';
   sandbox.navigator.clipboard = { async writeText(txt) { clipSettings = txt; } };
   api.renderVbtSettingsCard();
-  assert.ok(els.get('bleDiagSummary').textContent.includes('v2-r7'), '#bleDiagSummary must display v2-r7');
+  assert.ok(els.get('bleDiagSummary').textContent.includes('v2-r8'), '#bleDiagSummary must display v2-r8');
   await els.get('anaSettingsCard').querySelector('#bleDiagCopyBtn').dispatch('click');
   const directText = api.formatBleDiagLogText();
   assert.equal(clipSettings, directText, '#bleDiagCopyBtn and copyBleDiagLog must produce identical output');
-  assert.ok(clipSettings.includes('SUMMARY ver=v2-r7'), 'Settings Kopioi loki must include SUMMARY ver=v2-r7');
+  assert.ok(clipSettings.includes('SUMMARY ver=v2-r8'), 'Settings Kopioi loki must include SUMMARY ver=v2-r8');
   assert.ok(clipSettings.includes('ack65=5/0'), 'SUMMARY must report ack65=5/0');
   assert.ok(clipSettings.includes('audio='), 'SUMMARY must report audio state');
 
@@ -4051,6 +4052,114 @@ test('29. V2 r7: dual iOS/Bluefy WAV+WebAudio engine, frozen-clock watchdog, aud
   await drainAllTimers(api.disconnectPin());
   assert.ok(writes.some((w) => w[0] === 0x61 && new DataView(new Uint8Array(w).buffer).getUint32(5, true) === 12), 'Disconnect must stop session 12 with 0x61');
   assert.ok(writes.some((w) => w[0] === 0x69 && w[1] === 0x01), 'Disconnect must send 0x69 0x01 idleFg');
+});
+
+test('30. V2 r8: loweringWarnSound toggle (default false), iOS speech synthesis unlock/no-blind-cancel/deferred-interrupt/fi-voice/tts telemetry & set delete remaining-count toast + dismiss + undo', async () => {
+  const { api, els, sandbox, timers, setNow } = loadApp();
+  setNow(1700005000000);
+
+  // 1. loweringWarnSound defaults to false; fast lowering (>0.60 m/s) records loweringVelocity WITHOUT firing soundLoweringWarn!
+  assert.equal(api.vbtSettings.loweringWarnSound, false, 'loweringWarnSound must default to false');
+  api.renderVbtSettingsCard();
+  const lwChk = els.get('anaSettingsCard').querySelector('#anaLoweringWarnSound');
+  assert.ok(lwChk && lwChk.checked === false, '#anaLoweringWarnSound checkbox must render unchecked by default');
+
+  api.setActive = true;
+  api.currentReps = [{ meanVelocity: 1.2, propulsiveVelocity: 1.2, propulsiveAcceleration: 3.0, rangeOfMotionCm: 48, loweringVelocity: null, power: 1200, t: Date.now() }];
+  api.audioDiag.played = 0; api.audioDiag.wavPlayed = 0;
+  // Simulate V1 0x06 fast eccentric (1300 mm/s = 1.30 m/s > 0.60)
+  const mkEccPkt = (mmS) => {
+    const b = new Uint8Array(5);
+    const d = new DataView(b.buffer);
+    b[0] = 0x06; d.setFloat32(1, mmS, true);
+    return { target: { value: d } };
+  };
+  api.onNotification(mkEccPkt(1300));
+  for (let k = 0; k < 5; k++) await Promise.resolve();
+  assert.ok(Math.abs(api.currentReps[0].loweringVelocity - 1.30) < 0.001, 'Fast eccentric velocity must still be recorded');
+  assert.equal(api.audioDiag.played, 0, 'With loweringWarnSound=false, fast eccentric must NOT play soundLoweringWarn');
+
+  // Enable loweringWarnSound via settings checkbox -> fast eccentric now plays soundLoweringWarn!
+  lwChk.checked = true;
+  lwChk.dispatch('change');
+  assert.equal(api.vbtSettings.loweringWarnSound, true);
+  api.onNotification(mkEccPkt(1350));
+  for (let k = 0; k < 5; k++) await Promise.resolve();
+  assert.equal(api.audioDiag.wavPlayed, 1, 'With loweringWarnSound=true, fast eccentric must play soundLoweringWarn');
+  api.setActive = false;
+
+  // 2. Speech synthesis: Finnish voice selection, gesture unlock without cancel, NO blind cancel when idle,
+  //    60 ms deferred speak when interrupting speaking/pending, #anaTestSpeechBtn & tts= in SUMMARY
+  const spoken = [];
+  let cancelCount = 0;
+  const fiVoice = { name: 'Satu', lang: 'fi-FI', default: false };
+  const enVoice = { name: 'Samantha', lang: 'en-US', default: true };
+  sandbox.speechSynthesis = {
+    speaking: false,
+    pending: false,
+    getVoices: () => [enVoice, fiVoice],
+    cancel() { cancelCount++; this.speaking = false; this.pending = false; },
+    speak(u) {
+      spoken.push(u);
+      if (typeof u.onstart === 'function') u.onstart();
+    }
+  };
+  api.refreshSpeechVoices();
+  assert.equal(api.speechDiag.voices, 2);
+  assert.equal(api.speechDiag.voiceName, 'Satu', 'Must prefer fi-FI voice');
+
+  // Toggle #anaVoiceVelocity ON -> unlocks speechSynthesis with silent utterance (NO cancel!)
+  const vvChk = els.get('anaSettingsCard').querySelector('#anaVoiceVelocity');
+  vvChk.checked = true;
+  vvChk.dispatch('change');
+  assert.equal(api.speechDiag.unlocked, true);
+  assert.equal(cancelCount, 0, 'Unlock must NOT call speechSynthesis.cancel()');
+  assert.equal(spoken.length, 1);
+  assert.equal(spoken[0].volume, 0);
+
+  // Idle speakText via #anaTestSpeechBtn -> NO cancel() when idle, attaches fi-FI voice, updates speechDiag & SUMMARY
+  const testSpeechBtn = els.get('anaSettingsCard').querySelector('#anaTestSpeechBtn');
+  assert.ok(testSpeechBtn, '#anaTestSpeechBtn must exist in settings card');
+  testSpeechBtn.dispatch('click');
+  assert.equal(cancelCount, 0, 'Idle speakText must NOT call speechSynthesis.cancel()');
+  assert.equal(spoken.length, 2);
+  assert.equal(spoken[1].voice, fiVoice);
+  assert.equal(spoken[1].lang, 'fi-FI');
+  assert.equal(api.speechDiag.spoken, 1);
+  assert.equal(api.speechDiag.started, 1);
+  assert.ok(api.v2DiagSummary().includes('tts=v2/s1/1ok/0err'), `SUMMARY must include tts telemetry, got ${api.v2DiagSummary()}`);
+
+  // Interrupting while speaking===true -> calls cancel() ONCE and defers speak() by 60 ms (iOS WebKit bug guard!)
+  sandbox.speechSynthesis.speaking = true;
+  const countBeforeInterrupt = spoken.length;
+  api.speakRepVelocity(0.85);
+  assert.equal(cancelCount, 1, 'Must call cancel() when interrupting active speech');
+  assert.equal(spoken.length, countBeforeInterrupt, 'Speak after cancel() must be deferred 60 ms, not called synchronously');
+  const deferTimer = timers.find((t) => !t.cleared && t.ms === 60);
+  assert.ok(deferTimer, '60 ms defer timer must be scheduled');
+  deferTimer.cleared = true;
+  deferTimer.fn();
+  assert.equal(spoken.length, countBeforeInterrupt + 1, 'Deferred utterance must speak after 60 ms');
+  assert.equal(spoken[spoken.length - 1].text, 'nolla kahdeksan viisi');
+
+  // 3. Set deletion: shows remaining-count toast, supports dismiss [✕] without restoring AND [Kumoa] restoring!
+  const d = '2026-12-03';
+  const mkSet = (tm) => ({ time: tm, exercise: 'Penkkipunnerrus', weightKg: 100, targetReps: 3, reps: [{ meanVelocity: 0.8, propulsiveVelocity: 0.8, propulsiveAcceleration: 2, rangeOfMotionCm: 45, loweringVelocity: 0.4, power: 800, t: Date.now() }] });
+  api.workouts = [{ date: d, sets: [mkSet('08:53:20'), mkSet('08:53:58'), mkSet('08:54:28')] }];
+  api.deleteSavedSet(d, 1);
+  assert.equal(api.workouts[0].sets.length, 2, 'Set #2 must be removed from workouts');
+  assert.equal(els.get('undoToastText').textContent, '✓ Sarja #2 poistettu (2 jäljellä)');
+  assert.equal(els.get('undoToast').classList.contains('hidden'), false);
+  // Dismiss via hideUndoToast() -> set stays deleted
+  api.hideUndoToast();
+  assert.equal(els.get('undoToast').classList.contains('hidden'), true);
+  assert.equal(api.workouts[0].sets.length, 2);
+  // Delete again and undo -> set restores!
+  api.deleteSavedSet(d, 0);
+  assert.equal(api.workouts[0].sets.length, 1);
+  assert.equal(els.get('undoToastText').textContent, '✓ Sarja #1 poistettu (1 jäljellä)');
+  api.performUndo();
+  assert.equal(api.workouts[0].sets.length, 2, 'performUndo must restore deleted set');
 });
 
 let failed = 0;

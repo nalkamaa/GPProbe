@@ -481,14 +481,25 @@
       font-size: 13px;
       font-weight: 600;
     }
+    .undo-toast-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
     .undo-toast button {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #fff;
-      padding: 7px 14px;
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 7px 12px;
       font-size: 13px;
       min-height: 36px;
       flex-shrink: 0;
+    }
+    .undo-toast button.undo-dismiss {
+      min-width: 36px;
+      padding: 7px 10px;
+      color: var(--muted);
     }
     /* Analysis sub-tabs */
     .sub-tabs {
@@ -1250,7 +1261,10 @@
   <!-- UNDO TOAST -->
   <div id="undoToast" class="undo-toast hidden" role="status" aria-live="polite">
     <span id="undoToastText">Poistettu</span>
-    <button type="button" id="undoToastBtn">Kumoa</button>
+    <div class="undo-toast-actions">
+      <button type="button" id="undoToastBtn">Kumoa</button>
+      <button type="button" id="undoToastCloseBtn" class="undo-dismiss" title="Sulje" aria-label="Sulje">✕</button>
+    </div>
   </div>
   <!-- PIN NOTICE TOAST -->
   <div id="pinNoticeToast" class="undo-toast hidden" role="status" aria-live="polite" style="border-color: var(--amber);">
@@ -1320,7 +1334,7 @@
     const V2_RESULT_MAGIC      = 0xD2;
     const V2_RESULT_VERSION    = 0x02;
     const V2_RESULT_SIZE       = 128;
-    const V2_BUILD_TAG         = 'v2-r7';
+    const V2_BUILD_TAG         = 'v2-r8';
 
     // --- Storage Keys ---
     const KEY_EXERCISES = 'gpath_exercises_v1';
@@ -1426,6 +1440,9 @@
       const aPlayed = typeof audioDiag !== 'undefined' ? audioDiag.played : 0;
       const aErr = typeof audioDiag !== 'undefined' ? audioDiag.err : 0;
       parts.push(`audio=${aMode}:${aState}/u${aUnl}/s${soundEnabled ? 1 : 0}/t${aTime}s/as:${aSes}/c${aPlayed}/${aErr}err`);
+      if (typeof speechDiag !== 'undefined') {
+        parts.push(`tts=v${speechDiag.voices}/s${speechDiag.spoken}/${speechDiag.started}ok/${speechDiag.err}err`);
+      }
       if (v2ActiveSessionId > 0) parts.push('sid=' + v2ActiveSessionId);
       if (v2XferPending !== null) parts.push('jono=' + v2XferPending);
       if (d.xfer) parts.push('xfer=' + d.xfer);
@@ -1871,6 +1888,11 @@
         unlockWavAudioPool();
       }
       try {
+        if (typeof vbtSettings !== 'undefined' && vbtSettings && vbtSettings.voiceVelocity && !speechDiag.unlocked) {
+          unlockSpeechSynthesis();
+        }
+      } catch {}
+      try {
         if (!audioCtx) {
           const Ctx = window.AudioContext || window.webkitAudioContext;
           if (Ctx) {
@@ -2127,43 +2149,137 @@
     function soundTargetReached() { playCue(CUE_NOTES.target, 'target'); }
     function soundLoweringWarn() { playCue(CUE_NOTES.warn, 'warn'); }
     function soundRestComplete() { playCue(CUE_NOTES.rest, 'rest'); }
-    function speakRepVelocity(vel) {
-      if (!soundEnabled || extraVoicePlaying || !vbtSettings || !vbtSettings.voiceVelocity) return;
-      if (typeof window === 'undefined' || !('speechSynthesis' in window) || !Number.isFinite(vel)) return;
-      try {
-        const digits = ['nolla', 'yksi', 'kaksi', 'kolme', 'neljä', 'viisi', 'kuusi', 'seitsemän', 'kahdeksan', 'yhdeksän'];
-        const spoken = vel.toFixed(2).replace('.', '').split('').map((ch) => digits[Number(ch)] || ch).join(' ');
-        const u = new SpeechSynthesisUtterance(spoken);
-        u.lang = 'fi-FI';
-        u.rate = 1.15;
-        window.speechSynthesis.cancel();
-        window.speechSynthesis.speak(u);
-      } catch {}
-    }
 
-    function fallbackSpeakExtraRep(done) {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
-        done();
+    const speechDiag = { voices: 0, voiceName: '', spoken: 0, started: 0, ended: 0, err: 0, lastErr: '', unlocked: false };
+    let activeUtterance = null;
+    let speechVoiceFi = null;
+    let speechDeferTimer = null;
+
+    function refreshSpeechVoices() {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window) || !window.speechSynthesis) return null;
+      try {
+        const list = typeof window.speechSynthesis.getVoices === 'function' ? (window.speechSynthesis.getVoices() || []) : [];
+        speechDiag.voices = list.length;
+        const fiExact = list.find((v) => v && /^fi([-_]|$)/i.test(v.lang || ''));
+        const defVoice = list.find((v) => v && v.default) || list[0] || null;
+        speechVoiceFi = fiExact || defVoice || null;
+        speechDiag.voiceName = speechVoiceFi ? (speechVoiceFi.name || speechVoiceFi.lang || '') : '';
+        return speechVoiceFi;
+      } catch {
+        return null;
+      }
+    }
+    try {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window && window.speechSynthesis) {
+        refreshSpeechVoices();
+        if (typeof window.speechSynthesis.addEventListener === 'function') {
+          window.speechSynthesis.addEventListener('voiceschanged', refreshSpeechVoices);
+        }
+      }
+    } catch {}
+
+    function unlockSpeechSynthesis() {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window) || !window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') return;
+      refreshSpeechVoices();
+      if (speechDiag.unlocked) return;
+      if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+        speechDiag.unlocked = true;
         return;
       }
       try {
-        const u = new SpeechSynthesisUtterance('Kevyttä, vielä yksi toisto!');
+        const u = new SpeechSynthesisUtterance(' ');
         u.lang = 'fi-FI';
-        u.pitch = 0.85;
-        u.rate = 1.15;
-        u.onend = () => done();
-        u.onerror = () => done();
-        window.speechSynthesis.cancel();
+        u.volume = 0;
+        if (speechVoiceFi) u.voice = speechVoiceFi;
+        speechDiag.unlocked = true;
         window.speechSynthesis.speak(u);
-      } catch {
-        done();
+      } catch (err) {
+        speechDiag.err++;
+        speechDiag.lastErr = String(err && err.message ? err.message : err);
+        if (typeof logBleDiag === 'function') logBleDiag('tts-err', `unlock: ${speechDiag.lastErr}`);
       }
+    }
+
+    function speakText(text, opts = {}) {
+      const done = typeof opts.onDone === 'function' ? opts.onDone : null;
+      if (typeof window === 'undefined' || !('speechSynthesis' in window) || !window.speechSynthesis || typeof SpeechSynthesisUtterance === 'undefined') {
+        if (done) done();
+        return false;
+      }
+      refreshSpeechVoices();
+      try {
+        const u = new SpeechSynthesisUtterance(String(text || ''));
+        u.lang = 'fi-FI';
+        u.rate = opts.rate || 1.12;
+        u.pitch = opts.pitch || 1.0;
+        u.volume = 1;
+        if (speechVoiceFi) u.voice = speechVoiceFi;
+        let finished = false;
+        const finishOnce = () => {
+          if (finished) return;
+          finished = true;
+          if (activeUtterance === u) activeUtterance = null;
+          if (done) done();
+        };
+        u.onstart = () => { speechDiag.started++; };
+        u.onend = () => { speechDiag.ended++; finishOnce(); };
+        u.onerror = (ev) => {
+          speechDiag.err++;
+          const code = (ev && (ev.error || ev.message)) ? String(ev.error || ev.message) : 'speech-error';
+          speechDiag.lastErr = code;
+          if (speechDiag.err <= 12 && typeof logBleDiag === 'function') logBleDiag('tts-err', code);
+          finishOnce();
+        };
+        activeUtterance = u;
+        if (speechDeferTimer) {
+          clearTimeout(speechDeferTimer);
+          speechDeferTimer = null;
+        }
+        const synth = window.speechSynthesis;
+        speechDiag.spoken++;
+        // Avoid iOS WebKit bug where calling cancel() right before speak() drops the newly queued utterance:
+        // only cancel if already speaking/pending, and defer speak() by 60 ms after cancel().
+        if (synth.speaking || synth.pending) {
+          synth.cancel();
+          speechDeferTimer = setTimeout(() => {
+            speechDeferTimer = null;
+            try { synth.speak(u); } catch (e) {
+              speechDiag.err++;
+              speechDiag.lastErr = String(e && e.message ? e.message : e);
+              if (typeof logBleDiag === 'function') logBleDiag('tts-err', speechDiag.lastErr);
+              finishOnce();
+            }
+          }, 60);
+        } else {
+          synth.speak(u);
+        }
+        return true;
+      } catch (err) {
+        speechDiag.err++;
+        speechDiag.lastErr = String(err && err.message ? err.message : err);
+        if (typeof logBleDiag === 'function') logBleDiag('tts-err', speechDiag.lastErr);
+        if (done) done();
+        return false;
+      }
+    }
+
+    function speakRepVelocity(vel) {
+      if (!soundEnabled || extraVoicePlaying || !vbtSettings || !vbtSettings.voiceVelocity) return;
+      if (!Number.isFinite(vel)) return;
+      const digits = ['nolla', 'yksi', 'kaksi', 'kolme', 'neljä', 'viisi', 'kuusi', 'seitsemän', 'kahdeksan', 'yhdeksän'];
+      const spoken = vel.toFixed(2).replace('.', '').split('').map((ch) => digits[Number(ch)] || ch).join(' ');
+      speakText(spoken, { rate: 1.15 });
+    }
+
+    function fallbackSpeakExtraRep(done) {
+      speakText('Kevyttä, vielä yksi toisto!', { pitch: 0.85, rate: 1.15, onDone: done });
     }
 
     function playExtraRepVoiceCue() {
       if (!soundEnabled) return;
       try {
-        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window && window.speechSynthesis &&
+            (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
           window.speechSynthesis.cancel();
         }
       } catch {}
@@ -3981,11 +4097,11 @@
         updateSetButton();
       } else if (!isFreeMode() && currentReps.length >= targetReps) {
         // Target reps reached: play fanfare and automatically complete & save this set!
-        setTimeout(() => speakRepVelocity(meanVel), 220);
+        setTimeout(() => speakRepVelocity(meanVel), 620);
         soundTargetReached();
         stopSetOnPin(true, { keepWarmDelayMs: 700 });
       } else {
-        setTimeout(() => speakRepVelocity(meanVel), 220);
+        setTimeout(() => speakRepVelocity(meanVel), 340);
         soundRep();
         renderLiveSet();
         updateSetButton();
@@ -4174,7 +4290,7 @@
               lastSavedSetRef.reps[lastSavedSetRef.reps.length - 1].loweringVelocity = eccVel;
               saveJSON(KEY_WORKOUTS, workouts);
             }
-            if (eccVel > 0.60) soundLoweringWarn();
+            if (eccVel > 0.60 && vbtSettings && vbtSettings.loweringWarnSound) soundLoweringWarn();
             renderLiveSet();
           }
         }
@@ -4205,7 +4321,7 @@
         if (currentReps.length > 0 && eccVel >= 0.08 && eccVel <= 3.5) {
           const last = currentReps[currentReps.length - 1];
           last.loweringVelocity = eccVel;
-          if (eccVel > 0.60) {
+          if (eccVel > 0.60 && vbtSettings && vbtSettings.loweringWarnSound) {
             soundLoweringWarn();
           }
           if (fbRep) handlePostLiveRep(fbRep.meanVelocity);
@@ -4289,7 +4405,7 @@
               lastSavedSetRef.reps[lastSavedSetRef.reps.length - 1].loweringVelocity = eccVel;
               saveJSON(KEY_WORKOUTS, workouts);
             }
-            if (eccVel > 0.60) soundLoweringWarn();
+            if (eccVel > 0.60 && vbtSettings && vbtSettings.loweringWarnSound) soundLoweringWarn();
             renderLiveSet();
           }
         }
@@ -5542,6 +5658,7 @@
         velocityMetric: 'mv',
         autoStopOnCutoff: false,
         cutoffSound: true,
+        loweringWarnSound: false,
         voiceVelocity: false,
         audioMode: 'loud',
         restTargetSec: 180,
@@ -7055,9 +7172,10 @@
       if (anaSelectedSetIdx >= sets.length) anaSelectedSetIdx = sets.length - 1;
       const item = sets[anaSelectedSetIdx];
       const s = item.set;
-      const optionsHtml = sets.map((x, i) =>
-        `<option value="${i}" ${i === anaSelectedSetIdx ? 'selected' : ''}>Sarja #${i + 1} · ${x.set.weightKg} kg × ${(x.set.reps || []).length}</option>`
-      ).join('');
+      const optionsHtml = sets.map((x, i) => {
+        const tm = x.set && x.set.time ? ` · ${String(x.set.time).slice(0, 5)}` : '';
+        return `<option value="${i}" ${i === anaSelectedSetIdx ? 'selected' : ''}>Sarja #${i + 1} / ${sets.length}${tm} · ${x.set.weightKg} kg × ${(x.set.reps || []).length}</option>`;
+      }).join('');
       setEl.innerHTML = `
         <div class="row" style="gap: 6px; margin-bottom: 4px;">
           <button type="button" id="anaPrevSetBtn" ${anaSelectedSetIdx <= 0 ? 'disabled' : ''} style="min-width:44px; min-height:40px;">‹</button>
@@ -7296,6 +7414,7 @@
               <option value="mpv" ${vbtSettings.velocityMetric === 'mpv' ? 'selected' : ''}>MPV – propulsiivinen keskinopeus</option>
             </select></div>
           <label class="row" style="justify-content:flex-start; gap:8px; font-size:13px;"><input type="checkbox" id="anaCutoffSound" ${vbtSettings.cutoffSound ? 'checked' : ''}> Äänimerkki, kun VL-raja ylittyy tai RIR ~0</label>
+          <label class="row" style="justify-content:flex-start; gap:8px; font-size:13px;"><input type="checkbox" id="anaLoweringWarnSound" ${vbtSettings.loweringWarnSound ? 'checked' : ''}> Varoitusääni nopeasta laskusta (&gt; 0,60 m/s)</label>
           <label class="row" style="justify-content:flex-start; gap:8px; font-size:13px;"><input type="checkbox" id="anaAutoStop" ${vbtSettings.autoStopOnCutoff ? 'checked' : ''}> Lopeta sarja automaattisesti VL-rajalla</label>
           <label class="row" style="justify-content:flex-start; gap:8px; font-size:13px;"><input type="checkbox" id="anaVoiceVelocity" ${vbtSettings.voiceVelocity ? 'checked' : ''}> Lue toiston nopeus ääneen (puhesynteesi)</label>
           <div class="row"><label class="small" for="anaAudioMode">Äänitila (iOS/Bluefy)</label>
@@ -7303,8 +7422,11 @@
               <option value="loud" ${getAudioMode() === 'loud' ? 'selected' : ''}>Aina kuuluva (ohita äänetön tila)</option>
               <option value="ambient" ${getAudioMode() === 'ambient' ? 'selected' : ''}>Musiikkiystävällinen (Spotify + BT-kuulokkeet)</option>
             </select></div>
-          <div class="row" style="gap:6px;"><span class="small">Äänimerkkien testi</span>
-            <button type="button" id="anaTestAudioBtn" style="padding:6px 10px; font-size:12px;">🔊 Testaa äänimerkki</button></div>
+          <div class="row" style="gap:6px; flex-wrap:wrap;"><span class="small">Äänitesti</span>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" id="anaTestAudioBtn" style="padding:6px 10px; font-size:12px;">🔊 Testaa äänimerkki</button>
+              <button type="button" id="anaTestSpeechBtn" style="padding:6px 10px; font-size:12px;">🗣️ Testaa puhesynteesi</button>
+            </div></div>
           <div class="row"><label class="small" for="anaRestTargetSec">Lepoajastin (s)</label>
             <input type="number" id="anaRestTargetSec" min="30" max="600" step="15" inputmode="numeric" value="${vbtSettings.restTargetSec || 180}" style="width:76px;"></div>
           <label class="row" style="justify-content:flex-start; gap:8px; font-size:13px;"><input type="checkbox" id="anaRestTimerSound" ${vbtSettings.restTimerSound !== false ? 'checked' : ''}> Äänimerkki lepoajan täyttyessä</label>
@@ -7350,8 +7472,13 @@
       el.querySelector('#anaGoalSelect').addEventListener('change', (e) => { vbtSettings.goal = e.target.value; saveVbtSettings(); onVbtSettingsChanged(); });
       el.querySelector('#anaMetricSelect').addEventListener('change', (e) => { vbtSettings.velocityMetric = e.target.value; saveVbtSettings(); onVbtSettingsChanged(); });
       el.querySelector('#anaCutoffSound').addEventListener('change', (e) => { vbtSettings.cutoffSound = e.target.checked; saveVbtSettings(); });
+      el.querySelector('#anaLoweringWarnSound').addEventListener('change', (e) => { vbtSettings.loweringWarnSound = e.target.checked; saveVbtSettings(); });
       el.querySelector('#anaAutoStop').addEventListener('change', (e) => { vbtSettings.autoStopOnCutoff = e.target.checked; saveVbtSettings(); });
-      el.querySelector('#anaVoiceVelocity').addEventListener('change', (e) => { vbtSettings.voiceVelocity = e.target.checked; saveVbtSettings(); });
+      el.querySelector('#anaVoiceVelocity').addEventListener('change', (e) => {
+        vbtSettings.voiceVelocity = e.target.checked;
+        saveVbtSettings();
+        if (vbtSettings.voiceVelocity) unlockSpeechSynthesis();
+      });
       el.querySelector('#anaAudioMode').addEventListener('change', (e) => {
         vbtSettings.audioMode = e.target.value === 'ambient' ? 'ambient' : 'loud';
         saveVbtSettings();
@@ -7365,6 +7492,18 @@
         }
         ensureAudio();
         soundRep();
+      });
+      el.querySelector('#anaTestSpeechBtn').addEventListener('click', () => {
+        if (!soundEnabled) {
+          soundEnabled = true;
+          const sb = document.getElementById('soundBtn');
+          if (sb) sb.textContent = '🔊';
+        }
+        // Mark unlocked before ensureAudio() so ensureAudio() does not queue a dummy ' '
+        // right before our synchronous user-gesture speakText() call.
+        speechDiag.unlocked = true;
+        ensureAudio();
+        speakText('nolla pilkku kahdeksan viisi', { rate: 1.12 });
       });
       el.querySelector('#anaRestTargetSec').addEventListener('change', (e) => {
         const val = Math.max(30, Math.min(600, parseInt(e.target.value, 10) || 180));
@@ -8378,8 +8517,10 @@
       const w = workouts[wIdx];
       if (!w.sets || setIdx < 0 || setIdx >= w.sets.length) return;
       const snap = captureUndoSnapshot('Sarja poistettu');
+      const setNum = setIdx + 1;
       const [removed] = w.sets.splice(setIdx, 1);
-      if (w.sets.length === 0) {
+      const remaining = w.sets.length;
+      if (remaining === 0) {
         workouts.splice(wIdx, 1);
       }
       if (removed && lastSavedSetRef === removed) {
@@ -8396,11 +8537,11 @@
         }
       }
       saveJSON(KEY_WORKOUTS, workouts);
-      showUndoToast('Sarja poistettu', snap);
-      renderLiveSet();
-      renderCalendar();
-      renderHistoryList();
-      if (!document.getElementById('tabAnalysis').classList.contains('hidden')) renderAnalysisTab();
+      showUndoToast(`✓ Sarja #${setNum} poistettu (${remaining} jäljellä)`, snap);
+      try { renderLiveSet(); } catch {}
+      try { renderCalendar(); } catch {}
+      try { renderHistoryList(); } catch {}
+      try { if (!document.getElementById('tabAnalysis').classList.contains('hidden')) renderAnalysisTab(); } catch {}
     }
 
     function deleteRepFromSavedSet(dateStr, setIdx, repIdx) {
@@ -8898,8 +9039,9 @@
         const qa = analyzeSet(s.reps, s.exercise, s.weightKg, { dateStr, touchAndGo: !!s.touchAndGo });
         const bestVel = qa.vBest || 0;
         const dropPct = (s.reps && s.reps.length >= 2) ? qa.vlFinal : null;
+        const tm = s.time ? ` <span style="color:var(--muted); font-weight:500;">${String(s.time).slice(0, 5)}</span>` : '';
         const parts = [
-          `<strong>#${idx + 1}</strong> ${s.exercise}`,
+          `<strong>#${idx + 1}/${sets.length}</strong>${tm} ${s.exercise}`,
           `${s.weightKg} × ${count}`
         ];
         if (bestVel > 0) parts.push(`${bestVel.toFixed(2)} m/s`);
@@ -9298,7 +9440,7 @@
           html += `
             <div class="history-set">
               <div class="row" style="gap: 8px;">
-                <strong>#${sIdx + 1} ${s.exercise}</strong>
+                <strong>#${sIdx + 1}/${w.sets.length} ${s.exercise}${s.time ? ` <span style="color:var(--muted); font-weight:500; font-size:12px;">${String(s.time).slice(0, 5)}</span>` : ''}</strong>
                 <div style="display:flex; align-items:center; gap:8px;">
                   <span style="color:var(--muted); font-size:13px;">${s.weightKg} kg • ${setRepCount(s)}/${s.targetReps} toistoa</span>
                   <button type="button" class="danger" data-del-date="${w.date}" data-del-idx="${sIdx}" style="padding: 4px 8px; font-size: 11px; border-radius: 6px;">🗑 Poista</button>
@@ -9514,6 +9656,8 @@
 
     // Undo toast
     document.getElementById('undoToastBtn').addEventListener('click', performUndo);
+    const undoCloseBtn = document.getElementById('undoToastCloseBtn');
+    if (undoCloseBtn) undoCloseBtn.addEventListener('click', hideUndoToast);
 
     document.getElementById('soundBtn').addEventListener('click', () => {
       soundEnabled = !soundEnabled;

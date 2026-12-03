@@ -1128,33 +1128,94 @@ async function run() {
       if (v2WarmupPromise) await v2WarmupPromise;
       const warmAfterConnect = v2IsSessionWarm();
 
-      // Set #1 (targetReps = 3): 0 ms start -> rep 1 -> fast ecc warn (1.10 m/s) -> rep 2 -> rep 3 (target reached + auto-stop)
+      // Instrument speechSynthesis before Step 14b/14e to verify iOS-safe speech queue behavior
+      const ttsEvents = [];
+      let ttsCancelCount = 0;
+      const origSpeak = window.speechSynthesis && window.speechSynthesis.speak ? window.speechSynthesis.speak.bind(window.speechSynthesis) : null;
+      const origCancel = window.speechSynthesis && window.speechSynthesis.cancel ? window.speechSynthesis.cancel.bind(window.speechSynthesis) : null;
+      if (window.speechSynthesis) {
+        if (origCancel) try { origCancel(); } catch {}
+        window.speechSynthesis.cancel = () => { ttsCancelCount++; if (origCancel) try { origCancel(); } catch {} };
+        window.speechSynthesis.speak = (u) => {
+          ttsEvents.push({ text: u.text, lang: u.lang, volume: u.volume, at: performance.now(), cancelsBefore: ttsCancelCount });
+          // Simulate fast completion without stalling headless Chrome's OS TTS sink
+          setTimeout(() => {
+            try { if (typeof u.onstart === 'function') u.onstart({}); } catch {}
+            try { if (typeof u.onend === 'function') u.onend({}); } catch {}
+          }, 5);
+        };
+      }
+
+      // Set #1 (targetReps = 3): 0 ms start -> rep 1 -> fast ecc (1.30 m/s, NO warn when loweringWarnSound=false!) -> rep 2 -> rep 3 (target reached + auto-stop)
       document.getElementById('targetRepsInput').value = '3';
+      const wavBeforeSet1 = audioDiag.wavPlayed;
       document.getElementById('mainSetActionBtn').click();
       await waitMs(40);
       setC.emit(mkE4(3, 1));
       resC.emit(mkRec({ sessId: 1, recSeq: 1, phase: 1, mvMmS: 750 }));
       await waitMs(40);
-      resC.emit(mkRec({ sessId: 1, recSeq: 2, phase: 2, mvMmS: 1100, subKind: 0 })); // fast eccentric -> soundLoweringWarn
+      const wavBeforeFastEccOff = audioDiag.wavPlayed;
+      resC.emit(mkRec({ sessId: 1, recSeq: 2, phase: 2, mvMmS: 1300, subKind: 0 })); // fast eccentric with loweringWarnSound=false -> NO warn buzzer!
       await waitMs(40);
+      const wavAfterFastEccOff = audioDiag.wavPlayed;
       resC.emit(mkRec({ sessId: 1, recSeq: 3, phase: 1, mvMmS: 720 }));
       await waitMs(40);
       resC.emit(mkRec({ sessId: 1, recSeq: 4, phase: 1, mvMmS: 690 })); // rep 3 -> target reached
       await waitMs(80);
       const set1Stopped = !setActive;
+      const set1WavDelta = audioDiag.wavPlayed - wavBeforeSet1; // expect exact 4 (1 ready + 2 rep + 1 target, ZERO warn!)
       const sent6c = v2Writes.filter((w) => w[0] === 0x6C).length;
       const sent61BeforeDisc = v2Writes.filter((w) => w[0] === 0x61).length;
 
-      // Set #2: 0 ms warm start -> rep 1 -> verify NO 0x60 resend
+      // Set #2: enable #anaLoweringWarnSound + #anaVoiceVelocity, click #anaTestSpeechBtn, then 0 ms warm start -> rep 1 -> fast ecc (1.30 m/s -> DOES play warn!)
+      document.getElementById('navAnalysisBtn').click();
+      await waitMs(30);
+      document.querySelector('button[data-ana-sub="asetukset"]').click();
+      await waitMs(30);
+      const lwChk = document.getElementById('anaLoweringWarnSound');
+      lwChk.checked = true;
+      lwChk.dispatchEvent(new Event('change'));
+      const vvChk = document.getElementById('anaVoiceVelocity');
+      vvChk.checked = true;
+      vvChk.dispatchEvent(new Event('change'));
+      document.getElementById('anaTestSpeechBtn').click();
+      await waitMs(40);
+      document.getElementById('navLiftBtn').click();
+      await waitMs(30);
+
       const startsBeforeSet2 = v2Writes.filter((w) => w[0] === 0x60).length;
       document.getElementById('mainSetActionBtn').click();
       await waitMs(40);
+      const rep2At = performance.now();
       resC.emit(mkRec({ sessId: 1, recSeq: 5, phase: 1, mvMmS: 740 }));
-      await waitMs(80);
+      await waitMs(40);
+      const wavBeforeFastEccOn = audioDiag.wavPlayed;
+      resC.emit(mkRec({ sessId: 1, recSeq: 6, phase: 2, mvMmS: 1300, subKind: 0 })); // fast eccentric with loweringWarnSound=true -> DOES play warn!
+      await waitMs(380); // wait past 340 ms speech delay so rep velocity utterance fires cleanly
+      const wavAfterFastEccOn = audioDiag.wavPlayed;
       const set2Reps = currentReps.length;
       const startsAfterSet2 = v2Writes.filter((w) => w[0] === 0x60).length;
       const summaryLoud = v2DiagSummary();
-      const loudSnap = { wavPlayed: audioDiag.wavPlayed, played: audioDiag.played, err: audioDiag.err, ack65Count: v2Writes.filter((w) => w[0] === 0x65).length };
+      const loudSnap = {
+        wavPlayed: audioDiag.wavPlayed, played: audioDiag.played, err: audioDiag.err,
+        ack65Count: v2Writes.filter((w) => w[0] === 0x65).length,
+        wavBeforeFastEccOff, wavAfterFastEccOff, set1WavDelta,
+        wavBeforeFastEccOn, wavAfterFastEccOn
+      };
+      const ttsSnap = {
+        events: ttsEvents,
+        cancelCount: ttsCancelCount,
+        rep2At,
+        spoken: speechDiag.spoken,
+        unlocked: speechDiag.unlocked,
+        err: speechDiag.err
+      };
+      // Restore defaults & orig speechSynthesis
+      vbtSettings.loweringWarnSound = false;
+      vbtSettings.voiceVelocity = false;
+      saveVbtSettings();
+      if (window.speechSynthesis && origSpeak) window.speechSynthesis.speak = origSpeak;
+      if (window.speechSynthesis && origCancel) window.speechSynthesis.cancel = origCancel;
       await disconnectPin();
 
       // 14c. 'ambient' mode real-time Web Audio AnalyserNode PCM energy verification
@@ -1209,7 +1270,7 @@ async function run() {
 
       return {
         wavChecks, afterTestBtn, warmAfterConnect, set1Stopped, sent6c, sent61BeforeDisc,
-        startsBeforeSet2, startsAfterSet2, set2Reps, summaryLoud, loudSnap, ambientSnap,
+        startsBeforeSet2, startsAfterSet2, set2Reps, summaryLoud, loudSnap, ttsSnap, ambientSnap,
         mutedText, playedBeforeMuteCue, playedWhileMuted, unmutedText, playedAfterUnmute
       };
     })()`);
@@ -1221,15 +1282,27 @@ async function run() {
     assert.ok(audioE2e.afterTestBtn.wavPlayed >= 1 && audioE2e.afterTestBtn.err === 0, '#anaTestAudioBtn must play WAV cue cleanly');
     assert.equal(audioE2e.warmAfterConnect, true, 'V2 background warm-up must make session warm');
     assert.equal(audioE2e.set1Stopped, true, 'Set #1 must auto-stop on target rep #3');
+    assert.equal(audioE2e.loudSnap.wavAfterFastEccOff, audioE2e.loudSnap.wavBeforeFastEccOff, 'With loweringWarnSound=false, fast lowering (1.30 m/s) must NOT play warn buzzer');
+    assert.equal(audioE2e.loudSnap.set1WavDelta, 4, `Set #1 with loweringWarnSound=false must play exactly 4 cues (ready+rep1+rep2+target), got ${audioE2e.loudSnap.set1WavDelta}`);
+    assert.equal(audioE2e.loudSnap.wavAfterFastEccOn, audioE2e.loudSnap.wavBeforeFastEccOn + 1, 'With loweringWarnSound=true, fast lowering (1.30 m/s) MUST play soundLoweringWarn');
     assert.equal(audioE2e.sent6c, 0, 'Must NOT send 0x6C between sets');
     assert.equal(audioE2e.sent61BeforeDisc, 0, 'Must NOT send 0x61 between sets');
     assert.equal(audioE2e.startsAfterSet2, audioE2e.startsBeforeSet2, 'Set #2 must start in 0 ms without resending 0x60');
     assert.equal(audioE2e.set2Reps, 1, 'Set #2 must immediately receive live reps');
-    assert.ok(audioE2e.loudSnap.wavPlayed >= 6, `Expected >=6 loud WAV cues across test+2 sets, got ${audioE2e.loudSnap.wavPlayed}`);
+    assert.ok(audioE2e.loudSnap.wavPlayed >= 7, `Expected >=7 loud WAV cues across test+2 sets, got ${audioE2e.loudSnap.wavPlayed}`);
     assert.equal(audioE2e.loudSnap.err, 0, 'Zero audio errors expected in loud mode');
-    assert.equal(audioE2e.loudSnap.ack65Count, 5, 'All 5 V2 0xD2 records must be ACKed with 0x65');
-    assert.ok(audioE2e.summaryLoud.includes('ver=v2-r7'), `SUMMARY must include ver=v2-r7, got ${audioE2e.summaryLoud}`);
+    assert.equal(audioE2e.loudSnap.ack65Count, 6, 'All 6 V2 0xD2 records must be ACKed with 0x65');
+    assert.ok(audioE2e.summaryLoud.includes('ver=v2-r8'), `SUMMARY must include ver=v2-r8, got ${audioE2e.summaryLoud}`);
     assert.ok(audioE2e.summaryLoud.includes('audio=loud:'), `SUMMARY must include audio=loud:, got ${audioE2e.summaryLoud}`);
+    assert.ok(audioE2e.summaryLoud.includes('tts='), `SUMMARY must include tts=, got ${audioE2e.summaryLoud}`);
+    // Speech synthesis assertions
+    assert.equal(audioE2e.ttsSnap.unlocked, true, 'Speech synthesis must unlock on user gesture');
+    assert.equal(audioE2e.ttsSnap.cancelCount, 0, 'Idle speechSynthesis must NOT call cancel() right before speak()');
+    const testUtter = audioE2e.ttsSnap.events.find((e) => e.text.includes('kahdeksan'));
+    assert.ok(testUtter && testUtter.lang === 'fi-FI', '#anaTestSpeechBtn must queue fi-FI test utterance');
+    const repUtter = audioE2e.ttsSnap.events.find((e) => e.text === 'nolla seitsemän neljä');
+    assert.ok(repUtter && repUtter.lang === 'fi-FI', 'Rep velocity readout must queue fi-FI utterance ("nolla seitsemän neljä")');
+    assert.ok((repUtter.at - audioE2e.ttsSnap.rep2At) >= 300, `Rep speech must be delayed past WAV chime (>=300ms), got ${(repUtter.at - audioE2e.ttsSnap.rep2At).toFixed(0)}ms`);
     assert.ok(audioE2e.ambientSnap.peakReady > 0.10, `Ambient soundReady PCM peak must be >0.10, got ${audioE2e.ambientSnap.peakReady}`);
     assert.ok(audioE2e.ambientSnap.peakRep > 0.10, `Ambient soundRep PCM peak must be >0.10, got ${audioE2e.ambientSnap.peakRep}`);
     assert.ok(audioE2e.ambientSnap.peakTarget > 0.10, `Ambient soundTargetReached PCM peak must be >0.10, got ${audioE2e.ambientSnap.peakTarget}`);
@@ -1239,14 +1312,101 @@ async function run() {
     assert.equal(audioE2e.playedWhileMuted, audioE2e.playedBeforeMuteCue, 'Muted #soundBtn must suppress cues');
     assert.equal(audioE2e.unmutedText, '🔊');
     assert.ok(audioE2e.playedAfterUnmute > audioE2e.playedWhileMuted, 'Unmuting #soundBtn must play confirmation cue');
-    console.log(`PASS Step 14: Real-browser Audio E2E (6 WAVs decoded peak>0.15, V2 2-set loud=${audioE2e.loudSnap.wavPlayed} cues/0err, ambient peaks=${audioE2e.ambientSnap.peakReady}/${audioE2e.ambientSnap.peakRep}/${audioE2e.ambientSnap.peakTarget}, mute/unmute ok)`);
+    console.log(`PASS Step 14: Real-browser Audio & TTS E2E (6 WAVs ok, loweringWarn off/on ok, TTS fi-FI delayed ${Math.round(repUtter.at - audioE2e.ttsSnap.rep2At)}ms/0 cancels, ambient peaks=${audioE2e.ambientSnap.peakReady}/${audioE2e.ambientSnap.peakRep}/${audioE2e.ambientSnap.peakTarget}, mute/unmute ok)`);
+
+    // 15. Set Deletion & Undo Toast E2E (Treeni + Dismiss [✕] + Undo [Kumoa] + Analyysi > Sarjat + localStorage persistence)
+    const delE2e = await cdp.eval(`(async () => {
+      const d = document.getElementById('workoutDate').value || todayISO();
+      const mkSet = (tm) => ({
+        time: tm, exercise: 'Penkkipunnerrus', weightKg: 100, targetReps: 3,
+        reps: [
+          { meanVelocity: 0.85, propulsiveVelocity: 0.88, propulsiveAcceleration: 2.5, rangeOfMotionCm: 46, loweringVelocity: 0.45, power: 850, t: Date.now() },
+          { meanVelocity: 0.80, propulsiveVelocity: 0.82, propulsiveAcceleration: 2.2, rangeOfMotionCm: 45, loweringVelocity: 0.44, power: 800, t: Date.now() },
+          { meanVelocity: 0.76, propulsiveVelocity: 0.78, propulsiveAcceleration: 2.0, rangeOfMotionCm: 45, loweringVelocity: 0.42, power: 760, t: Date.now() }
+        ]
+      });
+      workouts = [{ date: d, sets: [mkSet('08:53:20'), mkSet('08:53:58'), mkSet('08:54:28')] }];
+      currentReps = []; currentSetSaved = false; lastSavedSetRef = null; workoutDoneState = false;
+      saveJSON(KEY_WORKOUTS, workouts);
+      showTab('lift');
+      renderLiveSet(); renderCalendar(); renderHistoryList();
+
+      const storedCount = () => {
+        const arr = JSON.parse(localStorage.getItem(KEY_WORKOUTS) || '[]');
+        const w = arr.find((x) => x.date === d);
+        return w ? w.sets.length : 0;
+      };
+
+      // Delete Set #2 (index 1) from Treeni -> count drops 3 -> 2 in DOM & localStorage, toast shows (2 jäljellä) + [Kumoa] + [✕]
+      document.querySelector('#todaySetsList [data-del-set-idx="1"]').click();
+      const afterDel2 = {
+        domRows: document.querySelectorAll('#todaySetsList .today-set-compact').length,
+        stored: storedCount(),
+        toastVisible: !document.getElementById('undoToast').classList.contains('hidden'),
+        toastText: document.getElementById('undoToastText').textContent.trim(),
+        hasUndoBtn: !!document.getElementById('undoToastBtn'),
+        hasCloseBtn: !!document.getElementById('undoToastCloseBtn'),
+        firstRowText: document.querySelector('#todaySetsList .today-set-compact')?.innerText || ''
+      };
+
+      // Click [✕] dismiss -> toast hides, count stays 2!
+      document.getElementById('undoToastCloseBtn').click();
+      const afterDismiss = {
+        toastVisible: !document.getElementById('undoToast').classList.contains('hidden'),
+        domRows: document.querySelectorAll('#todaySetsList .today-set-compact').length,
+        stored: storedCount()
+      };
+
+      // Delete another set (2 -> 1), then click [Kumoa] -> count restores to 2!
+      document.querySelector('#todaySetsList [data-del-set-idx="0"]').click();
+      const afterDel1 = { domRows: document.querySelectorAll('#todaySetsList .today-set-compact').length, stored: storedCount() };
+      document.getElementById('undoToastBtn').click();
+      const afterUndo = {
+        toastVisible: !document.getElementById('undoToast').classList.contains('hidden'),
+        domRows: document.querySelectorAll('#todaySetsList .today-set-compact').length,
+        stored: storedCount()
+      };
+
+      // Open Analyysi > Sarjat -> verify dropdown shows '/ 2' & timestamp, delete -> drops 2 -> 1!
+      showTab('analysis', 'sarjat');
+      const optBefore = document.querySelector('#anaSetSelect option')?.textContent || '';
+      document.querySelector('#anaSetDetailCard [data-del-this-set]').click();
+      const optAfter = document.querySelector('#anaSetSelect option')?.textContent || '';
+      const afterAnaDel = {
+        anaOptions: document.querySelectorAll('#anaSetSelect option').length,
+        stored: storedCount(),
+        optBefore, optAfter
+      };
+      return { afterDel2, afterDismiss, afterDel1, afterUndo, afterAnaDel };
+    })()`);
+
+    assert.equal(delE2e.afterDel2.domRows, 2, 'Treeni delete must immediately drop DOM set count 3 -> 2');
+    assert.equal(delE2e.afterDel2.stored, 2, 'Treeni delete must persist count=2 to localStorage');
+    assert.equal(delE2e.afterDel2.toastVisible, true);
+    assert.ok(delE2e.afterDel2.toastText.includes('(2 jäljellä)'), `Undo toast must show remaining count, got: ${delE2e.afterDel2.toastText}`);
+    assert.equal(delE2e.afterDel2.hasUndoBtn, true);
+    assert.equal(delE2e.afterDel2.hasCloseBtn, true);
+    assert.ok(delE2e.afterDel2.firstRowText.includes('#1/2') && delE2e.afterDel2.firstRowText.includes('08:53'), `Treeni row must show #1/2 and time, got: ${delE2e.afterDel2.firstRowText}`);
+    assert.equal(delE2e.afterDismiss.toastVisible, false, '[✕] must dismiss undo toast');
+    assert.equal(delE2e.afterDismiss.domRows, 2, '[✕] dismiss must keep set deleted (count=2)');
+    assert.equal(delE2e.afterDismiss.stored, 2);
+    assert.equal(delE2e.afterDel1.domRows, 1);
+    assert.equal(delE2e.afterDel1.stored, 1);
+    assert.equal(delE2e.afterUndo.toastVisible, false);
+    assert.equal(delE2e.afterUndo.domRows, 2, '[Kumoa] must restore deleted set (count=2)');
+    assert.equal(delE2e.afterUndo.stored, 2);
+    assert.ok(delE2e.afterAnaDel.optBefore.includes('/ 2') && delE2e.afterAnaDel.optBefore.includes('08:53'), `Analyysi > Sarjat must show / 2 & time, got: ${delE2e.afterAnaDel.optBefore}`);
+    assert.equal(delE2e.afterAnaDel.anaOptions, 1, 'Analyysi > Sarjat delete must drop count 2 -> 1');
+    assert.equal(delE2e.afterAnaDel.stored, 1, 'Analyysi > Sarjat delete must persist to localStorage');
+    assert.ok(delE2e.afterAnaDel.optAfter.includes('/ 1'), `Remaining option must update to / 1, got: ${delE2e.afterAnaDel.optAfter}`);
+    console.log('PASS Step 15: Set Deletion & Undo Toast E2E (Treeni 3->2, [✕] dismiss, [Kumoa] restore, Analyysi > Sarjat 2->1 & localStorage verified)');
 
     const logs = await cdp.eval(`window.__mockPin.getLogs()`);
     assert.deepEqual(runtimeErrors, [], `Unexpected page runtime errors: ${runtimeErrors.join('; ')}`);
     assert.deepEqual(consoleErrors, [], `Unexpected console.error calls: ${consoleErrors.join('; ')}`);
     assert.deepEqual(logs.pageErrors, [], `Unexpected in-page errors: ${logs.pageErrors.join('; ')}`);
 
-    console.log('\nALL 14 BROWSER E2E STEPS PASSED (0 runtime/console errors).');
+    console.log('\nALL 15 BROWSER E2E STEPS PASSED (0 runtime/console errors).');
     for (const s of screenshots) {
       console.log(`Screenshot: ${s.path} | ${s.description}`);
     }
