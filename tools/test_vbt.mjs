@@ -286,7 +286,8 @@ function loadApp(opts = {}) {
       set audioUnlocked(v) { audioUnlocked = v; },
       get keepWarmOsc() { return keepWarmOsc; },
       get keepWarmStopTimer() { return keepWarmStopTimer; },
-      ensureAudio, startAudioKeepWarm, stopAudioKeepWarm, playCue, soundReady, soundTargetReached,
+      ensureAudio, startAudioKeepWarm, stopAudioKeepWarm, playCue, soundReady, soundRep, soundTargetReached, soundLoweringWarn, soundCutoff,
+      CUE_WAV_URIS, SILENT_WAV_URI, createWavDataUri, wavAudioPool, audioDiag, getAudioMode, configureAudioSession,
       V2_BUILD_TAG, V2_CMD_ACK_RESULT, V2_CMD_END_SET, V2_APP_CTX_IDLE, V2_APP_CTX_WORKOUT, V2_START_MODE_FLAGS,
       V2_SERVICE_UUID, V2_CHR_CMD_UUID, V2_CHR_CAPS_UUID, V2_CHR_SESSION_UUID, V2_CHR_CALIB_UUID,
       V2_CHR_SET_UUID, V2_CHR_POWER_UUID, V2_CHR_RESULT_UUID, V2_CHR_TRANSFER_UUID, V2_CHR_SAMPLES_UUID,
@@ -809,7 +810,8 @@ test('6. "+1 toisto ok" skips ref set, uses valid.length, and voice cue toggles 
   const onDisk = fs.readFileSync(VOICE_PATH);
   assert.ok(embedded.equals(onDisk), 'Embedded MP3 must match assets/kevytta-viela-yksi-toisto.mp3');
 
-  // Äänikehotteen audioSession-siirtymä: transient-solo -> play -> ended -> ambient + keepWarm palautuu
+  // Äänikehotteen audioSession-siirtymä (ambient-tilassa): transient-solo -> play -> ended -> ambient + keepWarm palautuu
+  api.vbtSettings.audioMode = 'ambient';
   api.setActive = true;
   api.startAudioKeepWarm();
   assert.ok(api.keepWarmOsc, 'keepWarmOsc should start');
@@ -2565,7 +2567,7 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   assert.equal(new DataView(cmd61.buffer).getUint32(5, true), 7);
   assert.deepEqual(Array.from(cmd61.slice(9)), Array.from(bootId));
 
-  assert.equal(api.V2_BUILD_TAG, 'v2-r6');
+  assert.equal(api.V2_BUILD_TAG, 'v2-r7');
   assert.equal(api.V2_CHR_RESULT_UUID, 'd8a1fb32-0f18-46ed-a6bd-1d807c8a1153', 'V2_CHR_RESULT_UUID must be d8a1fb32 (0xD2 Results Stream)');
   assert.equal(api.V2_CHR_SAMPLES_UUID, '58e5c291-a7b2-4f17-9289-5e6b21db742e', 'V2_CHR_SAMPLES_UUID must be 58e5c291 (0xD0 Samples Stream)');
   assert.equal(api.V2_CMD_ACK_RESULT, 0x65);
@@ -3290,8 +3292,8 @@ test('27. V2 r4: 0x64 stale-session cleanup, lastRequestId sync, armed E1/E4 ses
   assert.equal(api.v2EbLastReqId, 27, '0xEB lastRequestId must be primed on connect');
   assert.ok(api.v2ReqId >= 27, 'v2ReqId must sync to >= 0xEB lastRequestId');
   assert.ok(writes.some((w) => w[0] === 0x69 && w[1] === 0x03), 'Connect must send 0x69 0x03 (workoutFg)');
-  assert.equal(api.V2_BUILD_TAG, 'v2-r6');
-  assert.ok(api.v2DiagSummary().includes('ver=v2-r6'), 'SUMMARY must include ver=v2-r6');
+  assert.equal(api.V2_BUILD_TAG, 'v2-r7');
+  assert.ok(api.v2DiagSummary().includes('ver=v2-r7'), 'SUMMARY must include ver=v2-r7');
   assert.ok(api.v2DiagSummary().includes('audio='), 'SUMMARY must include audio diagnostics');
 
   // 2. Start set joins background warm-up (0x64 probe -> 0x61 stale stop sess=3 -> 0x60 mode 0x80 with reqId > 27);
@@ -3387,15 +3389,15 @@ test('27. V2 r4: 0x64 stale-session cleanup, lastRequestId sync, armed E1/E4 ses
   assert.equal(api.v2Diag.ackSent, 5);
   assert.equal(api.v2Diag.ackErr, 0);
 
-  // 6. Unified copy-log: both #bleDiagCopyBtn and copyBleDiagLog() emit identical text with SUMMARY ver=v2-r6 & ack65=5/0
+  // 6. Unified copy-log: both #bleDiagCopyBtn and copyBleDiagLog() emit identical text with SUMMARY ver=v2-r7 & ack65=5/0
   let clipSettings = '';
   sandbox.navigator.clipboard = { async writeText(txt) { clipSettings = txt; } };
   api.renderVbtSettingsCard();
-  assert.ok(els.get('bleDiagSummary').textContent.includes('v2-r6'), '#bleDiagSummary must display v2-r6');
+  assert.ok(els.get('bleDiagSummary').textContent.includes('v2-r7'), '#bleDiagSummary must display v2-r7');
   await els.get('anaSettingsCard').querySelector('#bleDiagCopyBtn').dispatch('click');
   const directText = api.formatBleDiagLogText();
   assert.equal(clipSettings, directText, '#bleDiagCopyBtn and copyBleDiagLog must produce identical output');
-  assert.ok(clipSettings.includes('SUMMARY ver=v2-r6'), 'Settings Kopioi loki must include SUMMARY ver=v2-r6');
+  assert.ok(clipSettings.includes('SUMMARY ver=v2-r7'), 'Settings Kopioi loki must include SUMMARY ver=v2-r7');
   assert.ok(clipSettings.includes('ack65=5/0'), 'SUMMARY must report ack65=5/0');
   assert.ok(clipSettings.includes('audio='), 'SUMMARY must report audio state');
 
@@ -3629,7 +3631,7 @@ test('28. V2 r4 edge-case guards: retransmitted fragSeq dedup with 0x65 re-ACK, 
   assert.equal(api.v2BootId, null);
 });
 
-test('29. V2 r6: iOS WebKit audio unlock/async playCue/delayed keepWarm, background 0x60 warm-up, E4>=1 warm guard, 0 ms Set #1/#2 (NO 0x6C), v2SetStartSeq rest filter, E5 leaseMs=0 & rezero 0x61->0x60', async () => {
+test('29. V2 r7: dual iOS/Bluefy WAV+WebAudio engine, frozen-clock watchdog, audioMode UI, background 0x60 warm-up, E4>=1 warm guard, 0 ms Set #1/#2 (NO 0x6C), v2SetStartSeq rest filter, E5 leaseMs=0 & rezero 0x61->0x60', async () => {
   const { api, els, sandbox, timers, setNow, advanceMs } = loadApp();
   setNow(1700004000000);
 
@@ -3685,15 +3687,49 @@ test('29. V2 r6: iOS WebKit audio unlock/async playCue/delayed keepWarm, backgro
   sandbox.window.AudioContext = MockWebKitAudioContext;
   sandbox.AudioContext = MockWebKitAudioContext;
 
-  // A1. ensureAudio() plays 1-sample silent buffer synchronously EVEN while state==='suspended' (iOS WebKit unlock!)
+  // A0. Verify default audioMode==='loud', WAV PCM headers & non-zero amplitude for every cue
+  assert.equal(api.getAudioMode(), 'loud', 'Default audioMode must be loud (iOS silent-switch bypass)');
+  for (const key of ['ready', 'rep', 'target', 'warn', 'cutoff', 'rest']) {
+    const uri = api.CUE_WAV_URIS[key];
+    assert.ok(uri && uri.startsWith('data:audio/wav;base64,'), `CUE_WAV_URIS.${key} must be valid WAV data URI`);
+    const raw = Buffer.from(uri.slice('data:audio/wav;base64,'.length), 'base64');
+    assert.equal(raw.toString('ascii', 0, 4), 'RIFF');
+    assert.equal(raw.toString('ascii', 8, 12), 'WAVE');
+    assert.equal(raw.readUInt16LE(20), 1, 'PCM format');
+    assert.equal(raw.readUInt32LE(24), 22050, '22050 Hz sample rate');
+    let peak = 0;
+    for (let off = 44; off + 1 < raw.length; off += 2) {
+      peak = Math.max(peak, Math.abs(raw.readInt16LE(off)) / 32768);
+    }
+    assert.ok(peak > 0.20, `WAV cue ${key} must have strong PCM amplitude (>0.20), got ${peak.toFixed(3)}`);
+  }
+
+  // A0b. In default 'loud' mode, ensureAudio() sets audioSession.type='playback', unlocks wavAudioPool, and soundReady plays WAV
   api.ensureAudio();
+  for (let k = 0; k < 5; k++) await Promise.resolve();
+  assert.equal(sandbox.navigator.audioSession.type, 'playback', 'loud mode must set audioSession.type=playback');
+  assert.equal(api.wavAudioPool.length, 2, 'wavAudioPool must contain 2 reusable <audio> slots');
+  assert.ok(api.wavAudioPool.every((s) => s.unlocked), 'ensureAudio must unlock all wavAudioPool slots on user gesture');
+  api.soundReady();
+  for (let k = 0; k < 5; k++) await Promise.resolve();
+  assert.equal(api.audioDiag.wavPlayed, 1, 'loud mode soundReady must play via HTML5 WAV pool');
+  assert.equal(api.audioDiag.err, 0);
+
+  // A1. Switch to 'ambient' mode (Spotify-safe Web Audio): audioSession='ambient', async resume scheduling & frozen-clock watchdog!
+  api.vbtSettings.audioMode = 'ambient';
+  api.audioCtx = null;
+  api.audioUnlocked = false;
+  silentUnlockStarts = 0;
+  resumeCalls = 0;
+  api.ensureAudio();
+  assert.equal(sandbox.navigator.audioSession.type, 'ambient');
   assert.ok(api.audioCtx instanceof MockWebKitAudioContext);
   assert.equal(api.audioCtx.state, 'suspended');
   assert.equal(silentUnlockStarts, 1, 'ensureAudio must play 1-sample silent buffer synchronously even while suspended');
   assert.equal(api.audioUnlocked, false, 'audioUnlocked stays false until resume transitions state to running');
   assert.equal(resumeCalls, 1);
 
-  // A2. playCue() while suspended must NOT schedule at stale currentTime=0; schedules AFTER resume resolves with fresh currentTime=1.25!
+  // A2. playCue() in 'ambient' while suspended must NOT schedule at stale currentTime=0; schedules AFTER resume resolves with fresh currentTime=1.25!
   scheduledNotes.length = 0;
   api.soundReady();
   assert.equal(scheduledNotes.length, 0, 'playCue must wait for resume() before scheduling oscillators');
@@ -3702,6 +3738,18 @@ test('29. V2 r6: iOS WebKit audio unlock/async playCue/delayed keepWarm, backgro
   assert.equal(api.audioUnlocked, true, 'audioUnlocked must become true once resume finishes');
   assert.ok(scheduledNotes.length >= 2, 'soundReady oscillators must schedule after resume() resolves');
   assert.ok(scheduledNotes[0].startAt >= 1.25, `Oscillator must use post-resume currentTime (>=1.25), got ${scheduledNotes[0].startAt}`);
+
+  // A2b. WebKit frozen-clock watchdog: if currentTime stays frozen >300 ms later, logs audio-err and falls back to WAV!
+  advanceMs(500); // fakeTime is STILL 1.25 -> frozen clock!
+  const wavBeforeWatchdog = api.audioDiag.wavPlayed;
+  api.soundRep();
+  for (let k = 0; k < 10; k++) await Promise.resolve();
+  assert.equal(api.audioDiag.wavPlayed, wavBeforeWatchdog + 1, 'Frozen WebKit clock must fall back to HTML5 WAV cue');
+  assert.ok(api.bleDiagLog.some((e) => e.kind === 'audio-err' && e.msg.includes('frozen-clock')), 'Frozen clock must log audio-err');
+  // Restore running audioCtx with advancing clock
+  while (resumeResolvers.length) resumeResolvers.shift()();
+  for (let k = 0; k < 5; k++) await Promise.resolve();
+  fakeTime = 2.0;
 
   // A3. startAudioKeepWarm() recovers when iOS moves AudioContext to 'interrupted'
   api.startAudioKeepWarm();
@@ -3713,7 +3761,7 @@ test('29. V2 r6: iOS WebKit audio unlock/async playCue/delayed keepWarm, backgro
   while (resumeResolvers.length) resumeResolvers.shift()();
   for (let k = 0; k < 5; k++) await Promise.resolve();
   assert.equal(api.audioCtx.state, 'running');
-  assert.ok(api.v2DiagSummary().includes('audio=running/u1/s1'), `SUMMARY must contain audio=running/u1/s1, got ${api.v2DiagSummary()}`);
+  assert.ok(api.v2DiagSummary().includes('audio=ambient:running/u1/s1/t'), `SUMMARY must contain detailed audio telemetry, got ${api.v2DiagSummary()}`);
 
   // A4. Delayed stopAudioKeepWarm(700) keeps keepWarmOsc alive during fanfare & is cancelled if new set starts
   api.stopAudioKeepWarm(700);
@@ -3722,6 +3770,22 @@ test('29. V2 r6: iOS WebKit audio unlock/async playCue/delayed keepWarm, backgro
   api.startAudioKeepWarm();
   assert.equal(api.keepWarmStopTimer, null, 'Starting new set must cancel pending delayed keepWarm stop');
   assert.ok(api.keepWarmOsc);
+
+  // A5. Settings UI #anaAudioMode select & #anaTestAudioBtn test button
+  api.renderVbtSettingsCard();
+  const modeSel = els.get('anaSettingsCard').querySelector('#anaAudioMode');
+  const testBtn = els.get('anaSettingsCard').querySelector('#anaTestAudioBtn');
+  assert.ok(modeSel && testBtn, 'Settings card must render #anaAudioMode and #anaTestAudioBtn');
+  modeSel.value = 'loud';
+  modeSel.dispatch('change');
+  assert.equal(api.getAudioMode(), 'loud');
+  const wavBeforeTest = api.audioDiag.wavPlayed;
+  testBtn.dispatch('click');
+  for (let k = 0; k < 5; k++) await Promise.resolve();
+  assert.equal(api.audioDiag.wavPlayed, wavBeforeTest + 1, '#anaTestAudioBtn must play audio cue');
+  // Switch back to ambient for Part B synchronous WebAudio oscillator check on Set #1
+  api.vbtSettings.audioMode = 'ambient';
+  fakeTime = 3.5;
 
   // --- Part B: Workout-level 0x60 warm-up, deduplicated join, 0 ms warm Set #1/#2, v2SetStartSeq, 0x6C, rezero 0x61->0x60 & cold E1=3-before-E4=1 ---
   const bootId = new Uint8Array([0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98]);

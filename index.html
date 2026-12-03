@@ -1320,7 +1320,7 @@
     const V2_RESULT_MAGIC      = 0xD2;
     const V2_RESULT_VERSION    = 0x02;
     const V2_RESULT_SIZE       = 128;
-    const V2_BUILD_TAG         = 'v2-r6';
+    const V2_BUILD_TAG         = 'v2-r7';
 
     // --- Storage Keys ---
     const KEY_EXERCISES = 'gpath_exercises_v1';
@@ -1418,7 +1418,14 @@
       const kinds = Object.entries(d.d2.kinds).map(([k, n]) => `k${k}:${n}`).join('/');
       parts.push(`d2=${d.d2.frag}f/${d.d2.rec}r${kinds ? '(' + kinds + ')' : ''}${d.d2.bad ? '/' + d.d2.bad + 'crc' : ''}${d.d2.badHdr ? '/hdr:' + d.d2.lastBadHdr : ''}`);
       parts.push(`ack65=${d.ackSent}/${d.ackErr}err`);
-      parts.push(`audio=${audioCtx ? audioCtx.state : 'none'}/u${audioUnlocked ? 1 : 0}/s${soundEnabled ? 1 : 0}`);
+      const aMode = typeof getAudioMode === 'function' ? getAudioMode() : 'loud';
+      const aState = audioCtx ? audioCtx.state : 'none';
+      const aTime = (audioCtx && Number.isFinite(audioCtx.currentTime)) ? audioCtx.currentTime.toFixed(1) : '0.0';
+      const aSes = (typeof navigator !== 'undefined' && navigator.audioSession && navigator.audioSession.type) ? navigator.audioSession.type : 'na';
+      const aUnl = (audioUnlocked || (typeof wavAudioPool !== 'undefined' && wavAudioPool.some((s) => s.unlocked))) ? 1 : 0;
+      const aPlayed = typeof audioDiag !== 'undefined' ? audioDiag.played : 0;
+      const aErr = typeof audioDiag !== 'undefined' ? audioDiag.err : 0;
+      parts.push(`audio=${aMode}:${aState}/u${aUnl}/s${soundEnabled ? 1 : 0}/t${aTime}s/as:${aSes}/c${aPlayed}/${aErr}err`);
       if (v2ActiveSessionId > 0) parts.push('sid=' + v2ActiveSessionId);
       if (v2XferPending !== null) parts.push('jono=' + v2XferPending);
       if (d.xfer) parts.push('xfer=' + d.xfer);
@@ -1635,12 +1642,198 @@
     let extraVoicePlaying = false;
     let extraVoiceSafetyTimer = null;
 
-    function configureAmbientAudioSession() {
+    // --- Dual iOS/Bluefy-Proof Audio Engine ---
+    // 'loud' (default): pre-unlocked HTML5 <audio> 16-bit PCM WAV pool + audioSession='playback' so cues
+    //   ALWAYS play audibly on iPhone speaker in Bluefy/WKWebView even when the hardware Silent switch is ON.
+    // 'ambient': pure Web Audio API + audioSession='ambient' so Spotify/Apple Music on BT headphones never pauses.
+    const audioDiag = { played: 0, wavPlayed: 0, webPlayed: 0, err: 0, lastErr: '' };
+    let lastWebCueAt = 0;
+    let lastWebCueCtxTime = -1;
+    const wavAudioPool = [];
+    let wavPoolCursor = 0;
+
+    function noteAudioErr(tag, err) {
+      audioDiag.err++;
+      const msg = (err && (err.name || err.message)) ? `${err.name || 'Error'}: ${err.message || ''}` : String(err || 'unknown');
+      audioDiag.lastErr = `${tag}:${msg}`;
+      if (audioDiag.err <= 12 && typeof logBleDiag === 'function') {
+        logBleDiag('audio-err', `${tag}: ${msg}`);
+      }
+    }
+
+    function getAudioMode() {
+      try {
+        return (typeof vbtSettings !== 'undefined' && vbtSettings && vbtSettings.audioMode === 'ambient') ? 'ambient' : 'loud';
+      } catch {
+        return 'loud';
+      }
+    }
+
+    function bytesToBase64(bytes) {
+      if (typeof btoa === 'function') {
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin);
+      }
+      const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+      let out = '';
+      for (let i = 0; i < bytes.length; i += 3) {
+        const b0 = bytes[i], b1 = i + 1 < bytes.length ? bytes[i + 1] : 0, b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+        out += chars[b0 >> 2] + chars[((b0 & 3) << 4) | (b1 >> 4)]
+          + (i + 1 < bytes.length ? chars[((b1 & 15) << 2) | (b2 >> 6)] : '=')
+          + (i + 2 < bytes.length ? chars[b2 & 63] : '=');
+      }
+      return out;
+    }
+
+    function createWavDataUri(notes) {
+      const sampleRate = 22050;
+      let totalMs = 20;
+      for (const n of notes) {
+        totalMs = Math.max(totalMs, (n.delayMs || 0) + (n.durationMs || 140) + 20);
+      }
+      const numSamples = Math.max(1, Math.ceil((totalMs / 1000) * sampleRate));
+      const samples = new Array(numSamples).fill(0);
+      for (const n of notes) {
+        const startIdx = Math.floor(((n.delayMs || 0) / 1000) * sampleRate);
+        const durSec = Math.max(0.02, (n.durationMs || 140) / 1000);
+        const len = Math.max(1, Math.floor(durSec * sampleRate));
+        const freq = n.freq || 880;
+        const amp = Math.min(0.85, n.gain || 0.42);
+        const wave = n.type || 'triangle';
+        const attackLen = Math.max(1, Math.min(Math.floor(0.010 * sampleRate), Math.floor(len * 0.2)));
+        const sustainIdx = Math.floor(len * 0.65);
+
+        for (let i = 0; i < len && (startIdx + i) < numSamples; i++) {
+          const t = i / sampleRate;
+          let env = 1.0;
+          if (i < attackLen) env = i / attackLen;
+          else if (i > sustainIdx) env = Math.max(0.0001, Math.exp(-6.5 * ((i - sustainIdx) / Math.max(1, len - sustainIdx))));
+          const phase = 2 * Math.PI * freq * t;
+          let s = 0;
+          if (wave === 'sawtooth') {
+            s = 2 * ((t * freq) - Math.floor(0.5 + t * freq));
+          } else if (wave === 'square') {
+            s = Math.sin(phase) >= 0 ? 0.85 : -0.85;
+          } else if (wave === 'triangle') {
+            s = (2 / Math.PI) * Math.asin(Math.sin(phase)) + 0.30 * Math.sin(2 * phase);
+          } else {
+            s = Math.sin(phase) + 0.30 * Math.sin(2 * phase);
+          }
+          samples[startIdx + i] += s * amp * env;
+        }
+      }
+      const dataBytes = numSamples * 2;
+      const buf = new ArrayBuffer(44 + dataBytes);
+      const view = new DataView(buf);
+      const writeStr = (off, str) => { for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i)); };
+      writeStr(0, 'RIFF');
+      view.setUint32(4, 36 + dataBytes, true);
+      writeStr(8, 'WAVE');
+      writeStr(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true); // PCM
+      view.setUint16(22, 1, true); // Mono
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, 'data');
+      view.setUint32(40, dataBytes, true);
+      for (let i = 0; i < numSamples; i++) {
+        const clamped = Math.max(-1, Math.min(1, samples[i]));
+        view.setInt16(44 + i * 2, clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7FFF), true);
+      }
+      return 'data:audio/wav;base64,' + bytesToBase64(new Uint8Array(buf));
+    }
+
+    const CUE_NOTES = {
+      ready: [
+        { freq: 523.25, durationMs: 130, delayMs: 0, gain: 0.42 },
+        { freq: 783.99, durationMs: 200, delayMs: 135, gain: 0.48 }
+      ],
+      rep: [
+        { freq: 880.0, durationMs: 105, delayMs: 0, gain: 0.46 },
+        { freq: 1174.66, durationMs: 150, delayMs: 105, gain: 0.50 }
+      ],
+      target: [
+        { freq: 587.33, durationMs: 120, delayMs: 0, gain: 0.46 },
+        { freq: 783.99, durationMs: 120, delayMs: 125, gain: 0.48 },
+        { freq: 1046.5, durationMs: 280, delayMs: 250, gain: 0.52 }
+      ],
+      warn: [
+        { freq: 250, durationMs: 160, delayMs: 0, type: 'sawtooth', gain: 0.44 },
+        { freq: 195, durationMs: 190, delayMs: 170, type: 'sawtooth', gain: 0.44 }
+      ],
+      cutoff: [
+        { freq: 988, durationMs: 120, delayMs: 0, type: 'square', gain: 0.36 },
+        { freq: 740, durationMs: 120, delayMs: 140, type: 'square', gain: 0.36 },
+        { freq: 494, durationMs: 260, delayMs: 280, type: 'square', gain: 0.40 }
+      ],
+      rest: [
+        { freq: 659.25, durationMs: 120, delayMs: 0, gain: 0.40 },
+        { freq: 880.0, durationMs: 180, delayMs: 140, gain: 0.46 }
+      ]
+    };
+    const SILENT_WAV_URI = createWavDataUri([{ freq: 440, durationMs: 20, delayMs: 0, gain: 0.0001 }]);
+    const CUE_WAV_URIS = {};
+    for (const [k, notes] of Object.entries(CUE_NOTES)) {
+      CUE_WAV_URIS[k] = createWavDataUri(notes);
+    }
+
+    function initWavAudioPool() {
+      if (wavAudioPool.length >= 2 || typeof Audio === 'undefined') return;
+      for (let i = wavAudioPool.length; i < 2; i++) {
+        try {
+          const el = new Audio();
+          el.preload = 'auto';
+          el.playsInline = true;
+          if (el.setAttribute) {
+            el.setAttribute('playsinline', '');
+            el.setAttribute('x-webkit-airplay', 'deny');
+          }
+          wavAudioPool.push({ el, unlocked: false, busyUntil: 0, gen: 0 });
+        } catch {}
+      }
+    }
+
+    function unlockWavAudioPool(skipIdx = -1) {
+      initWavAudioPool();
+      const now = Date.now();
+      for (let i = 0; i < wavAudioPool.length; i++) {
+        if (i === skipIdx) continue;
+        const slot = wavAudioPool[i];
+        if (slot.unlocked || now < slot.busyUntil) continue;
+        try {
+          const el = slot.el;
+          const gen = ++slot.gen;
+          el.muted = true;
+          el.volume = 1;
+          el.src = SILENT_WAV_URI;
+          const p = el.play();
+          Promise.resolve(p).then(() => {
+            slot.unlocked = true;
+            if (slot.gen === gen) {
+              el.muted = false;
+              try { el.pause(); el.currentTime = 0; } catch {}
+            }
+          }).catch(() => {
+            if (slot.gen === gen) el.muted = false;
+          });
+        } catch {}
+      }
+    }
+
+    function configureAudioSession() {
       try {
         if ('audioSession' in navigator && navigator.audioSession) {
-          navigator.audioSession.type = 'ambient';
+          navigator.audioSession.type = (getAudioMode() === 'ambient') ? 'ambient' : 'playback';
         }
       } catch {}
+    }
+
+    function configureAmbientAudioSession() {
+      configureAudioSession();
     }
 
     function setSoloAudioSession() {
@@ -1665,14 +1858,18 @@
         const el = new Audio();
         el.preload = 'auto';
         el.playsInline = true;
+        if (el.setAttribute) el.setAttribute('playsinline', '');
         el.src = EXTRA_REP_VOICE_DATA_URI;
         el.load();
         extraVoiceAudio = el;
       } catch {}
     }
 
-    function ensureAudio() {
-      configureAmbientAudioSession();
+    function ensureAudio(opts = {}) {
+      configureAudioSession();
+      if (!opts.skipWavUnlock) {
+        unlockWavAudioPool();
+      }
       try {
         if (!audioCtx) {
           const Ctx = window.AudioContext || window.webkitAudioContext;
@@ -1756,20 +1953,93 @@
       keepWarmGain = null;
     }
 
-    // Unlock AudioContext & pre-load extra-rep audio clip on user gesture without interrupting music
+    // Unlock AudioContext, HTML5 WAV pool & pre-load extra-rep audio clip on user gesture
     ['touchstart', 'pointerdown', 'click'].forEach((evtName) => {
       document.addEventListener(evtName, () => {
-        if (!audioUnlocked || (audioCtx && audioCtx.state !== 'running')) {
+        if (!audioUnlocked || (audioCtx && audioCtx.state !== 'running') || wavAudioPool.length < 2 || wavAudioPool.some((s) => !s.unlocked)) {
           ensureAudio();
         }
         prepareExtraRepVoiceAudio();
       }, { passive: true });
     });
 
-    function playCue(notes) {
+    function playWavCue(cueKey, notes, fallbackToWeb = true) {
+      const uri = CUE_WAV_URIS[cueKey];
+      if (!uri || typeof Audio === 'undefined') {
+        if (fallbackToWeb && notes) playWebAudioCue(notes, cueKey, false);
+        return;
+      }
+      initWavAudioPool();
+      if (!wavAudioPool.length) {
+        if (fallbackToWeb && notes) playWebAudioCue(notes, cueKey, false);
+        return;
+      }
+      const now = Date.now();
+      let pickIdx = -1;
+      for (let k = 0; k < wavAudioPool.length; k++) {
+        const idx = (wavPoolCursor + k) % wavAudioPool.length;
+        if (now >= wavAudioPool[idx].busyUntil) { pickIdx = idx; break; }
+      }
+      if (pickIdx < 0) pickIdx = wavPoolCursor % wavAudioPool.length;
+      wavPoolCursor = (pickIdx + 1) % wavAudioPool.length;
+
+      const slot = wavAudioPool[pickIdx];
+      const el = slot.el;
+      const gen = ++slot.gen;
+      let estMs = 300;
+      if (Array.isArray(notes)) {
+        for (const n of notes) estMs = Math.max(estMs, (n.delayMs || 0) + (n.durationMs || 140) + 50);
+      }
+      slot.busyUntil = now + estMs;
+      // Unlock sibling slot(s) while inside user gesture without touching our active slot
+      unlockWavAudioPool(pickIdx);
+      try {
+        el.onended = null;
+        el.onerror = null;
+        el.muted = false;
+        el.volume = 1;
+        el.src = uri;
+        try { el.currentTime = 0; } catch {}
+        const p = el.play();
+        Promise.resolve(p).then(() => {
+          slot.unlocked = true;
+          audioDiag.played++;
+          audioDiag.wavPlayed++;
+        }).catch((err) => {
+          if (slot.gen === gen) slot.busyUntil = 0;
+          noteAudioErr('wav:' + cueKey, err);
+          if (fallbackToWeb && notes) playWebAudioCue(notes, cueKey, false);
+        });
+      } catch (err) {
+        slot.busyUntil = 0;
+        noteAudioErr('wav:' + cueKey, err);
+        if (fallbackToWeb && notes) playWebAudioCue(notes, cueKey, false);
+      }
+    }
+
+    function playWebAudioCue(notes, cueKey = '', allowWavFallback = true) {
       if (!soundEnabled) return;
-      ensureAudio();
+      ensureAudio({ skipWavUnlock: true });
       if (!audioCtx) return;
+
+      // WebKit frozen-clock watchdog: if AudioContext reports 'running' but currentTime stayed stuck across cues,
+      // recreate AudioContext and fall back to HTML5 WAV for this cue so it is never silently dropped!
+      if (audioCtx.state === 'running' && lastWebCueAt > 0 && (Date.now() - lastWebCueAt) > 300 && audioCtx.currentTime === lastWebCueCtxTime) {
+        noteAudioErr('web:frozen-clock', `currentTime stuck at ${audioCtx.currentTime}`);
+        stopAudioKeepWarm(0);
+        try { if (typeof audioCtx.close === 'function') Promise.resolve(audioCtx.close()).catch(() => {}); } catch {}
+        audioCtx = null;
+        audioUnlocked = false;
+        lastWebCueAt = 0;
+        lastWebCueCtxTime = -1;
+        ensureAudio({ skipWavUnlock: true });
+        if (allowWavFallback && cueKey && CUE_WAV_URIS[cueKey]) {
+          playWavCue(cueKey, notes, false);
+          return;
+        }
+        if (!audioCtx) return;
+      }
+
       const scheduleNotes = () => {
         if (!soundEnabled || !audioCtx) return;
         try {
@@ -1799,7 +2069,7 @@
             osc.stop(stopAt + 0.01);
 
             // Harmonic overtone so beeps cut cleanly through Bluetooth music & gym noise
-            if ((n.type || 'triangle') !== 'sawtooth') {
+            if ((n.type || 'triangle') !== 'sawtooth' && (n.type || 'triangle') !== 'square') {
               const osc2 = audioCtx.createOscillator();
               const gain2 = audioCtx.createGain();
               osc2.type = 'sine';
@@ -1813,52 +2083,50 @@
               osc2.stop(stopAt + 0.01);
             }
           }
-        } catch {}
+          lastWebCueAt = Date.now();
+          lastWebCueCtxTime = audioCtx.currentTime;
+          audioDiag.played++;
+          audioDiag.webPlayed++;
+        } catch (err) {
+          noteAudioErr('web:' + (cueKey || 'cue'), err);
+          if (allowWavFallback && cueKey && CUE_WAV_URIS[cueKey]) {
+            playWavCue(cueKey, notes, false);
+          }
+        }
       };
       try {
         if (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted') {
           Promise.resolve(audioCtx.resume()).then(() => {
             if (audioCtx && audioCtx.state === 'running') audioUnlocked = true;
             scheduleNotes();
-          }).catch(() => {});
+          }).catch((err) => {
+            noteAudioErr('web:resume', err);
+            if (allowWavFallback && cueKey && CUE_WAV_URIS[cueKey]) playWavCue(cueKey, notes, false);
+          });
         } else {
           scheduleNotes();
         }
-      } catch {}
+      } catch (err) {
+        noteAudioErr('web:' + (cueKey || 'cue'), err);
+      }
     }
 
-    function soundReady() {
-      playCue([
-        { freq: 523.25, durationMs: 130, delayMs: 0, gain: 0.38 },
-        { freq: 783.99, durationMs: 200, delayMs: 135, gain: 0.44 }
-      ]);
+    function playCue(notes, cueKey = '') {
+      if (!soundEnabled) return;
+      configureAudioSession();
+      if (getAudioMode() === 'loud' && cueKey && CUE_WAV_URIS[cueKey] && typeof Audio !== 'undefined') {
+        ensureAudio({ skipWavUnlock: true });
+        playWavCue(cueKey, notes, true);
+        return;
+      }
+      playWebAudioCue(notes, cueKey, true);
     }
-    function soundRep() {
-      // Crisp 2-tone upward chime (A5 -> D6, 255 ms total) so fast reps never get clipped over Bluetooth
-      playCue([
-        { freq: 880.0, durationMs: 105, delayMs: 0, gain: 0.42 },
-        { freq: 1174.66, durationMs: 150, delayMs: 105, gain: 0.46 }
-      ]);
-    }
-    function soundTargetReached() {
-      playCue([
-        { freq: 587.33, durationMs: 120, delayMs: 0, gain: 0.42 },
-        { freq: 783.99, durationMs: 120, delayMs: 125, gain: 0.44 },
-        { freq: 1046.5, durationMs: 280, delayMs: 250, gain: 0.48 }
-      ]);
-    }
-    function soundLoweringWarn() {
-      playCue([
-        { freq: 250, durationMs: 160, delayMs: 0, type: 'sawtooth', gain: 0.40 },
-        { freq: 195, durationMs: 190, delayMs: 170, type: 'sawtooth', gain: 0.40 }
-      ]);
-    }
-    function soundRestComplete() {
-      playCue([
-        { freq: 659.25, durationMs: 120, delayMs: 0, gain: 0.36 },
-        { freq: 880.0, durationMs: 180, delayMs: 140, gain: 0.42 }
-      ]);
-    }
+
+    function soundReady() { playCue(CUE_NOTES.ready, 'ready'); }
+    function soundRep() { playCue(CUE_NOTES.rep, 'rep'); }
+    function soundTargetReached() { playCue(CUE_NOTES.target, 'target'); }
+    function soundLoweringWarn() { playCue(CUE_NOTES.warn, 'warn'); }
+    function soundRestComplete() { playCue(CUE_NOTES.rest, 'rest'); }
     function speakRepVelocity(vel) {
       if (!soundEnabled || extraVoicePlaying || !vbtSettings || !vbtSettings.voiceVelocity) return;
       if (typeof window === 'undefined' || !('speechSynthesis' in window) || !Number.isFinite(vel)) return;
@@ -5275,6 +5543,7 @@
         autoStopOnCutoff: false,
         cutoffSound: true,
         voiceVelocity: false,
+        audioMode: 'loud',
         restTargetSec: 180,
         restTimerSound: true,
         mvtOverride: {},
@@ -5286,6 +5555,7 @@
       loadJSON(KEY_VBT_SETTINGS, {}) || {}
     );
     if (!VBT_GOALS[vbtSettings.goal]) vbtSettings.goal = 'maxStrength';
+    if (vbtSettings.audioMode !== 'loud' && vbtSettings.audioMode !== 'ambient') vbtSettings.audioMode = 'loud';
     if (!vbtSettings.mvtOverride || typeof vbtSettings.mvtOverride !== 'object') vbtSettings.mvtOverride = {};
     if (!vbtSettings.refMax || typeof vbtSettings.refMax !== 'object') vbtSettings.refMax = {};
     Object.keys(DEFAULT_REF_MAX).forEach((k) => {
@@ -6558,13 +6828,7 @@
       return false;
     }
 
-    function soundCutoff() {
-      playCue([
-        { freq: 988, durationMs: 120, delayMs: 0, type: 'square', gain: 0.32 },
-        { freq: 740, durationMs: 120, delayMs: 140, type: 'square', gain: 0.32 },
-        { freq: 494, durationMs: 260, delayMs: 280, type: 'square', gain: 0.36 }
-      ]);
-    }
+    function soundCutoff() { playCue(CUE_NOTES.cutoff, 'cutoff'); }
 
     // --- Forecast details & concise setup summary ---
     function buildSetupForecastData(exercise, w, dateStr) {
@@ -7034,6 +7298,13 @@
           <label class="row" style="justify-content:flex-start; gap:8px; font-size:13px;"><input type="checkbox" id="anaCutoffSound" ${vbtSettings.cutoffSound ? 'checked' : ''}> Äänimerkki, kun VL-raja ylittyy tai RIR ~0</label>
           <label class="row" style="justify-content:flex-start; gap:8px; font-size:13px;"><input type="checkbox" id="anaAutoStop" ${vbtSettings.autoStopOnCutoff ? 'checked' : ''}> Lopeta sarja automaattisesti VL-rajalla</label>
           <label class="row" style="justify-content:flex-start; gap:8px; font-size:13px;"><input type="checkbox" id="anaVoiceVelocity" ${vbtSettings.voiceVelocity ? 'checked' : ''}> Lue toiston nopeus ääneen (puhesynteesi)</label>
+          <div class="row"><label class="small" for="anaAudioMode">Äänitila (iOS/Bluefy)</label>
+            <select id="anaAudioMode">
+              <option value="loud" ${getAudioMode() === 'loud' ? 'selected' : ''}>Aina kuuluva (ohita äänetön tila)</option>
+              <option value="ambient" ${getAudioMode() === 'ambient' ? 'selected' : ''}>Musiikkiystävällinen (Spotify + BT-kuulokkeet)</option>
+            </select></div>
+          <div class="row" style="gap:6px;"><span class="small">Äänimerkkien testi</span>
+            <button type="button" id="anaTestAudioBtn" style="padding:6px 10px; font-size:12px;">🔊 Testaa äänimerkki</button></div>
           <div class="row"><label class="small" for="anaRestTargetSec">Lepoajastin (s)</label>
             <input type="number" id="anaRestTargetSec" min="30" max="600" step="15" inputmode="numeric" value="${vbtSettings.restTargetSec || 180}" style="width:76px;"></div>
           <label class="row" style="justify-content:flex-start; gap:8px; font-size:13px;"><input type="checkbox" id="anaRestTimerSound" ${vbtSettings.restTimerSound !== false ? 'checked' : ''}> Äänimerkki lepoajan täyttyessä</label>
@@ -7081,6 +7352,20 @@
       el.querySelector('#anaCutoffSound').addEventListener('change', (e) => { vbtSettings.cutoffSound = e.target.checked; saveVbtSettings(); });
       el.querySelector('#anaAutoStop').addEventListener('change', (e) => { vbtSettings.autoStopOnCutoff = e.target.checked; saveVbtSettings(); });
       el.querySelector('#anaVoiceVelocity').addEventListener('change', (e) => { vbtSettings.voiceVelocity = e.target.checked; saveVbtSettings(); });
+      el.querySelector('#anaAudioMode').addEventListener('change', (e) => {
+        vbtSettings.audioMode = e.target.value === 'ambient' ? 'ambient' : 'loud';
+        saveVbtSettings();
+        configureAudioSession();
+      });
+      el.querySelector('#anaTestAudioBtn').addEventListener('click', () => {
+        if (!soundEnabled) {
+          soundEnabled = true;
+          const sb = document.getElementById('soundBtn');
+          if (sb) sb.textContent = '🔊';
+        }
+        ensureAudio();
+        soundRep();
+      });
       el.querySelector('#anaRestTargetSec').addEventListener('change', (e) => {
         const val = Math.max(30, Math.min(600, parseInt(e.target.value, 10) || 180));
         vbtSettings.restTargetSec = val;

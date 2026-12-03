@@ -985,12 +985,268 @@ async function run() {
     assert.equal(setNums.size, 8, `CSV must contain all 8 sets, got ${setNums.size}`);
     console.log('PASS Step 13: Kalenteri CSV export (44 columns, 8 sets / 24 reps)');
 
+    // 14. Real-browser E2E Audio verification (v2-r7):
+    //     (a) All 6 cue WAVs decode via real AudioContext.decodeAudioData() with strong PCM (>0.15, >50 ms)
+    //     (b) 'loud' mode #anaTestAudioBtn + full V2 2-set flow (background 0x60 -> 0 ms Set #1 -> 3 reps + fast ecc warn + target -> 0 ms Set #2 -> rep)
+    //     (c) 'ambient' mode real-time AnalyserNode PCM energy (>0.10) & advancing audioCtx.currentTime
+    //     (d) #soundBtn mute / unmute gating
+    await clickEl('#navAnalysisBtn');
+    await waitFor(() => cdp.eval(`!document.getElementById('tabAnalysis').classList.contains('hidden')`), { desc: 'Analyysi tab visible for Step 14' });
+    await clickEl('button[data-ana-sub="asetukset"]');
+    await waitFor(() => cdp.eval(`!!document.getElementById('anaTestAudioBtn')`), { desc: '#anaTestAudioBtn rendered' });
+
+    const audioE2e = await cdp.eval(`(async () => {
+      const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
+      // Reset audio counters cleanly for Step 14 measurement
+      audioDiag.played = 0; audioDiag.wavPlayed = 0; audioDiag.webPlayed = 0; audioDiag.err = 0; audioDiag.lastErr = '';
+
+      // 14a. Decode every cue WAV via real AudioContext.decodeAudioData()
+      const decCtx = new AudioContext();
+      const wavChecks = {};
+      for (const key of ['ready', 'rep', 'target', 'warn', 'cutoff', 'rest']) {
+        const uri = CUE_WAV_URIS[key];
+        const b64 = uri.slice('data:audio/wav;base64,'.length);
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const abuf = await decCtx.decodeAudioData(bytes.buffer.slice(0));
+        const ch = abuf.getChannelData(0);
+        let peak = 0;
+        for (let i = 0; i < ch.length; i++) { const a = Math.abs(ch[i]); if (a > peak) peak = a; }
+        wavChecks[key] = { duration: Number(abuf.duration.toFixed(3)), peak: Number(peak.toFixed(3)) };
+      }
+      await decCtx.close();
+
+      // 14b. 'loud' mode #anaTestAudioBtn + full V2 2-set workout flow
+      const modeSel = document.getElementById('anaAudioMode');
+      modeSel.value = 'loud';
+      modeSel.dispatchEvent(new Event('change'));
+      document.getElementById('anaTestAudioBtn').click();
+      await waitMs(80);
+      const afterTestBtn = { wavPlayed: audioDiag.wavPlayed, err: audioDiag.err };
+
+      // Install V2 mock GATT device for real 2-set V2 audio + BLE verification
+      const bootId = new Uint8Array([0x51, 0x62, 0x73, 0x84, 0x95, 0xA6, 0xB7, 0xC8]);
+      const v2Writes = [];
+      const makeV2Char = (initBytes, onWrite) => {
+        const ls = [];
+        return {
+          addEventListener(t, fn) { if (t === 'characteristicvaluechanged') ls.push(fn); },
+          removeEventListener(t, fn) { const i = ls.indexOf(fn); if (i >= 0) ls.splice(i, 1); },
+          async startNotifications() {},
+          async readValue() { const b = initBytes ? new Uint8Array(initBytes) : new Uint8Array(0); return new DataView(b.buffer); },
+          async writeValueWithResponse(v) { if (onWrite) await onWrite(new Uint8Array(v)); },
+          emit(bytes) {
+            const dv = bytes instanceof DataView ? bytes : new DataView(new Uint8Array(bytes).buffer);
+            ls.slice().forEach((fn) => fn({ target: { value: dv } }));
+          }
+        };
+      };
+      const mkE1 = (st) => { const b = new Uint8Array(20); b[0] = 0xE1; b[1] = 2; b[4] = st; b[17] = 2; return b; };
+      const mkE4 = (st, sid = 0) => { const b = new Uint8Array(20); const d = new DataView(b.buffer); b[0] = 0xE4; b[1] = 1; b[2] = st; d.setUint32(4, sid, true); return b; };
+      const mkEB = (st, sid, req, seq = 0) => { const b = new Uint8Array(20); const d = new DataView(b.buffer); b[0] = 0xEB; b[1] = 2; b[2] = st; d.setUint32(4, sid, true); d.setUint32(8, req, true); d.setUint32(12, seq, true); return b; };
+      const mkRec = ({ sessId = 1, recSeq = 1, phase = 1, mvMmS = 720, romMm = 480, subKind = 1 }) => {
+        const r = new Uint8Array(128);
+        const d = new DataView(r.buffer);
+        r[0] = 0x47; r[1] = 0x50; r[2] = 0x56; r[3] = 0x32; r[4] = 2; r[5] = 2;
+        d.setUint16(6, 3, true);
+        r.set(bootId, 8);
+        d.setUint32(0x10, sessId, true);
+        d.setUint32(0x14, recSeq, true);
+        d.setUint32(0x20, recSeq, true);
+        d.setUint32(0x24, recSeq, true);
+        d.setUint32(0x30, 1000000 * recSeq, true);
+        d.setUint32(0x38, 1000000 * recSeq + 550000, true);
+        d.setFloat32(0x40, mvMmS, true);
+        d.setFloat32(0x44, mvMmS + 180, true);
+        d.setFloat32(0x48, romMm, true);
+        d.setFloat32(0x4C, mvMmS + 30, true);
+        d.setFloat32(0x68, 2500, true);
+        r[0x5C] = phase; r[0x5E] = subKind;
+        d.setUint32(124, v2Crc32(r, 124), true);
+        const f = new Uint8Array(8 + 128);
+        const fd = new DataView(f.buffer);
+        f[0] = 0xD2; f[1] = 2; fd.setUint32(2, recSeq, true); fd.setUint16(6, 0, true); f.set(r, 8);
+        return f;
+      };
+      let cmdC, sessC, setC, resC, xferC;
+      cmdC = makeV2Char(null, async (bytes) => {
+        v2Writes.push(Array.from(bytes));
+        const op = bytes[0];
+        const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        if (op === 0x06) queueMicrotask(() => cmdC.emit([0x86]));
+        else if (op === 0x69) queueMicrotask(() => cmdC.emit([0xE5, 1, bytes[1], bytes[1] === 3 ? 2 : 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+        else if (op === 0x64) queueMicrotask(() => xferC.emit(mkEB(0, 0, 0, 0)));
+        else if (op === 0x60) {
+          const req = dv.getUint32(1, true);
+          setTimeout(() => { xferC.emit(mkEB(1, 1, req, 0)); sessC.emit(mkE1(1)); }, 20);
+          setTimeout(() => { setC.emit(mkE4(1, 0)); }, 50);
+          setTimeout(() => { xferC.emit(mkEB(2, 1, req, 0)); sessC.emit(mkE1(3)); }, 80);
+        } else if (op === 0x61) {
+          const req = dv.getUint32(1, true);
+          queueMicrotask(() => { xferC.emit(mkEB(8, 1, req, 0)); setC.emit(mkE4(0, 0)); sessC.emit(mkE1(0)); });
+        }
+      });
+      sessC = makeV2Char(mkE1(0));
+      setC = makeV2Char(mkE4(0, 0));
+      resC = makeV2Char(null);
+      xferC = makeV2Char(mkEB(0, 0, 0, 0));
+      const caps = new Uint8Array([0xEA, 2, 2, 8, ...bootId, 0xFF, 3, 0, 0, 2, 1, 2, 2]);
+      const calib = new Uint8Array([0xE2, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 3, 0, 0]);
+      const pwr = new Uint8Array([0xEC, 1, 0x11, 88, 0xF1, 0x0E, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+      const cmap = new Map([
+        [V2_CHR_CMD_UUID, cmdC], [V2_CHR_CAPS_UUID, makeV2Char(caps)],
+        [V2_CHR_SESSION_UUID, sessC], [V2_CHR_CALIB_UUID, makeV2Char(calib)],
+        [V2_CHR_SET_UUID, setC], [V2_CHR_POWER_UUID, makeV2Char(pwr)],
+        [V2_CHR_RESULT_UUID, resC], [V2_CHR_TRANSFER_UUID, xferC]
+      ]);
+      const v2Dev = {
+        name: 'GPATH_Sensor',
+        addEventListener() {}, removeEventListener() {},
+        gatt: {
+          connected: false,
+          async connect() {
+            this.connected = true;
+            return {
+              async getPrimaryService(u) {
+                if (u !== V2_SERVICE_UUID) { const e = new Error('NotFound'); e.name = 'NotFoundError'; throw e; }
+                return { async getCharacteristic(c) { if (!cmap.has(c)) throw new Error('NotFound'); return cmap.get(c); } };
+              }
+            };
+          },
+          disconnect() { this.connected = false; }
+        }
+      };
+      Object.defineProperty(navigator, 'bluetooth', {
+        configurable: true,
+        value: { async requestDevice() { return v2Dev; } }
+      });
+      bleDevice = null;
+
+      document.getElementById('navLiftBtn').click();
+      await connectPin();
+      if (v2WarmupPromise) await v2WarmupPromise;
+      const warmAfterConnect = v2IsSessionWarm();
+
+      // Set #1 (targetReps = 3): 0 ms start -> rep 1 -> fast ecc warn (1.10 m/s) -> rep 2 -> rep 3 (target reached + auto-stop)
+      document.getElementById('targetRepsInput').value = '3';
+      document.getElementById('mainSetActionBtn').click();
+      await waitMs(40);
+      setC.emit(mkE4(3, 1));
+      resC.emit(mkRec({ sessId: 1, recSeq: 1, phase: 1, mvMmS: 750 }));
+      await waitMs(40);
+      resC.emit(mkRec({ sessId: 1, recSeq: 2, phase: 2, mvMmS: 1100, subKind: 0 })); // fast eccentric -> soundLoweringWarn
+      await waitMs(40);
+      resC.emit(mkRec({ sessId: 1, recSeq: 3, phase: 1, mvMmS: 720 }));
+      await waitMs(40);
+      resC.emit(mkRec({ sessId: 1, recSeq: 4, phase: 1, mvMmS: 690 })); // rep 3 -> target reached
+      await waitMs(80);
+      const set1Stopped = !setActive;
+      const sent6c = v2Writes.filter((w) => w[0] === 0x6C).length;
+      const sent61BeforeDisc = v2Writes.filter((w) => w[0] === 0x61).length;
+
+      // Set #2: 0 ms warm start -> rep 1 -> verify NO 0x60 resend
+      const startsBeforeSet2 = v2Writes.filter((w) => w[0] === 0x60).length;
+      document.getElementById('mainSetActionBtn').click();
+      await waitMs(40);
+      resC.emit(mkRec({ sessId: 1, recSeq: 5, phase: 1, mvMmS: 740 }));
+      await waitMs(80);
+      const set2Reps = currentReps.length;
+      const startsAfterSet2 = v2Writes.filter((w) => w[0] === 0x60).length;
+      const summaryLoud = v2DiagSummary();
+      const loudSnap = { wavPlayed: audioDiag.wavPlayed, played: audioDiag.played, err: audioDiag.err, ack65Count: v2Writes.filter((w) => w[0] === 0x65).length };
+      await disconnectPin();
+
+      // 14c. 'ambient' mode real-time Web Audio AnalyserNode PCM energy verification
+      vbtSettings.audioMode = 'ambient';
+      if (audioCtx) { try { await audioCtx.close(); } catch {} audioCtx = null; audioUnlocked = false; }
+      ensureAudio();
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 2048;
+      const origDest = audioCtx.destination;
+      const origConnect = AudioNode.prototype.connect;
+      AudioNode.prototype.connect = function(dest, ...rest) {
+        if (dest === origDest && this !== analyser) {
+          try { origConnect.call(this, analyser); } catch {}
+        }
+        return origConnect.call(this, dest, ...rest);
+      };
+      origConnect.call(analyser, origDest);
+      const samplePeak = async (ms) => {
+        const buf = new Float32Array(analyser.fftSize);
+        let peak = 0;
+        const t0 = performance.now();
+        while (performance.now() - t0 < ms) {
+          analyser.getFloatTimeDomainData(buf);
+          for (let i = 0; i < buf.length; i++) { const v = Math.abs(buf[i]); if (v > peak) peak = v; }
+          await waitMs(15);
+        }
+        return Number(peak.toFixed(4));
+      };
+      const tBefore = audioCtx.currentTime;
+      soundReady();
+      const peakReady = await samplePeak(260);
+      soundRep();
+      const peakRep = await samplePeak(260);
+      soundTargetReached();
+      const peakTarget = await samplePeak(320);
+      const tAfter = audioCtx.currentTime;
+      AudioNode.prototype.connect = origConnect;
+      const ambientSnap = { webPlayed: audioDiag.webPlayed, err: audioDiag.err, peakReady, peakRep, peakTarget, tBefore, tAfter };
+
+      // 14d. #soundBtn mute / unmute verification
+      const sb = document.getElementById('soundBtn');
+      sb.click(); // mute
+      const mutedText = sb.textContent.trim();
+      const playedBeforeMuteCue = audioDiag.played;
+      soundRep();
+      await waitMs(50);
+      const playedWhileMuted = audioDiag.played;
+      sb.click(); // unmute (also plays confirmation soundRep)
+      await waitMs(60);
+      const unmutedText = sb.textContent.trim();
+      const playedAfterUnmute = audioDiag.played;
+
+      return {
+        wavChecks, afterTestBtn, warmAfterConnect, set1Stopped, sent6c, sent61BeforeDisc,
+        startsBeforeSet2, startsAfterSet2, set2Reps, summaryLoud, loudSnap, ambientSnap,
+        mutedText, playedBeforeMuteCue, playedWhileMuted, unmutedText, playedAfterUnmute
+      };
+    })()`);
+
+    for (const key of ['ready', 'rep', 'target', 'warn', 'cutoff', 'rest']) {
+      assert.ok(audioE2e.wavChecks[key].duration > 0.05, `WAV ${key} duration must be > 0.05s, got ${audioE2e.wavChecks[key].duration}`);
+      assert.ok(audioE2e.wavChecks[key].peak > 0.15, `WAV ${key} peak must be > 0.15, got ${audioE2e.wavChecks[key].peak}`);
+    }
+    assert.ok(audioE2e.afterTestBtn.wavPlayed >= 1 && audioE2e.afterTestBtn.err === 0, '#anaTestAudioBtn must play WAV cue cleanly');
+    assert.equal(audioE2e.warmAfterConnect, true, 'V2 background warm-up must make session warm');
+    assert.equal(audioE2e.set1Stopped, true, 'Set #1 must auto-stop on target rep #3');
+    assert.equal(audioE2e.sent6c, 0, 'Must NOT send 0x6C between sets');
+    assert.equal(audioE2e.sent61BeforeDisc, 0, 'Must NOT send 0x61 between sets');
+    assert.equal(audioE2e.startsAfterSet2, audioE2e.startsBeforeSet2, 'Set #2 must start in 0 ms without resending 0x60');
+    assert.equal(audioE2e.set2Reps, 1, 'Set #2 must immediately receive live reps');
+    assert.ok(audioE2e.loudSnap.wavPlayed >= 6, `Expected >=6 loud WAV cues across test+2 sets, got ${audioE2e.loudSnap.wavPlayed}`);
+    assert.equal(audioE2e.loudSnap.err, 0, 'Zero audio errors expected in loud mode');
+    assert.equal(audioE2e.loudSnap.ack65Count, 5, 'All 5 V2 0xD2 records must be ACKed with 0x65');
+    assert.ok(audioE2e.summaryLoud.includes('ver=v2-r7'), `SUMMARY must include ver=v2-r7, got ${audioE2e.summaryLoud}`);
+    assert.ok(audioE2e.summaryLoud.includes('audio=loud:'), `SUMMARY must include audio=loud:, got ${audioE2e.summaryLoud}`);
+    assert.ok(audioE2e.ambientSnap.peakReady > 0.10, `Ambient soundReady PCM peak must be >0.10, got ${audioE2e.ambientSnap.peakReady}`);
+    assert.ok(audioE2e.ambientSnap.peakRep > 0.10, `Ambient soundRep PCM peak must be >0.10, got ${audioE2e.ambientSnap.peakRep}`);
+    assert.ok(audioE2e.ambientSnap.peakTarget > 0.10, `Ambient soundTargetReached PCM peak must be >0.10, got ${audioE2e.ambientSnap.peakTarget}`);
+    assert.ok(audioE2e.ambientSnap.tAfter > audioE2e.ambientSnap.tBefore && audioE2e.ambientSnap.tAfter > 0, 'AudioContext.currentTime must advance');
+    assert.ok(audioE2e.ambientSnap.webPlayed >= 3 && audioE2e.ambientSnap.err === 0, 'Ambient Web Audio cues must play with 0 errors');
+    assert.equal(audioE2e.mutedText, '🔇');
+    assert.equal(audioE2e.playedWhileMuted, audioE2e.playedBeforeMuteCue, 'Muted #soundBtn must suppress cues');
+    assert.equal(audioE2e.unmutedText, '🔊');
+    assert.ok(audioE2e.playedAfterUnmute > audioE2e.playedWhileMuted, 'Unmuting #soundBtn must play confirmation cue');
+    console.log(`PASS Step 14: Real-browser Audio E2E (6 WAVs decoded peak>0.15, V2 2-set loud=${audioE2e.loudSnap.wavPlayed} cues/0err, ambient peaks=${audioE2e.ambientSnap.peakReady}/${audioE2e.ambientSnap.peakRep}/${audioE2e.ambientSnap.peakTarget}, mute/unmute ok)`);
+
     const logs = await cdp.eval(`window.__mockPin.getLogs()`);
     assert.deepEqual(runtimeErrors, [], `Unexpected page runtime errors: ${runtimeErrors.join('; ')}`);
     assert.deepEqual(consoleErrors, [], `Unexpected console.error calls: ${consoleErrors.join('; ')}`);
     assert.deepEqual(logs.pageErrors, [], `Unexpected in-page errors: ${logs.pageErrors.join('; ')}`);
 
-    console.log('\nALL 13 BROWSER E2E STEPS PASSED (0 runtime/console errors).');
+    console.log('\nALL 14 BROWSER E2E STEPS PASSED (0 runtime/console errors).');
     for (const s of screenshots) {
       console.log(`Screenshot: ${s.path} | ${s.description}`);
     }
