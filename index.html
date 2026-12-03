@@ -1320,7 +1320,7 @@
     const V2_RESULT_MAGIC      = 0xD2;
     const V2_RESULT_VERSION    = 0x02;
     const V2_RESULT_SIZE       = 128;
-    const V2_BUILD_TAG         = 'v2-r5';
+    const V2_BUILD_TAG         = 'v2-r6';
 
     // --- Storage Keys ---
     const KEY_EXERCISES = 'gpath_exercises_v1';
@@ -1377,7 +1377,7 @@
     let v2StartReqId = 0;
     let v2StaleSetIdAtStart = 0;
     function v2IsSessionWarm() {
-      return Boolean(dataChar && pinProtocolVersion === 2 && v2ActiveSessionId > 0 && v2SessionState === 0x03 && v2EbState === 2);
+      return Boolean(dataChar && pinProtocolVersion === 2 && v2ActiveSessionId > 0 && v2SessionState === 0x03 && v2EbState === 2 && v2SetState >= 0x01);
     }
     function v2MarkSetStarted() {
       clearZeroTimer();
@@ -2292,52 +2292,6 @@
 
     function v2IsTerminalEbState(state) {
       return state === 0 || state === 8 || state === 9 || state === 10;
-    }
-
-    // End Current Set (0x6C) inside a running 0x60 workout session — keeps IMU warm & armed for 0 ms next set!
-    async function v2EndSetCommand(waitMs = 400) {
-      if (!dataChar || pinProtocolVersion !== 2 || !v2BootId) return { ok: false, reason: 'not_ready' };
-      const sessionId = v2ActiveSessionId;
-      if (!(sessionId > 0) || v2EbState !== 2) return { ok: false, reason: 'no_running_session' };
-      if (!(v2SetState >= 2 || v2ActiveSetId > 0)) {
-        v2ActiveSetId = 0;
-        return { ok: true, skipped: true, sessionId };
-      }
-      const pkt = v2EncodeEndSet(++v2ReqId, sessionId, v2BootId);
-      v2LogTx(pkt, `end6c sess=${sessionId}`);
-      let settled = false;
-      let earlyRes = null;
-      let settleWait = null;
-      const waiter = {
-        predicate: (e) => {
-          if (e.kind === 'e0' && e.opcode === V2_CMD_END_SET) return true;
-          if (e.kind === 'e4' && e.state <= 0x01) return true;
-          return false;
-        },
-        resolve: (e) => { if (settled) return; settled = true; earlyRes = e; if (settleWait) settleWait(e); },
-        timer: null
-      };
-      v2PendingCmdWaiters.push(waiter);
-      await writeBytes(pkt);
-      if (!dataChar) {
-        if (waiter.timer) clearTimeout(waiter.timer);
-        v2PendingCmdWaiters = v2PendingCmdWaiters.filter((w) => w !== waiter);
-        return { ok: false, reason: 'disconnected' };
-      }
-      const res = settled ? earlyRes : await new Promise((resolve) => {
-        settleWait = resolve;
-        waiter.timer = setTimeout(() => resolve(null), waitMs);
-      });
-      if (waiter.timer) clearTimeout(waiter.timer);
-      v2PendingCmdWaiters = v2PendingCmdWaiters.filter((w) => w !== waiter);
-      if (!dataChar) return { ok: false, reason: 'disconnected' };
-      v2ActiveSetId = 0;
-      if (res && res.kind === 'e0' && res.status !== 0 && res.status !== 0x09) {
-        logBleDiag('v2-endset-err', `0x6C (sess=${sessionId}) status=0x${res.status.toString(16)}`);
-        return { ok: false, reason: 'endset_rejected', status: res.status };
-      }
-      logBleDiag('v2-endset', `V2 sarja päätetty (0x6C sess=${sessionId}, istunto pysyy lämpimänä)`);
-      return { ok: true, sessionId };
     }
 
     // Deterministic Stop Session (0x61): 17 B [0x61, reqId(4), sessionId(4), bootId(8)]
@@ -3647,11 +3601,9 @@
       pendingRep = { propVel: null, propAcc: null, romCm: null, phaseStartedAt: 0, lastPacketAt: 0 };
       if (currentReps.length > 0) barMovedSinceZero = true;
 
-      let v2EndPromise = null;
-      if (pinProtocolVersion === 2 && dataChar && v2BootId && v2ActiveSessionId > 0 && v2EbState === 2 && (v2SetState >= 2 || v2ActiveSetId > 0)) {
-        // End current set with 0x6C while keeping workout-level 0x60 session warm for 0 ms next set!
-        v2EndPromise = v2EndSetCommand();
-      }
+      // On V2, keep the workout-level 0x60 session running untouched between sets (do NOT send 0x6C, which drops
+      // 0xE4 to state=0x00 waitingForQuality, and do NOT send 0x61, which shuts down the IMU). Rest-period 0xD2
+      // records continue to be ACKed with 0x65 and filtered by !setActive + v2SetStartSeq on the next set.
 
       // Automatically save completed set when user ends the set so next set starts fresh
       if (autoSave && currentReps.length > 0 && !currentSetSaved) {
@@ -3666,7 +3618,6 @@
         stopRestTimer();
       }
       updateHeaderStatus();
-      if (v2EndPromise) await v2EndPromise;
     }
 
     async function toggleSetOnPin() {
@@ -4107,11 +4058,15 @@
         return;
       }
 
-      // 0xE5: V2 AppContext lease reply
+      // 0xE5: V2 AppContext lease reply (note: 0x69 0x03 workoutFg returns leaseMs=0 with flags=0x02)
       if (b0 === 0xE5 && dv.byteLength >= 8) {
         v2DiagPacket('e5', dv);
-        v2Diag.lease = `0x${dv.getUint8(3).toString(16)}/${Math.round(dv.getUint32(4, true) / 1000)}s`;
-        v2NotifyWaiters({ kind: 'e5', ctx: dv.getUint8(2), flags: dv.getUint8(3), leaseMs: dv.getUint32(4, true) });
+        const ctx = dv.getUint8(2);
+        const flags = dv.getUint8(3);
+        const leaseMs = dv.getUint32(4, true);
+        if (ctx === V2_APP_CTX_WORKOUT) v2LastLeaseAt = Date.now();
+        v2Diag.lease = `ctx${ctx}/0x${flags.toString(16)}${leaseMs > 0 ? '/' + Math.round(leaseMs / 1000) + 's' : ''}`;
+        v2NotifyWaiters({ kind: 'e5', ctx, flags, leaseMs });
         return;
       }
 

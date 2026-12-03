@@ -291,7 +291,7 @@ function loadApp(opts = {}) {
       V2_SERVICE_UUID, V2_CHR_CMD_UUID, V2_CHR_CAPS_UUID, V2_CHR_SESSION_UUID, V2_CHR_CALIB_UUID,
       V2_CHR_SET_UUID, V2_CHR_POWER_UUID, V2_CHR_RESULT_UUID, V2_CHR_TRANSFER_UUID, V2_CHR_SAMPLES_UUID,
       v2Crc32, v2EncodeStartSet, v2EncodeStopSet, v2EncodeEndSet, v2EncodeAckResult, v2DiagSummary,
-      v2IsSessionWarm, v2EnsureSessionRunning, v2EndSetCommand, v2StopSetCommand,
+      v2IsSessionWarm, v2EnsureSessionRunning, v2StopSetCommand,
       v2ParseCapabilities, v2ParsePowerStatus, v2ParseSessionStatus, v2ParseCalibrationStatus, v2ParseSetStatus, v2ParseSessionEb,
       v2AssembleFragment, v2ParseResultRecord, onV2Notification, formatBleDiagLogText, copyBleDiagLog,
       get bleDevice() { return bleDevice; },
@@ -2565,7 +2565,7 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   assert.equal(new DataView(cmd61.buffer).getUint32(5, true), 7);
   assert.deepEqual(Array.from(cmd61.slice(9)), Array.from(bootId));
 
-  assert.equal(api.V2_BUILD_TAG, 'v2-r5');
+  assert.equal(api.V2_BUILD_TAG, 'v2-r6');
   assert.equal(api.V2_CHR_RESULT_UUID, 'd8a1fb32-0f18-46ed-a6bd-1d807c8a1153', 'V2_CHR_RESULT_UUID must be d8a1fb32 (0xD2 Results Stream)');
   assert.equal(api.V2_CHR_SAMPLES_UUID, '58e5c291-a7b2-4f17-9289-5e6b21db742e', 'V2_CHR_SAMPLES_UUID must be 58e5c291 (0xD0 Samples Stream)');
   assert.equal(api.V2_CMD_ACK_RESULT, 0x65);
@@ -2855,7 +2855,7 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   assert.equal(noiseAckDv.getUint32(5, true), 3);
   assert.equal(noiseAckDv.getUint32(9, true), 0xAF60DFA4);
 
-  // 6. Stop set -> sends 17-byte 0x6C (endCurrentSet) keeping workout session alive, saves set;
+  // 6. Stop set -> keeps workout session untouched (NO 0x6C, NO 0x61!), saves set;
   //    then explicit v2StopSetCommand sends 17-byte 0x61 with sessionId=7
   writes.length = 0;
   const drainAllTimers = async (promise) => {
@@ -2870,9 +2870,8 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   };
   await drainAllTimers(api.stopSetOnPin(true));
   assert.equal(api.setActive, false);
-  assert.equal(api.v2ActiveSetId, 0);
   assert.equal(api.v2ActiveSessionId, 7, 'stopSetOnPin must keep workout-level 0x60 session alive');
-  assert.ok(writes.some((w) => w.length === 17 && w[0] === 0x6C && w[5] === 7), 'stopSetOnPin must send 0x6C endCurrentSet with sessionId=7');
+  assert.ok(!writes.some((w) => w[0] === 0x6C), 'stopSetOnPin must NOT send 0x6C (drops E4 to state=0x00)');
   assert.ok(!writes.some((w) => w[0] === 0x61), 'stopSetOnPin must NOT send 0x61 Stop Session between sets');
   assert.equal(api.currentSetSaved, true);
 
@@ -3291,8 +3290,8 @@ test('27. V2 r4: 0x64 stale-session cleanup, lastRequestId sync, armed E1/E4 ses
   assert.equal(api.v2EbLastReqId, 27, '0xEB lastRequestId must be primed on connect');
   assert.ok(api.v2ReqId >= 27, 'v2ReqId must sync to >= 0xEB lastRequestId');
   assert.ok(writes.some((w) => w[0] === 0x69 && w[1] === 0x03), 'Connect must send 0x69 0x03 (workoutFg)');
-  assert.equal(api.V2_BUILD_TAG, 'v2-r5');
-  assert.ok(api.v2DiagSummary().includes('ver=v2-r5'), 'SUMMARY must include ver=v2-r5');
+  assert.equal(api.V2_BUILD_TAG, 'v2-r6');
+  assert.ok(api.v2DiagSummary().includes('ver=v2-r6'), 'SUMMARY must include ver=v2-r6');
   assert.ok(api.v2DiagSummary().includes('audio='), 'SUMMARY must include audio diagnostics');
 
   // 2. Start set joins background warm-up (0x64 probe -> 0x61 stale stop sess=3 -> 0x60 mode 0x80 with reqId > 27);
@@ -3365,18 +3364,14 @@ test('27. V2 r4: 0x64 stale-session cleanup, lastRequestId sync, armed E1/E4 ses
   assert.ok(api.bleDiagLog.some((e) => e.kind === 'v2-old-rec'), 'Old-session backlog skip must be logged');
   assert.ok(api.bleDiagLog.some((e) => e.kind === 'v2-tx' && e.msg.startsWith('ack65 ')), 'Outgoing 0x65 ACK hex must be logged');
 
-  // 5. stopSetOnPin sends 0x6C (endCurrentSet) with sessionId=4 (NOT E4 setId=32) keeping workout session alive;
+  // 5. stopSetOnPin leaves 0x60 workout session untouched (NO 0x6C, NO 0x61!) so E4 stays armed;
   //    post-stop draining 0xD2 record (kind=5 terminal while !setActive) is STILL ACKed with 13 B 0x65!
   writes.length = 0;
   await drainAllTimers(api.stopSetOnPin(true));
-  const end6cWrites = writes.filter((w) => w[0] === 0x6C);
-  assert.equal(end6cWrites.length, 1, 'stopSetOnPin must send 1 x 0x6C endCurrentSet between sets');
-  assert.equal(end6cWrites[0].length, 17, '0x6C endCurrentSet must be 17 bytes');
-  assert.equal(new DataView(new Uint8Array(end6cWrites[0]).buffer).getUint32(5, true), 4, '0x6C must pass 0xEB sessionId=4 (NOT E4 setId=32)');
+  assert.equal(writes.filter((w) => w[0] === 0x6C).length, 0, 'stopSetOnPin must NOT send 0x6C between sets');
   assert.equal(writes.filter((w) => w[0] === 0x61).length, 0, 'stopSetOnPin must NOT send 0x61 between sets');
   assert.equal(api.setActive, false);
   assert.equal(api.v2ActiveSessionId, 4, 'Workout-level session must remain warm after stopSetOnPin');
-  assert.ok(api.bleDiagLog.some((e) => e.kind === 'v2-tx' && e.msg.includes('end6c sess=4')));
 
   // Emit kind=5 terminal record AFTER set stopped (!setActive) -> must STILL send 13 B 0x65 ACK
   writes.length = 0;
@@ -3392,15 +3387,15 @@ test('27. V2 r4: 0x64 stale-session cleanup, lastRequestId sync, armed E1/E4 ses
   assert.equal(api.v2Diag.ackSent, 5);
   assert.equal(api.v2Diag.ackErr, 0);
 
-  // 6. Unified copy-log: both #bleDiagCopyBtn and copyBleDiagLog() emit identical text with SUMMARY ver=v2-r5 & ack65=5/0
+  // 6. Unified copy-log: both #bleDiagCopyBtn and copyBleDiagLog() emit identical text with SUMMARY ver=v2-r6 & ack65=5/0
   let clipSettings = '';
   sandbox.navigator.clipboard = { async writeText(txt) { clipSettings = txt; } };
   api.renderVbtSettingsCard();
-  assert.ok(els.get('bleDiagSummary').textContent.includes('v2-r5'), '#bleDiagSummary must display v2-r5');
+  assert.ok(els.get('bleDiagSummary').textContent.includes('v2-r6'), '#bleDiagSummary must display v2-r6');
   await els.get('anaSettingsCard').querySelector('#bleDiagCopyBtn').dispatch('click');
   const directText = api.formatBleDiagLogText();
   assert.equal(clipSettings, directText, '#bleDiagCopyBtn and copyBleDiagLog must produce identical output');
-  assert.ok(clipSettings.includes('SUMMARY ver=v2-r5'), 'Settings Kopioi loki must include SUMMARY ver=v2-r5');
+  assert.ok(clipSettings.includes('SUMMARY ver=v2-r6'), 'Settings Kopioi loki must include SUMMARY ver=v2-r6');
   assert.ok(clipSettings.includes('ack65=5/0'), 'SUMMARY must report ack65=5/0');
   assert.ok(clipSettings.includes('audio='), 'SUMMARY must report audio state');
 
@@ -3634,7 +3629,7 @@ test('28. V2 r4 edge-case guards: retransmitted fragSeq dedup with 0x65 re-ACK, 
   assert.equal(api.v2BootId, null);
 });
 
-test('29. V2 r5: iOS WebKit audio unlock/async playCue/delayed keepWarm, background 0x60 warm-up & join, 0 ms warm Set #1/#2, v2SetStartSeq rest filter, 0x6C per-set, rezero 0x61->0x60 & cold E1=3-before-E4=1', async () => {
+test('29. V2 r6: iOS WebKit audio unlock/async playCue/delayed keepWarm, background 0x60 warm-up, E4>=1 warm guard, 0 ms Set #1/#2 (NO 0x6C), v2SetStartSeq rest filter, E5 leaseMs=0 & rezero 0x61->0x60', async () => {
   const { api, els, sandbox, timers, setNow, advanceMs } = loadApp();
   setNow(1700004000000);
 
@@ -3812,7 +3807,12 @@ test('29. V2 r5: iOS WebKit audio unlock/async playCue/delayed keepWarm, backgro
     const op = bytes[0];
     const dvb = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     if (op === 0x06) queueMicrotask(() => cmdChar.emit([0x86]));
-    else if (op === 0x69) queueMicrotask(() => cmdChar.emit([0xE5, 0x01, bytes[1], 0x03, 0x60, 0xEA, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    else if (op === 0x69) {
+      // Real fw-2.90.8 reply: 0x69 0x03 (workoutFg) returns flags=0x02, leaseMs=0; 0x69 0x01 returns flags=0x03, leaseMs=60000
+      const flags = bytes[1] === 0x03 ? 0x02 : 0x03;
+      const leaseBytes = bytes[1] === 0x03 ? [0, 0, 0, 0] : [0x60, 0xEA, 0, 0];
+      queueMicrotask(() => cmdChar.emit([0xE5, 0x01, bytes[1], flags, ...leaseBytes, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    }
     else if (op === 0x64) queueMicrotask(() => transferChar.emit(makeEB(curEbState, curSess, curLastReq, 0)));
     else if (op === 0x60) {
       const reqId = dvb.getUint32(1, true);
@@ -3840,12 +3840,7 @@ test('29. V2 r5: iOS WebKit audio unlock/async playCue/delayed keepWarm, backgro
         }, 1500);
       }
     } else if (op === 0x6C) {
-      curLastReq = dvb.getUint32(1, true);
-      if (end6cMode === 'e0_09') {
-        queueMicrotask(() => cmdChar.emit([0xE0, 0x6C, 0x09]));
-      } else {
-        queueMicrotask(() => setChar.emit(makeE4(1, 0)));
-      }
+      throw new Error('v2-r6 must NEVER send 0x6C (drops E4 to state=0x00 waitingForQuality)');
     } else if (op === 0x61) {
       curLastReq = dvb.getUint32(1, true);
       curEbState = 8;
@@ -3904,12 +3899,16 @@ test('29. V2 r5: iOS WebKit audio unlock/async playCue/delayed keepWarm, backgro
     return p;
   };
 
-  // B1. Connect triggers background 0x60 warm-up; E1=3 arrives BEFORE E4=1 -> resolves without 6s timeout!
+  // B1. Connect sends 0x69 0x03 (E5 leaseMs=0 flags=0x02) & triggers background 0x60 warm-up;
+  //     E1=3 arrives BEFORE E4=1 -> resolves without 6s stall, and v2IsSessionWarm() requires E4 >= 0x01!
   await api.connectPin();
+  assert.ok(api.v2DiagSummary().includes('lease=ctx3/0x2'), `Expected lease=ctx3/0x2 for E5 leaseMs=0, got ${api.v2DiagSummary()}`);
   assert.ok(api.v2WarmupPromise, 'connectPin must kick off non-blocking background 0x60 warm-up');
   await drainAllTimers(api.v2WarmupPromise);
-  assert.equal(api.v2IsSessionWarm(), true, 'Background warm-up must make session warm (E1=3, EB=2, sid=10) even when E1=3 precedes E4=1');
   assert.equal(api.v2ActiveSessionId, 10);
+  assert.equal(api.v2IsSessionWarm(), false, 'v2IsSessionWarm() must be FALSE while E4 state===0x00 (waitingForQuality)');
+  setChar.emit(makeE4(1, 0)); // Pin arms E4 -> state=0x01
+  assert.equal(api.v2IsSessionWarm(), true, 'v2IsSessionWarm() must become TRUE once E4 >= 0x01 (armed)');
   assert.equal(writes.filter((w) => w[0] === 0x60).length, 1);
 
   // B2. Set #1 starts INSTANTLY (0 ms, 0 new 0x60 writes, synchronous soundReady() inside tap!)
@@ -3926,7 +3925,7 @@ test('29. V2 r5: iOS WebKit audio unlock/async playCue/delayed keepWarm, backgro
   await set1P;
   assert.equal(writes.filter((w) => w[0] === 0x60).length, 0, 'Warm Set #1 must send ZERO 0x60 packets');
 
-  // Record 1 rep (recSeq=1) in Set #1, mark E4 active bout, then stopSetOnPin -> sends 0x6C (tolerates E0 6C 09)
+  // Record 1 rep (recSeq=1) in Set #1, mark E4 active bout, then stopSetOnPin -> NO 0x6C, NO 0x61!
   setChar.emit(makeE4(3, 50));
   resultChar.emit(makeFrag(1, buildRec({ sessId: 10, recSeq: 1, meanVelMmS: 650, romMm: 480 })));
   for (let k = 0; k < 20; k++) await Promise.resolve();
@@ -3934,11 +3933,10 @@ test('29. V2 r5: iOS WebKit audio unlock/async playCue/delayed keepWarm, backgro
   assert.equal(api.v2LastAckedSeq, 1);
 
   writes.length = 0;
-  end6cMode = 'e0_09'; // verify E0 6C 09 is silently tolerated
   await drainAllTimers(api.stopSetOnPin(true));
-  assert.equal(writes.filter((w) => w[0] === 0x6C).length, 1, 'stopSetOnPin must send 0x6C endCurrentSet');
+  assert.equal(writes.filter((w) => w[0] === 0x6C).length, 0, 'stopSetOnPin must NOT send 0x6C (keeps E4 armed)');
   assert.equal(writes.filter((w) => w[0] === 0x61).length, 0, 'stopSetOnPin must NOT kill session with 0x61');
-  assert.equal(api.v2IsSessionWarm(), true, 'Session stays warm during rest');
+  assert.equal(api.v2IsSessionWarm(), true, 'Session stays warm and armed during rest');
 
   // B3. Rest-period stray records (recSeq=2 already arrived during rest; recSeq=3 queued in Pin per EB lastSeq=3)
   writes.length = 0;
@@ -3963,20 +3961,31 @@ test('29. V2 r5: iOS WebKit audio unlock/async playCue/delayed keepWarm, backgro
 
   await drainAllTimers(api.stopSetOnPin(true));
 
-  // B5. Manual rezeroPin() on V2 sends 0x61 (stop session 10) -> 0x60 (fresh session 11)
-  writes.length = 0;
+  // B4b. If E4 ever drops to state=0x00 (waitingForQuality), v2IsSessionWarm() becomes FALSE and startSetOnPin() self-heals via 0x61->0x60!
+  setChar.emit(makeE4(0, 0));
+  assert.equal(api.v2IsSessionWarm(), false, 'E4 state=0x00 must disqualify warm fast-path');
   startOrder = 'e4_before_e1';
+  writes.length = 0;
+  await drainAllTimers(api.startSetOnPin());
+  assert.equal(api.setActive, true);
+  assert.equal(api.v2ActiveSessionId, 11, 'Dropping to E4=0x00 must trigger clean 0x61 -> 0x60 recovery to session 11');
+  assert.ok(writes.some((w) => w[0] === 0x61) && writes.some((w) => w[0] === 0x60), 'Recovery from E4=0x00 must run 0x61 -> 0x60');
+  assert.equal(writes.filter((w) => w[0] === 0x69).length, 0, 'E5 leaseMs=0 must NOT cause spurious 0x69 renewal before 40s');
+  await drainAllTimers(api.stopSetOnPin(true));
+
+  // B5. Manual rezeroPin() on V2 sends 0x61 (stop session 11) -> 0x60 (fresh session 12)
+  writes.length = 0;
   await drainAllTimers(api.rezeroPin());
   const rzStopIdx = writes.findIndex((w) => w[0] === 0x61);
   const rzStartIdx = writes.findIndex((w) => w[0] === 0x60);
   assert.ok(rzStopIdx >= 0 && rzStartIdx > rzStopIdx, 'V2 rezeroPin must send 0x61 -> 0x60');
-  assert.equal(api.v2ActiveSessionId, 11, 'V2 rezeroPin must start fresh session 11');
+  assert.equal(api.v2ActiveSessionId, 12, 'V2 rezeroPin must start fresh session 12');
   assert.equal(api.v2IsSessionWarm(), true);
 
-  // B6. Disconnect sends 0x61 (session 11) + 0x69 0x01
+  // B6. Disconnect sends 0x61 (session 12) + 0x69 0x01
   writes.length = 0;
   await drainAllTimers(api.disconnectPin());
-  assert.ok(writes.some((w) => w[0] === 0x61 && new DataView(new Uint8Array(w).buffer).getUint32(5, true) === 11), 'Disconnect must stop session 11 with 0x61');
+  assert.ok(writes.some((w) => w[0] === 0x61 && new DataView(new Uint8Array(w).buffer).getUint32(5, true) === 12), 'Disconnect must stop session 12 with 0x61');
   assert.ok(writes.some((w) => w[0] === 0x69 && w[1] === 0x01), 'Disconnect must send 0x69 0x01 idleFg');
 });
 
