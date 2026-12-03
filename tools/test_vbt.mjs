@@ -270,16 +270,28 @@ function loadApp(opts = {}) {
       get v2EbState() { return v2EbState; },
       get v2EbSessId() { return v2EbSessId; },
       get v2EbLastReqId() { return v2EbLastReqId; },
+      get v2EbLastSeq() { return v2EbLastSeq; },
+      get v2LastAckedSeq() { return v2LastAckedSeq; },
+      get v2SetStartSeq() { return v2SetStartSeq; },
+      get v2WarmupPromise() { return v2WarmupPromise; },
       get v2ReqId() { return v2ReqId; },
       get v2XferPending() { return v2XferPending; },
       get v2LastSeenSetId() { return v2LastSeenSetId; },
       get v2LateStartUntil() { return v2LateStartUntil; },
       get v2StartingSet() { return v2StartingSet; },
       get v2Diag() { return v2Diag; },
-      V2_BUILD_TAG, V2_CMD_ACK_RESULT, V2_APP_CTX_IDLE, V2_APP_CTX_WORKOUT, V2_START_MODE_FLAGS,
+      get audioCtx() { return audioCtx; },
+      set audioCtx(v) { audioCtx = v; },
+      get audioUnlocked() { return audioUnlocked; },
+      set audioUnlocked(v) { audioUnlocked = v; },
+      get keepWarmOsc() { return keepWarmOsc; },
+      get keepWarmStopTimer() { return keepWarmStopTimer; },
+      ensureAudio, startAudioKeepWarm, stopAudioKeepWarm, playCue, soundReady, soundTargetReached,
+      V2_BUILD_TAG, V2_CMD_ACK_RESULT, V2_CMD_END_SET, V2_APP_CTX_IDLE, V2_APP_CTX_WORKOUT, V2_START_MODE_FLAGS,
       V2_SERVICE_UUID, V2_CHR_CMD_UUID, V2_CHR_CAPS_UUID, V2_CHR_SESSION_UUID, V2_CHR_CALIB_UUID,
       V2_CHR_SET_UUID, V2_CHR_POWER_UUID, V2_CHR_RESULT_UUID, V2_CHR_TRANSFER_UUID, V2_CHR_SAMPLES_UUID,
-      v2Crc32, v2EncodeStartSet, v2EncodeStopSet, v2EncodeAckResult, v2DiagSummary,
+      v2Crc32, v2EncodeStartSet, v2EncodeStopSet, v2EncodeEndSet, v2EncodeAckResult, v2DiagSummary,
+      v2IsSessionWarm, v2EnsureSessionRunning, v2EndSetCommand, v2StopSetCommand,
       v2ParseCapabilities, v2ParsePowerStatus, v2ParseSessionStatus, v2ParseCalibrationStatus, v2ParseSetStatus, v2ParseSessionEb,
       v2AssembleFragment, v2ParseResultRecord, onV2Notification, formatBleDiagLogText, copyBleDiagLog,
       get bleDevice() { return bleDevice; },
@@ -2553,7 +2565,7 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   assert.equal(new DataView(cmd61.buffer).getUint32(5, true), 7);
   assert.deepEqual(Array.from(cmd61.slice(9)), Array.from(bootId));
 
-  assert.equal(api.V2_BUILD_TAG, 'v2-r4');
+  assert.equal(api.V2_BUILD_TAG, 'v2-r5');
   assert.equal(api.V2_CHR_RESULT_UUID, 'd8a1fb32-0f18-46ed-a6bd-1d807c8a1153', 'V2_CHR_RESULT_UUID must be d8a1fb32 (0xD2 Results Stream)');
   assert.equal(api.V2_CHR_SAMPLES_UUID, '58e5c291-a7b2-4f17-9289-5e6b21db742e', 'V2_CHR_SAMPLES_UUID must be 58e5c291 (0xD0 Samples Stream)');
   assert.equal(api.V2_CMD_ACK_RESULT, 0x65);
@@ -2843,17 +2855,9 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   assert.equal(noiseAckDv.getUint32(5, true), 3);
   assert.equal(noiseAckDv.getUint32(9, true), 0xAF60DFA4);
 
-  // 6. Stop set -> sends deterministic 17-byte 0x61 with sessionId=7, saves set
+  // 6. Stop set -> sends 17-byte 0x6C (endCurrentSet) keeping workout session alive, saves set;
+  //    then explicit v2StopSetCommand sends 17-byte 0x61 with sessionId=7
   writes.length = 0;
-  await api.stopSetOnPin(true);
-  await Promise.resolve();
-  assert.equal(api.setActive, false);
-  assert.equal(api.v2ActiveSetId, 0);
-  assert.equal(api.v2ActiveSessionId, 0);
-  assert.ok(writes.some((w) => w.length === 17 && w[0] === 0x61 && w[5] === 7), 'stopSetOnPin must send 0x61 with sessionId=7');
-  assert.equal(api.currentSetSaved, true);
-
-  // 6b. Persistent E0 60 03 (busy) in mode 0x80 -> retries, escalation (0x64, 0x69 0x01), then mode 0x00
   const drainAllTimers = async (promise) => {
     let done = false;
     const p = promise.then(() => { done = true; }, () => { done = true; });
@@ -2864,6 +2868,20 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
     }
     return p;
   };
+  await drainAllTimers(api.stopSetOnPin(true));
+  assert.equal(api.setActive, false);
+  assert.equal(api.v2ActiveSetId, 0);
+  assert.equal(api.v2ActiveSessionId, 7, 'stopSetOnPin must keep workout-level 0x60 session alive');
+  assert.ok(writes.some((w) => w.length === 17 && w[0] === 0x6C && w[5] === 7), 'stopSetOnPin must send 0x6C endCurrentSet with sessionId=7');
+  assert.ok(!writes.some((w) => w[0] === 0x61), 'stopSetOnPin must NOT send 0x61 Stop Session between sets');
+  assert.equal(api.currentSetSaved, true);
+
+  writes.length = 0;
+  await drainAllTimers(api.v2StopSetCommand());
+  assert.equal(api.v2ActiveSessionId, 0);
+  assert.ok(writes.some((w) => w.length === 17 && w[0] === 0x61 && w[5] === 7), 'v2StopSetCommand must send 0x61 with sessionId=7');
+
+  // 6b. Persistent E0 60 03 (busy) in mode 0x80 -> retries, escalation (0x64, 0x69 0x01), then mode 0x00
   startBehavior = 'busy_80';
   writes.length = 0;
   await drainAllTimers(api.startSetOnPin());
@@ -2872,8 +2890,8 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   assert.ok(writes.some((w) => w.length === 1 && w[0] === 0x64), 'Busy escalation must query session status (0x64)');
   assert.ok(writes.some((w) => w.length === 2 && w[0] === 0x69 && w[1] === 0x01), 'Busy escalation must reset app context to idleFg (0x01)');
   assert.ok(writes.some((w) => w[0] === 0x60 && w[5] === 0x00), 'Must try mode 0x00 after persistent busy');
-  await api.stopSetOnPin(true);
-  await Promise.resolve();
+  await drainAllTimers(api.stopSetOnPin(true));
+  await drainAllTimers(api.v2StopSetCommand());
 
   // 6c. Slow start reply (3.5 s zeroing, new sessionId=8, E4 state 0x03) must still start the set
   startBehavior = 'slow_start';
@@ -2881,8 +2899,8 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   assert.equal(api.setActive, true, 'Start reply after 3.5 s must be accepted (wait is 6 s)');
   assert.equal(api.v2ActiveSessionId, 8);
   assert.equal(api.v2ActiveSetId, 8);
-  await api.stopSetOnPin(true);
-  await Promise.resolve();
+  await drainAllTimers(api.stopSetOnPin(true));
+  await drainAllTimers(api.v2StopSetCommand());
 
   // 6d. Session-based backlog filtering: old session (sessionId=7) record is ACKed with 0x65 (drains queue) and NOT counted as a rep in session 9!
   startBehavior = 'session_9';
@@ -2903,8 +2921,7 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   for (let k = 0; k < 20; k++) await Promise.resolve();
   assert.equal(api.currentReps.length, repsBefore + 1, 'Record in active session 9 must count as a rep');
   assert.ok(writes.some((w) => w.length === 13 && w[0] === 0x65 && w[1] === 9 && w[5] === 1), 'Active session record must be ACKed with 13 B 0x65');
-  await api.stopSetOnPin(true);
-  await Promise.resolve();
+  await drainAllTimers(api.stopSetOnPin(true));
 
   // 7. Disconnect -> sends 0x69 0x01 idleFg release
   const drainTimers = async (promise) => {
@@ -3274,16 +3291,16 @@ test('27. V2 r4: 0x64 stale-session cleanup, lastRequestId sync, armed E1/E4 ses
   assert.equal(api.v2EbLastReqId, 27, '0xEB lastRequestId must be primed on connect');
   assert.ok(api.v2ReqId >= 27, 'v2ReqId must sync to >= 0xEB lastRequestId');
   assert.ok(writes.some((w) => w[0] === 0x69 && w[1] === 0x03), 'Connect must send 0x69 0x03 (workoutFg)');
-  assert.equal(api.V2_BUILD_TAG, 'v2-r4');
-  assert.ok(api.v2DiagSummary().includes('ver=v2-r4'), 'SUMMARY must include ver=v2-r4');
+  assert.equal(api.V2_BUILD_TAG, 'v2-r5');
+  assert.ok(api.v2DiagSummary().includes('ver=v2-r5'), 'SUMMARY must include ver=v2-r5');
+  assert.ok(api.v2DiagSummary().includes('audio='), 'SUMMARY must include audio diagnostics');
 
-  // 2. Start set: probes 0x64, detects stale active session (sess=3, state=2), sends 0x61(sess=3) -> terminal state 8,
-  //    then starts mode 0x80 with reqId > lastRequestId; double-tap is locked; armed E1=3/E4=1 activates set with sessionId=4!
+  // 2. Start set joins background warm-up (0x64 probe -> 0x61 stale stop sess=3 -> 0x60 mode 0x80 with reqId > 27);
+  //    double-tap is locked; armed E1=3/E4=1 activates set with sessionId=4 and ONLY 1 x 0x60!
   els.get('exerciseSelect').value = 'Penkkipunnerrus';
   els.get('weightInput').value = '100';
   els.get('targetRepsInput').value = '5';
   els.get('workoutDate').value = '2026-12-02';
-  writes.length = 0;
   const startPromise = api.startSetOnPin();
   await Promise.resolve();
   assert.equal(api.v2StartingSet, true, 'v2StartingSet lock must be active during start flow');
@@ -3301,7 +3318,7 @@ test('27. V2 r4: 0x64 stale-session cleanup, lastRequestId sync, armed E1/E4 ses
   assert.ok(preProbeIdx >= 0 && preStopIdx > preProbeIdx && start60Idx > preStopIdx,
     'Start sequence must be 0x64 probe -> 0x61 stale stop -> 0x60 start');
   assert.equal(new DataView(new Uint8Array(writes[preStopIdx]).buffer).getUint32(5, true), 3, 'Pre-start 0x61 must stop stale sessionId=3');
-  assert.equal(writes.filter((w) => w[0] === 0x60).length, 1, 'Double-tap must not send duplicate 0x60');
+  assert.equal(writes.filter((w) => w[0] === 0x60).length, 1, 'Background warm-up + Start + double-tap must send ONLY 1 x 0x60');
   assert.equal(writes[start60Idx][5], 0x80, 'Primary start mode must be 0x80');
   assert.ok(api.bleDiagLog.some((e) => e.kind === 'v2-tx' && e.msg.includes('start60:0x80')), 'Outgoing 0x60 hex must be logged');
 
@@ -3348,15 +3365,18 @@ test('27. V2 r4: 0x64 stale-session cleanup, lastRequestId sync, armed E1/E4 ses
   assert.ok(api.bleDiagLog.some((e) => e.kind === 'v2-old-rec'), 'Old-session backlog skip must be logged');
   assert.ok(api.bleDiagLog.some((e) => e.kind === 'v2-tx' && e.msg.startsWith('ack65 ')), 'Outgoing 0x65 ACK hex must be logged');
 
-  // 5. Deterministic 0x61 stop sends sessionId=4 (NOT E4 setId=32) and succeeds in 1 write;
+  // 5. stopSetOnPin sends 0x6C (endCurrentSet) with sessionId=4 (NOT E4 setId=32) keeping workout session alive;
   //    post-stop draining 0xD2 record (kind=5 terminal while !setActive) is STILL ACKed with 13 B 0x65!
   writes.length = 0;
   await drainAllTimers(api.stopSetOnPin(true));
-  const stopWrites = writes.filter((w) => w[0] === 0x61);
-  assert.equal(stopWrites.length, 1, 'Deterministic 0x61 must send exactly 1 stop packet');
-  assert.equal(new DataView(new Uint8Array(stopWrites[0]).buffer).getUint32(5, true), 4, '0x61 must pass 0xEB sessionId=4 (NOT E4 setId=32)');
+  const end6cWrites = writes.filter((w) => w[0] === 0x6C);
+  assert.equal(end6cWrites.length, 1, 'stopSetOnPin must send 1 x 0x6C endCurrentSet between sets');
+  assert.equal(end6cWrites[0].length, 17, '0x6C endCurrentSet must be 17 bytes');
+  assert.equal(new DataView(new Uint8Array(end6cWrites[0]).buffer).getUint32(5, true), 4, '0x6C must pass 0xEB sessionId=4 (NOT E4 setId=32)');
+  assert.equal(writes.filter((w) => w[0] === 0x61).length, 0, 'stopSetOnPin must NOT send 0x61 between sets');
   assert.equal(api.setActive, false);
-  assert.ok(api.bleDiagLog.some((e) => e.kind === 'v2-tx' && e.msg.includes('stop61 sess=4')));
+  assert.equal(api.v2ActiveSessionId, 4, 'Workout-level session must remain warm after stopSetOnPin');
+  assert.ok(api.bleDiagLog.some((e) => e.kind === 'v2-tx' && e.msg.includes('end6c sess=4')));
 
   // Emit kind=5 terminal record AFTER set stopped (!setActive) -> must STILL send 13 B 0x65 ACK
   writes.length = 0;
@@ -3372,20 +3392,24 @@ test('27. V2 r4: 0x64 stale-session cleanup, lastRequestId sync, armed E1/E4 ses
   assert.equal(api.v2Diag.ackSent, 5);
   assert.equal(api.v2Diag.ackErr, 0);
 
-  // 6. Unified copy-log: both #bleDiagCopyBtn and copyBleDiagLog() emit identical text with SUMMARY ver=v2-r4 & ack65=5/0
+  // 6. Unified copy-log: both #bleDiagCopyBtn and copyBleDiagLog() emit identical text with SUMMARY ver=v2-r5 & ack65=5/0
   let clipSettings = '';
   sandbox.navigator.clipboard = { async writeText(txt) { clipSettings = txt; } };
   api.renderVbtSettingsCard();
-  assert.ok(els.get('bleDiagSummary').textContent.includes('v2-r4'), '#bleDiagSummary must display v2-r4');
+  assert.ok(els.get('bleDiagSummary').textContent.includes('v2-r5'), '#bleDiagSummary must display v2-r5');
   await els.get('anaSettingsCard').querySelector('#bleDiagCopyBtn').dispatch('click');
   const directText = api.formatBleDiagLogText();
   assert.equal(clipSettings, directText, '#bleDiagCopyBtn and copyBleDiagLog must produce identical output');
-  assert.ok(clipSettings.includes('SUMMARY ver=v2-r4'), 'Settings Kopioi loki must include SUMMARY ver=v2-r4');
+  assert.ok(clipSettings.includes('SUMMARY ver=v2-r5'), 'Settings Kopioi loki must include SUMMARY ver=v2-r5');
   assert.ok(clipSettings.includes('ack65=5/0'), 'SUMMARY must report ack65=5/0');
+  assert.ok(clipSettings.includes('audio='), 'SUMMARY must report audio state');
 
-  // 7. Disconnect sends 0x69 0x01 (idleFg) and resets all V2 runtime state cleanly
+  // 7. Disconnect sends 0x61 (Stop Session sess=4) + 0x69 0x01 (idleFg) and resets all V2 runtime state cleanly
   writes.length = 0;
   await drainAllTimers(api.disconnectPin());
+  const discStop61 = writes.filter((w) => w[0] === 0x61);
+  assert.equal(discStop61.length, 1, 'Disconnect must send deterministic 0x61 Stop Session');
+  assert.equal(new DataView(new Uint8Array(discStop61[0]).buffer).getUint32(5, true), 4, 'Disconnect 0x61 must stop sessionId=4');
   assert.ok(writes.some((w) => w[0] === 0x69 && w[1] === 0x01), 'Disconnect must send 0x69 0x01 (idleFg)');
   assert.equal(api.v2BootId, null);
   assert.equal(api.v2ActiveSetId, 0);
@@ -3583,12 +3607,11 @@ test('28. V2 r4 edge-case guards: retransmitted fragSeq dedup with 0x65 re-ACK, 
   assert.equal(api.v2Diag.ackErr, 1, 'E0 65 non-zero status must increment v2Diag.ackErr');
   assert.ok(api.v2DiagSummary().includes('ack65=2/1'));
 
-  // 3. E0 61 09 rejection resolves stop cleanly and clears active session/set state
+  // 3. E0 61 09 rejection on v2StopSetCommand resolves cleanly and clears active session/set state
   stopMode = 'e0_reject';
   writes.length = 0;
-  await drainAllTimers(api.stopSetOnPin(true));
+  await drainAllTimers(api.v2StopSetCommand());
   assert.equal(writes.filter((w) => w[0] === 0x61).length, 1);
-  assert.equal(api.setActive, false);
   assert.equal(api.v2ActiveSessionId, 0);
   assert.ok(api.bleDiagLog.some((e) => e.kind === 'v2-stop-err' && e.msg.includes('E0 61 09')));
 
@@ -3596,8 +3619,7 @@ test('28. V2 r4 edge-case guards: retransmitted fragSeq dedup with 0x65 re-ACK, 
   await drainAllTimers(api.startSetOnPin());
   assert.equal(api.setActive, true);
   stopMode = 'write_err';
-  await drainAllTimers(api.stopSetOnPin(true));
-  assert.equal(api.setActive, false);
+  await drainAllTimers(api.v2StopSetCommand());
   assert.equal(api.v2ActiveSessionId, 0);
   assert.ok(api.bleDiagLog.some((e) => e.kind === 'v2-stop-err' && e.msg.includes('kirjoitusvirhe')));
 
@@ -3605,11 +3627,357 @@ test('28. V2 r4 edge-case guards: retransmitted fragSeq dedup with 0x65 re-ACK, 
   await drainAllTimers(api.startSetOnPin());
   assert.equal(api.setActive, true);
   stopMode = 'disconnect_mid_stop';
-  await drainAllTimers(api.stopSetOnPin(true));
+  await drainAllTimers(api.v2StopSetCommand());
   assert.equal(api.setActive, false);
   assert.equal(api.dataChar, null);
   assert.equal(api.v2ActiveSessionId, 0);
   assert.equal(api.v2BootId, null);
+});
+
+test('29. V2 r5: iOS WebKit audio unlock/async playCue/delayed keepWarm, background 0x60 warm-up & join, 0 ms warm Set #1/#2, v2SetStartSeq rest filter, 0x6C per-set, rezero 0x61->0x60 & cold E1=3-before-E4=1', async () => {
+  const { api, els, sandbox, timers, setNow, advanceMs } = loadApp();
+  setNow(1700004000000);
+
+  // --- Part A: iOS WebKit / Bluefy AudioContext mock (starts 'suspended', async resume, interrupted recovery) ---
+  let silentUnlockStarts = 0;
+  let resumeCalls = 0;
+  let scheduledNotes = [];
+  let resumeResolvers = [];
+  let fakeTime = 0.0;
+  class MockWebKitAudioContext {
+    constructor() {
+      this.state = 'suspended';
+      this.destination = { _dest: true };
+    }
+    get currentTime() { return fakeTime; }
+    resume() {
+      resumeCalls++;
+      return new Promise((resolve) => {
+        resumeResolvers.push(() => {
+          this.state = 'running';
+          fakeTime = 1.25;
+          resolve();
+        });
+      });
+    }
+    createBuffer(ch, len, sr) { return { ch, len, sr }; }
+    createBufferSource() {
+      return {
+        buffer: null,
+        connect() {},
+        start() { silentUnlockStarts++; }
+      };
+    }
+    createOscillator() {
+      const osc = {
+        type: 'sine',
+        frequency: { value: 440, setValueAtTime(v, t) { osc._freq = v; osc._startAt = t; } },
+        connect() {},
+        disconnect() {},
+        start(t) { if (t !== undefined) scheduledNotes.push({ freq: osc._freq, startAt: t }); },
+        stop() {}
+      };
+      return osc;
+    }
+    createGain() {
+      return {
+        gain: { value: 1, setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} },
+        connect() {},
+        disconnect() {}
+      };
+    }
+  }
+  sandbox.window.AudioContext = MockWebKitAudioContext;
+  sandbox.AudioContext = MockWebKitAudioContext;
+
+  // A1. ensureAudio() plays 1-sample silent buffer synchronously EVEN while state==='suspended' (iOS WebKit unlock!)
+  api.ensureAudio();
+  assert.ok(api.audioCtx instanceof MockWebKitAudioContext);
+  assert.equal(api.audioCtx.state, 'suspended');
+  assert.equal(silentUnlockStarts, 1, 'ensureAudio must play 1-sample silent buffer synchronously even while suspended');
+  assert.equal(api.audioUnlocked, false, 'audioUnlocked stays false until resume transitions state to running');
+  assert.equal(resumeCalls, 1);
+
+  // A2. playCue() while suspended must NOT schedule at stale currentTime=0; schedules AFTER resume resolves with fresh currentTime=1.25!
+  scheduledNotes.length = 0;
+  api.soundReady();
+  assert.equal(scheduledNotes.length, 0, 'playCue must wait for resume() before scheduling oscillators');
+  while (resumeResolvers.length) resumeResolvers.shift()();
+  for (let k = 0; k < 10; k++) await Promise.resolve();
+  assert.equal(api.audioUnlocked, true, 'audioUnlocked must become true once resume finishes');
+  assert.ok(scheduledNotes.length >= 2, 'soundReady oscillators must schedule after resume() resolves');
+  assert.ok(scheduledNotes[0].startAt >= 1.25, `Oscillator must use post-resume currentTime (>=1.25), got ${scheduledNotes[0].startAt}`);
+
+  // A3. startAudioKeepWarm() recovers when iOS moves AudioContext to 'interrupted'
+  api.startAudioKeepWarm();
+  const firstKeepOsc = api.keepWarmOsc;
+  assert.ok(firstKeepOsc, 'keepWarmOsc created');
+  api.audioCtx.state = 'interrupted';
+  api.startAudioKeepWarm();
+  assert.notEqual(api.keepWarmOsc, firstKeepOsc, 'startAudioKeepWarm must recreate keepWarmOsc after interrupted state');
+  while (resumeResolvers.length) resumeResolvers.shift()();
+  for (let k = 0; k < 5; k++) await Promise.resolve();
+  assert.equal(api.audioCtx.state, 'running');
+  assert.ok(api.v2DiagSummary().includes('audio=running/u1/s1'), `SUMMARY must contain audio=running/u1/s1, got ${api.v2DiagSummary()}`);
+
+  // A4. Delayed stopAudioKeepWarm(700) keeps keepWarmOsc alive during fanfare & is cancelled if new set starts
+  api.stopAudioKeepWarm(700);
+  assert.ok(api.keepWarmOsc, 'Delayed stopAudioKeepWarm(700) must keep oscillator alive during 530ms fanfare');
+  assert.ok(api.keepWarmStopTimer, 'Delayed stop timer must be scheduled');
+  api.startAudioKeepWarm();
+  assert.equal(api.keepWarmStopTimer, null, 'Starting new set must cancel pending delayed keepWarm stop');
+  assert.ok(api.keepWarmOsc);
+
+  // --- Part B: Workout-level 0x60 warm-up, deduplicated join, 0 ms warm Set #1/#2, v2SetStartSeq, 0x6C, rezero 0x61->0x60 & cold E1=3-before-E4=1 ---
+  const bootId = new Uint8Array([0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87, 0x98]);
+  const makeChar = (initialBytes = null, onWrite = null) => {
+    const listeners = [];
+    return {
+      _listeners: listeners,
+      addEventListener(type, fn) { if (type === 'characteristicvaluechanged') listeners.push(fn); },
+      removeEventListener(type, fn) { const i = listeners.indexOf(fn); if (i >= 0) listeners.splice(i, 1); },
+      async startNotifications() {},
+      async readValue() {
+        const b = initialBytes ? new Uint8Array(initialBytes) : new Uint8Array(0);
+        return new DataView(b.buffer);
+      },
+      async writeValueWithResponse(val) { if (onWrite) await onWrite(new Uint8Array(val)); },
+      emit(bytes) {
+        const dv = bytes instanceof DataView ? bytes : new DataView(new Uint8Array(bytes).buffer);
+        listeners.slice().forEach((fn) => fn({ target: { value: dv } }));
+      }
+    };
+  };
+  function buildRec({ kind = 2, flags = 1, sessId = 10, recSeq = 1, meanVelMmS = 650, romMm = 480, phase = 1, subKind = 1 }) {
+    const rec = new Uint8Array(128);
+    const dv = new DataView(rec.buffer);
+    rec[0] = 0x47; rec[1] = 0x50; rec[2] = 0x56; rec[3] = 0x32;
+    rec[4] = 2; rec[5] = kind;
+    dv.setUint16(6, flags, true);
+    rec.set(bootId, 8);
+    dv.setUint32(0x10, sessId, true);
+    dv.setUint32(0x14, recSeq, true);
+    dv.setUint32(0x20, 1, true);
+    dv.setUint32(0x24, recSeq, true);
+    dv.setUint32(0x30, 1_000_000, true);
+    dv.setUint32(0x38, 1_600_000, true);
+    dv.setFloat32(0x40, meanVelMmS, true);
+    dv.setFloat32(0x48, romMm, true);
+    dv.setFloat32(0x4C, meanVelMmS + 20, true);
+    dv.setFloat32(0x68, 2000, true);
+    rec[0x5C] = phase; rec[0x5E] = subKind;
+    dv.setUint32(124, api.v2Crc32(rec, 124), true);
+    return rec;
+  }
+  function makeFrag(seq, rec128) {
+    const f = new Uint8Array(8 + 128);
+    const dv = new DataView(f.buffer);
+    f[0] = 0xD2; f[1] = 0x02;
+    dv.setUint32(2, seq, true);
+    dv.setUint16(6, 0, true);
+    f.set(rec128, 8);
+    return new DataView(f.buffer);
+  }
+  function makeE1(state) {
+    const b = new Uint8Array(20);
+    b[0] = 0xE1; b[1] = 0x02; b[4] = state; b[17] = 2;
+    return b;
+  }
+  function makeE4(state, setId = 0) {
+    const b = new Uint8Array(20);
+    const dv = new DataView(b.buffer);
+    b[0] = 0xE4; b[1] = 0x01; b[2] = state; dv.setUint32(4, setId, true);
+    return b;
+  }
+  function makeEB(state, sessId, lastReqId, lastSeq = 0) {
+    const b = new Uint8Array(20);
+    const dv = new DataView(b.buffer);
+    b[0] = 0xEB; b[1] = 0x02; b[2] = state;
+    dv.setUint32(4, sessId, true);
+    dv.setUint32(8, lastReqId, true);
+    dv.setUint32(12, lastSeq, true);
+    return b;
+  }
+
+  let nextSess = 10;
+  let curSess = 0;
+  let curEbState = 0;
+  let curLastReq = 0;
+  let startOrder = 'e1_before_e4'; // Test E1=3 arriving BEFORE E4=1 (no 6s stall!)
+  let end6cMode = 'ok';
+  const writes = [];
+  let cmdChar, sessChar, setChar, resultChar, transferChar;
+  cmdChar = makeChar(null, async (bytes) => {
+    writes.push(Array.from(bytes));
+    const op = bytes[0];
+    const dvb = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (op === 0x06) queueMicrotask(() => cmdChar.emit([0x86]));
+    else if (op === 0x69) queueMicrotask(() => cmdChar.emit([0xE5, 0x01, bytes[1], 0x03, 0x60, 0xEA, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    else if (op === 0x64) queueMicrotask(() => transferChar.emit(makeEB(curEbState, curSess, curLastReq, 0)));
+    else if (op === 0x60) {
+      const reqId = dvb.getUint32(1, true);
+      curLastReq = reqId;
+      curSess = nextSess++;
+      curEbState = 1;
+      sandbox.setTimeout(() => {
+        transferChar.emit(makeEB(1, curSess, reqId, 0));
+        sessChar.emit(makeE1(1));
+      }, 80);
+      sandbox.setTimeout(() => sessChar.emit(makeE1(2)), 500);
+      if (startOrder === 'e1_before_e4') {
+        // E1=3 arrives BEFORE E4=1! Must resolve immediately on E1=3 (NOT stall for 6000ms timeout!)
+        sandbox.setTimeout(() => {
+          curEbState = 2;
+          transferChar.emit(makeEB(2, curSess, reqId, 0));
+          sessChar.emit(makeE1(3));
+        }, 1200);
+      } else {
+        sandbox.setTimeout(() => setChar.emit(makeE4(1, 0)), 1000);
+        sandbox.setTimeout(() => {
+          curEbState = 2;
+          transferChar.emit(makeEB(2, curSess, reqId, 0));
+          sessChar.emit(makeE1(3));
+        }, 1500);
+      }
+    } else if (op === 0x6C) {
+      curLastReq = dvb.getUint32(1, true);
+      if (end6cMode === 'e0_09') {
+        queueMicrotask(() => cmdChar.emit([0xE0, 0x6C, 0x09]));
+      } else {
+        queueMicrotask(() => setChar.emit(makeE4(1, 0)));
+      }
+    } else if (op === 0x61) {
+      curLastReq = dvb.getUint32(1, true);
+      curEbState = 8;
+      queueMicrotask(() => {
+        transferChar.emit(makeEB(8, curSess, curLastReq, 0));
+        setChar.emit(makeE4(0, 0));
+        sessChar.emit(makeE1(0));
+      });
+    }
+  });
+  sessChar = makeChar(makeE1(0));
+  setChar = makeChar(makeE4(0, 0));
+  resultChar = makeChar();
+  transferChar = makeChar(makeEB(0, 0, 0, 0));
+  const capsBytes = new Uint8Array([0xEA, 0x02, 0x02, 0x08, ...bootId, 0xFF, 0x03, 0, 0, 2, 1, 2, 2]);
+  const calibBytes = new Uint8Array([0xE2, 0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 3, 0, 0]);
+  const powerBytes = new Uint8Array([0xEC, 0x01, 0x11, 0x55, 0xF1, 0x0E, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  const charMap = new Map([
+    [api.V2_CHR_CMD_UUID, cmdChar],
+    [api.V2_CHR_CAPS_UUID, makeChar(capsBytes)],
+    [api.V2_CHR_SESSION_UUID, sessChar],
+    [api.V2_CHR_CALIB_UUID, makeChar(calibBytes)],
+    [api.V2_CHR_SET_UUID, setChar],
+    [api.V2_CHR_POWER_UUID, makeChar(powerBytes)],
+    [api.V2_CHR_RESULT_UUID, resultChar],
+    [api.V2_CHR_TRANSFER_UUID, transferChar]
+  ]);
+  const mockDev = {
+    name: 'GPATH_Sensor',
+    addEventListener() {},
+    removeEventListener() {},
+    gatt: {
+      connected: false,
+      async connect() {
+        this.connected = true;
+        return {
+          async getPrimaryService(u) {
+            if (u !== api.V2_SERVICE_UUID) { const e = new Error('NotFound'); e.name = 'NotFoundError'; throw e; }
+            return { async getCharacteristic(c) { if (!charMap.has(c)) throw new Error('NotFound'); return charMap.get(c); } };
+          }
+        };
+      },
+      disconnect() { this.connected = false; }
+    }
+  };
+  sandbox.navigator.bluetooth = { async requestDevice() { return mockDev; } };
+
+  const drainAllTimers = async (promise) => {
+    let done = false;
+    const p = promise.then(() => { done = true; }, () => { done = true; });
+    for (let i = 0; i < 400 && !done; i++) {
+      for (let k = 0; k < 30; k++) await Promise.resolve();
+      const pending = timers.filter((t) => !t.cleared).sort((a, b) => a.ms - b.ms);
+      if (pending.length) { pending[0].cleared = true; pending[0].fn(); }
+    }
+    return p;
+  };
+
+  // B1. Connect triggers background 0x60 warm-up; E1=3 arrives BEFORE E4=1 -> resolves without 6s timeout!
+  await api.connectPin();
+  assert.ok(api.v2WarmupPromise, 'connectPin must kick off non-blocking background 0x60 warm-up');
+  await drainAllTimers(api.v2WarmupPromise);
+  assert.equal(api.v2IsSessionWarm(), true, 'Background warm-up must make session warm (E1=3, EB=2, sid=10) even when E1=3 precedes E4=1');
+  assert.equal(api.v2ActiveSessionId, 10);
+  assert.equal(writes.filter((w) => w[0] === 0x60).length, 1);
+
+  // B2. Set #1 starts INSTANTLY (0 ms, 0 new 0x60 writes, synchronous soundReady() inside tap!)
+  els.get('exerciseSelect').value = 'Penkkipunnerrus';
+  els.get('weightInput').value = '100';
+  els.get('targetRepsInput').value = '5';
+  els.get('workoutDate').value = '2026-12-03';
+  writes.length = 0;
+  scheduledNotes.length = 0;
+  const set1P = api.startSetOnPin();
+  // Synchronous check BEFORE any await/timer: setActive is ALREADY true and soundReady already fired!
+  assert.equal(api.setActive, true, 'Warm Set #1 must activate SYNCHRONOUSLY (0 ms wait!)');
+  assert.ok(scheduledNotes.length >= 2, 'Warm Set #1 must play soundReady() synchronously inside user gesture');
+  await set1P;
+  assert.equal(writes.filter((w) => w[0] === 0x60).length, 0, 'Warm Set #1 must send ZERO 0x60 packets');
+
+  // Record 1 rep (recSeq=1) in Set #1, mark E4 active bout, then stopSetOnPin -> sends 0x6C (tolerates E0 6C 09)
+  setChar.emit(makeE4(3, 50));
+  resultChar.emit(makeFrag(1, buildRec({ sessId: 10, recSeq: 1, meanVelMmS: 650, romMm: 480 })));
+  for (let k = 0; k < 20; k++) await Promise.resolve();
+  assert.equal(api.currentReps.length, 1);
+  assert.equal(api.v2LastAckedSeq, 1);
+
+  writes.length = 0;
+  end6cMode = 'e0_09'; // verify E0 6C 09 is silently tolerated
+  await drainAllTimers(api.stopSetOnPin(true));
+  assert.equal(writes.filter((w) => w[0] === 0x6C).length, 1, 'stopSetOnPin must send 0x6C endCurrentSet');
+  assert.equal(writes.filter((w) => w[0] === 0x61).length, 0, 'stopSetOnPin must NOT kill session with 0x61');
+  assert.equal(api.v2IsSessionWarm(), true, 'Session stays warm during rest');
+
+  // B3. Rest-period stray records (recSeq=2 already arrived during rest; recSeq=3 queued in Pin per EB lastSeq=3)
+  writes.length = 0;
+  resultChar.emit(makeFrag(2, buildRec({ sessId: 10, recSeq: 2, meanVelMmS: 500, romMm: 400 })));
+  transferChar.emit(makeEB(2, 10, curLastReq, 3)); // Pin already has stray recSeq=3 queued
+  for (let k = 0; k < 20; k++) await Promise.resolve();
+  assert.equal(writes.filter((w) => w[0] === 0x65).length, 1, 'Rest-period stray record must still be ACKed with 0x65');
+
+  // B4. Set #2 starts INSTANTLY (0 ms), snapshots v2SetStartSeq=3 -> late-arriving recSeq=3 is ACKed & skipped, recSeq=4 counts as Rep #1!
+  writes.length = 0;
+  await api.startSetOnPin();
+  assert.equal(api.setActive, true);
+  assert.equal(api.v2SetStartSeq, 3, 'v2SetStartSeq must snapshot max(v2EbLastSeq=3, v2LastAckedSeq=2) = 3');
+  assert.equal(writes.filter((w) => w[0] === 0x60).length, 0, 'Warm Set #2 must send ZERO 0x60 packets');
+
+  resultChar.emit(makeFrag(3, buildRec({ sessId: 10, recSeq: 3, meanVelMmS: 520, romMm: 420 })));
+  resultChar.emit(makeFrag(4, buildRec({ sessId: 10, recSeq: 4, meanVelMmS: 680, romMm: 490 })));
+  for (let k = 0; k < 30; k++) await Promise.resolve();
+  assert.equal(writes.filter((w) => w[0] === 0x65).length, 2, 'Both rest-period recSeq=3 and live recSeq=4 must be ACKed with 0x65');
+  assert.equal(api.currentReps.length, 1, 'Rest-period stray recSeq=3 (<= v2SetStartSeq=3) must NOT count as a rep in Set #2');
+  assert.ok(Math.abs(api.currentReps[0].meanVelocity - 0.68) < 0.001, 'Live recSeq=4 (> 3) must be recorded as Set #2 Rep #1');
+
+  await drainAllTimers(api.stopSetOnPin(true));
+
+  // B5. Manual rezeroPin() on V2 sends 0x61 (stop session 10) -> 0x60 (fresh session 11)
+  writes.length = 0;
+  startOrder = 'e4_before_e1';
+  await drainAllTimers(api.rezeroPin());
+  const rzStopIdx = writes.findIndex((w) => w[0] === 0x61);
+  const rzStartIdx = writes.findIndex((w) => w[0] === 0x60);
+  assert.ok(rzStopIdx >= 0 && rzStartIdx > rzStopIdx, 'V2 rezeroPin must send 0x61 -> 0x60');
+  assert.equal(api.v2ActiveSessionId, 11, 'V2 rezeroPin must start fresh session 11');
+  assert.equal(api.v2IsSessionWarm(), true);
+
+  // B6. Disconnect sends 0x61 (session 11) + 0x69 0x01
+  writes.length = 0;
+  await drainAllTimers(api.disconnectPin());
+  assert.ok(writes.some((w) => w[0] === 0x61 && new DataView(new Uint8Array(w).buffer).getUint32(5, true) === 11), 'Disconnect must stop session 11 with 0x61');
+  assert.ok(writes.some((w) => w[0] === 0x69 && w[1] === 0x01), 'Disconnect must send 0x69 0x01 idleFg');
 });
 
 let failed = 0;

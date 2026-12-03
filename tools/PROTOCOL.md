@@ -77,9 +77,11 @@ Standard services also present: `0x180a` (Device Info: `0x2a24` `"Gpath Pin"`, `
 ### V2 Session Status (`0xEB`, 20 B) & Lifecycle
 
 - `0xEB[2]` states: `0=idle`, `1=starting`, `2=running`, `3=pausing`, `4=paused`, `5=resuming`, `6=stopping`, `7=draining`, `8=complete`, `9=incomplete`, `10=aborted`.
-- **Pre-start**: Send `0x64` → sync `requestId > 0xEB[8..11]` → if `sessionId != 0 && state in 1..7`, send `0x61(reqId, sessionId, bootId)` and wait for terminal state `{0, 8, 9, 10}`.
-- **Start**: Send `0x60(reqId, 0x80, bootId)` → `0xEB` confirms `lastRequestId == reqId && sessionId != 0`; `0xE1` zeroes `0→1→2→3` (~3.9 s) and `0xE4` arms (`0→1`). Inside an active session, the Pin auto-segments movement bouts into `0xE4` `setId`s (`state` `2=candidate`, `3=active`, `4=ending`).
-- **Stop & Drain**: Send `0x61(reqId, sessionId, bootId)` → continue ACKing every incoming `0xD2` record (through `kind=5` `terminal`) with 13 B `0x65`.
+- **Workout-level session (`0x60` once per workout)**:
+  - **Pre-start**: Send `0x64` (skipped if a fresh `<5 s` idle/terminal `0xEB` is already known) → sync `requestId > 0xEB[8..11]` → if `sessionId != 0 && state in 1..7`, send `0x61(reqId, sessionId, bootId)` and wait for terminal state `{0, 8, 9, 10}`.
+  - **Warm-up / Start**: On connect (`openV2GattSession`), kick off a background `0x60(reqId, 0x80, bootId)` warm-up so the Pin's one-time ~3.7 s IMU settle (`0xE1: 0→1→2→3`, `0xE4: 0→1 armed`, `0xEB: 1→2 running`) completes while the user sets up. If the user taps Start while warm-up is still in flight, join the same promise (never send a duplicate `0x60`). Once warm (`sessionId > 0 && E1 == 3 && EB == 2`), starting Set #1..N is **instant (0 ms)** after snapshotting `v2SetStartSeq = max(eb.lastSeq, lastAckedSeq)` to filter any rest-period stray `0xD2` records (still ACKed with `0x65`).
+  - **Between sets (`0x6C`)**: Inside an active workout session, ending a set sends **`0x6C(reqId, sessionId, bootId)`** (`endCurrentSet`, when `E4 state >= 2` or `activeSetId > 0`) instead of `0x61`, keeping the IMU continuously warm (`E1 == 3`, `EB == 2`) for instant 0 ms next-set starts.
+  - **Finish Workout / Disconnect / Manual Re-zero (`0x61`)**: Send **`0x61(reqId, sessionId, bootId)`** only when ending the workout (`finishWorkout` / `disconnectPin`, followed by `0x69 0x01`) or manually re-zeroing (`rezeroPin`: `0x61` → `0x60`). Continue ACKing every incoming `0xD2` record (through `kind=5` `terminal`) with 13 B `0x65`.
 
 ### V2 Live Rep Results (`0xD2` on `d8a1fb32-...`, 128 bytes reassembled `GPV2`)
 

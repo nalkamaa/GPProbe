@@ -1320,7 +1320,7 @@
     const V2_RESULT_MAGIC      = 0xD2;
     const V2_RESULT_VERSION    = 0x02;
     const V2_RESULT_SIZE       = 128;
-    const V2_BUILD_TAG         = 'v2-r4';
+    const V2_BUILD_TAG         = 'v2-r5';
 
     // --- Storage Keys ---
     const KEY_EXERCISES = 'gpath_exercises_v1';
@@ -1366,10 +1366,19 @@
     let v2EbState = 0;           // 0xEB[2] session state (0=idle..10=aborted)
     let v2EbSessId = 0;          // 0xEB[4..7] sessionId
     let v2EbLastReqId = 0;       // 0xEB[8..11] lastRequestId
+    let v2EbLastSeq = 0;         // 0xEB[12..15] lastSeq
+    let v2EbUpdatedAt = 0;       // timestamp of last 0xEB packet
     let v2EbFlags = 0;           // 0xEB[18] flags
     let v2XferPending = null;    // 0xEB[16..17] resultCount
+    let v2LastAckedSeq = 0;      // highest 0xD2 recSeq ACKed in current v2ActiveSessionId
+    let v2SetStartSeq = 0;       // floor recSeq snapshotted when starting a set on a warm session
+    let v2WarmupPromise = null;  // shared in-flight 0x60 warm-up / start promise
+    let v2WarmupGen = 0;         // invalidated on disconnect/rezero so stale warmups cannot leak
     let v2StartReqId = 0;
     let v2StaleSetIdAtStart = 0;
+    function v2IsSessionWarm() {
+      return Boolean(dataChar && pinProtocolVersion === 2 && v2ActiveSessionId > 0 && v2SessionState === 0x03 && v2EbState === 2);
+    }
     function v2MarkSetStarted() {
       clearZeroTimer();
       v2StartingSet = false;
@@ -1409,6 +1418,7 @@
       const kinds = Object.entries(d.d2.kinds).map(([k, n]) => `k${k}:${n}`).join('/');
       parts.push(`d2=${d.d2.frag}f/${d.d2.rec}r${kinds ? '(' + kinds + ')' : ''}${d.d2.bad ? '/' + d.d2.bad + 'crc' : ''}${d.d2.badHdr ? '/hdr:' + d.d2.lastBadHdr : ''}`);
       parts.push(`ack65=${d.ackSent}/${d.ackErr}err`);
+      parts.push(`audio=${audioCtx ? audioCtx.state : 'none'}/u${audioUnlocked ? 1 : 0}/s${soundEnabled ? 1 : 0}`);
       if (v2ActiveSessionId > 0) parts.push('sid=' + v2ActiveSessionId);
       if (v2XferPending !== null) parts.push('jono=' + v2XferPending);
       if (d.xfer) parts.push('xfer=' + d.xfer);
@@ -1472,6 +1482,7 @@
     let activeSetMeta = null;
     let keepWarmOsc = null;
     let keepWarmGain = null;
+    let keepWarmStopTimer = null;
     let resumeSetAfterReconnect = false;
     let resumeSetDisconnectedAt = 0;
     let rezeroNoticeTimer = null;
@@ -1671,16 +1682,21 @@
         }
         if (audioCtx) {
           if (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted') {
-            audioCtx.resume().catch(() => {});
+            Promise.resolve(audioCtx.resume()).then(() => {
+              if (audioCtx && audioCtx.state === 'running') audioUnlocked = true;
+            }).catch(() => {});
           }
-          if (!audioUnlocked && audioCtx.state === 'running') {
-            // Play 1-sample silent buffer once to unlock WebKit AudioContext
-            const buf = audioCtx.createBuffer(1, 1, 22050);
-            const src = audioCtx.createBufferSource();
-            src.buffer = buf;
-            src.connect(audioCtx.destination);
-            if (src.start) src.start(0);
-            audioUnlocked = true;
+          // Always play 1-sample silent buffer synchronously on user gesture (even while 'suspended')
+          // so iOS WebKit / Bluefy unlocks the AudioContext before any async BLE awaits.
+          if (!audioUnlocked) {
+            try {
+              const buf = audioCtx.createBuffer(1, 1, 22050);
+              const src = audioCtx.createBufferSource();
+              src.buffer = buf;
+              src.connect(audioCtx.destination);
+              if (src.start) src.start(0);
+            } catch {}
+            if (audioCtx.state === 'running') audioUnlocked = true;
           }
         }
       } catch {}
@@ -1688,8 +1704,18 @@
 
     // Keep Web Audio graph warm during active sets so Bluetooth A2DP never clips short beeps
     function startAudioKeepWarm() {
+      if (keepWarmStopTimer) {
+        clearTimeout(keepWarmStopTimer);
+        keepWarmStopTimer = null;
+      }
       ensureAudio();
-      if (!audioCtx || keepWarmOsc) return;
+      if (!audioCtx) return;
+      if (keepWarmOsc) {
+        if (audioCtx.state === 'running') return;
+        // Context was suspended/interrupted (e.g. iOS BLE modal): resume and recreate keep-warm oscillator
+        stopAudioKeepWarm(0);
+        try { Promise.resolve(audioCtx.resume()).catch(() => {}); } catch {}
+      }
       try {
         keepWarmOsc = audioCtx.createOscillator();
         keepWarmGain = audioCtx.createGain();
@@ -1705,7 +1731,18 @@
       }
     }
 
-    function stopAudioKeepWarm() {
+    function stopAudioKeepWarm(delayMs = 0) {
+      if (keepWarmStopTimer) {
+        clearTimeout(keepWarmStopTimer);
+        keepWarmStopTimer = null;
+      }
+      if (delayMs > 0) {
+        keepWarmStopTimer = setTimeout(() => {
+          keepWarmStopTimer = null;
+          stopAudioKeepWarm(0);
+        }, delayMs);
+        return;
+      }
       try {
         if (keepWarmOsc) {
           keepWarmOsc.stop();
@@ -1733,49 +1770,59 @@
       if (!soundEnabled) return;
       ensureAudio();
       if (!audioCtx) return;
+      const scheduleNotes = () => {
+        if (!soundEnabled || !audioCtx) return;
+        try {
+          const baseNow = audioCtx.currentTime + 0.005;
+          for (const n of notes) {
+            const startAt = baseNow + (n.delayMs || 0) / 1000;
+            const durSec = Math.max(0.04, (n.durationMs || 140) / 1000);
+            const stopAt = startAt + durSec;
+            const peakGain = n.gain || 0.42;
+            const attackEnd = startAt + Math.min(0.012, durSec * 0.2);
+            const sustainEnd = startAt + durSec * 0.65;
+
+            // Fundamental oscillator
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = n.type || 'triangle';
+            osc.frequency.setValueAtTime(n.freq || 880, startAt);
+
+            gain.gain.setValueAtTime(0.0001, startAt);
+            gain.gain.linearRampToValueAtTime(peakGain, attackEnd);
+            gain.gain.setValueAtTime(peakGain * 0.88, sustainEnd);
+            gain.gain.exponentialRampToValueAtTime(0.0001, stopAt);
+
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+            osc.start(startAt);
+            osc.stop(stopAt + 0.01);
+
+            // Harmonic overtone so beeps cut cleanly through Bluetooth music & gym noise
+            if ((n.type || 'triangle') !== 'sawtooth') {
+              const osc2 = audioCtx.createOscillator();
+              const gain2 = audioCtx.createGain();
+              osc2.type = 'sine';
+              osc2.frequency.setValueAtTime((n.freq || 880) * 2, startAt);
+              gain2.gain.setValueAtTime(0.0001, startAt);
+              gain2.gain.linearRampToValueAtTime(peakGain * 0.32, attackEnd);
+              gain2.gain.exponentialRampToValueAtTime(0.0001, stopAt);
+              osc2.connect(gain2);
+              gain2.connect(audioCtx.destination);
+              osc2.start(startAt);
+              osc2.stop(stopAt + 0.01);
+            }
+          }
+        } catch {}
+      };
       try {
         if (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted') {
-          audioCtx.resume().catch(() => {});
-        }
-        const baseNow = audioCtx.currentTime + 0.005;
-        for (const n of notes) {
-          const startAt = baseNow + (n.delayMs || 0) / 1000;
-          const durSec = Math.max(0.04, (n.durationMs || 140) / 1000);
-          const stopAt = startAt + durSec;
-          const peakGain = n.gain || 0.42;
-          const attackEnd = startAt + Math.min(0.012, durSec * 0.2);
-          const sustainEnd = startAt + durSec * 0.65;
-
-          // Fundamental oscillator
-          const osc = audioCtx.createOscillator();
-          const gain = audioCtx.createGain();
-          osc.type = n.type || 'triangle';
-          osc.frequency.setValueAtTime(n.freq || 880, startAt);
-
-          gain.gain.setValueAtTime(0.0001, startAt);
-          gain.gain.linearRampToValueAtTime(peakGain, attackEnd);
-          gain.gain.setValueAtTime(peakGain * 0.88, sustainEnd);
-          gain.gain.exponentialRampToValueAtTime(0.0001, stopAt);
-
-          osc.connect(gain);
-          gain.connect(audioCtx.destination);
-          osc.start(startAt);
-          osc.stop(stopAt + 0.01);
-
-          // Harmonic overtone so beeps cut cleanly through Bluetooth music & gym noise
-          if ((n.type || 'triangle') !== 'sawtooth') {
-            const osc2 = audioCtx.createOscillator();
-            const gain2 = audioCtx.createGain();
-            osc2.type = 'sine';
-            osc2.frequency.setValueAtTime((n.freq || 880) * 2, startAt);
-            gain2.gain.setValueAtTime(0.0001, startAt);
-            gain2.gain.linearRampToValueAtTime(peakGain * 0.32, attackEnd);
-            gain2.gain.exponentialRampToValueAtTime(0.0001, stopAt);
-            osc2.connect(gain2);
-            gain2.connect(audioCtx.destination);
-            osc2.start(startAt);
-            osc2.stop(stopAt + 0.01);
-          }
+          Promise.resolve(audioCtx.resume()).then(() => {
+            if (audioCtx && audioCtx.state === 'running') audioUnlocked = true;
+            scheduleNotes();
+          }).catch(() => {});
+        } else {
+          scheduleNotes();
         }
       } catch {}
     }
@@ -2188,6 +2235,18 @@
       return buf;
     }
 
+    // End Current Set (0x6C): 17 B [0x6C, reqId(4), sessionId(4), bootId(8)] — keeps 0x60 workout session alive!
+    function v2EncodeEndSet(reqId, sessionId, bootIdBytes) {
+      if (!bootIdBytes || bootIdBytes.length !== 8) throw new Error('Missing V2 bootId');
+      const buf = new Uint8Array(17);
+      const dv = new DataView(buf.buffer);
+      buf[0] = V2_CMD_END_SET;
+      dv.setUint32(1, reqId >>> 0, true);
+      dv.setUint32(5, sessionId >>> 0, true);
+      buf.set(bootIdBytes, 9);
+      return buf;
+    }
+
     // Purge all legacy heuristic ACK/stop localStorage keys from pre-v2-r4 builds
     function v2PurgeLegacyStorage() {
       try {
@@ -2224,6 +2283,7 @@
       const sid = rec.sessionId || rec.setId || 0;
       const rid = rec.recSeq || 0;
       if (!(sid > 0 && rid > 0)) return;
+      if (sid === v2ActiveSessionId && rid > v2LastAckedSeq) v2LastAckedSeq = rid;
       const pkt = v2EncodeAckResult(sid, rid, rec.crc32 >>> 0);
       v2LogTx(pkt, 'ack65', true);
       if (v2Diag) v2Diag.ackSent++;
@@ -2232,6 +2292,52 @@
 
     function v2IsTerminalEbState(state) {
       return state === 0 || state === 8 || state === 9 || state === 10;
+    }
+
+    // End Current Set (0x6C) inside a running 0x60 workout session — keeps IMU warm & armed for 0 ms next set!
+    async function v2EndSetCommand(waitMs = 400) {
+      if (!dataChar || pinProtocolVersion !== 2 || !v2BootId) return { ok: false, reason: 'not_ready' };
+      const sessionId = v2ActiveSessionId;
+      if (!(sessionId > 0) || v2EbState !== 2) return { ok: false, reason: 'no_running_session' };
+      if (!(v2SetState >= 2 || v2ActiveSetId > 0)) {
+        v2ActiveSetId = 0;
+        return { ok: true, skipped: true, sessionId };
+      }
+      const pkt = v2EncodeEndSet(++v2ReqId, sessionId, v2BootId);
+      v2LogTx(pkt, `end6c sess=${sessionId}`);
+      let settled = false;
+      let earlyRes = null;
+      let settleWait = null;
+      const waiter = {
+        predicate: (e) => {
+          if (e.kind === 'e0' && e.opcode === V2_CMD_END_SET) return true;
+          if (e.kind === 'e4' && e.state <= 0x01) return true;
+          return false;
+        },
+        resolve: (e) => { if (settled) return; settled = true; earlyRes = e; if (settleWait) settleWait(e); },
+        timer: null
+      };
+      v2PendingCmdWaiters.push(waiter);
+      await writeBytes(pkt);
+      if (!dataChar) {
+        if (waiter.timer) clearTimeout(waiter.timer);
+        v2PendingCmdWaiters = v2PendingCmdWaiters.filter((w) => w !== waiter);
+        return { ok: false, reason: 'disconnected' };
+      }
+      const res = settled ? earlyRes : await new Promise((resolve) => {
+        settleWait = resolve;
+        waiter.timer = setTimeout(() => resolve(null), waitMs);
+      });
+      if (waiter.timer) clearTimeout(waiter.timer);
+      v2PendingCmdWaiters = v2PendingCmdWaiters.filter((w) => w !== waiter);
+      if (!dataChar) return { ok: false, reason: 'disconnected' };
+      v2ActiveSetId = 0;
+      if (res && res.kind === 'e0' && res.status !== 0 && res.status !== 0x09) {
+        logBleDiag('v2-endset-err', `0x6C (sess=${sessionId}) status=0x${res.status.toString(16)}`);
+        return { ok: false, reason: 'endset_rejected', status: res.status };
+      }
+      logBleDiag('v2-endset', `V2 sarja päätetty (0x6C sess=${sessionId}, istunto pysyy lämpimänä)`);
+      return { ok: true, sessionId };
     }
 
     // Deterministic Stop Session (0x61): 17 B [0x61, reqId(4), sessionId(4), bootId(8)]
@@ -2284,6 +2390,8 @@
       if (!dataChar) return { ok: false, reason: 'disconnected' };
       v2ActiveSetId = 0;
       v2ActiveSessionId = 0;
+      v2LastAckedSeq = 0;
+      v2SetStartSeq = 0;
       if (v2WriteErrCount !== errBefore || (res && res.kind === 'e0' && res.status !== 0)) {
         const reason = (res && res.kind === 'e0') ? `E0 61 ${res.status.toString(16).padStart(2, '0')}` : 'kirjoitusvirhe';
         logBleDiag('v2-stop-err', `0x61 (sess=${sessionId}) hylätty (${reason})`);
@@ -2486,8 +2594,12 @@
       v2EbState = 0;
       v2EbSessId = 0;
       v2EbLastReqId = 0;
+      v2EbLastSeq = 0;
+      v2EbUpdatedAt = 0;
       v2EbFlags = 0;
       v2XferPending = null;
+      v2LastAckedSeq = 0;
+      v2SetStartSeq = 0;
       v2StartReqId = 0;
       v2StaleSetIdAtStart = 0;
       v2LastConcStartUs = 0;
@@ -2496,6 +2608,8 @@
     }
 
     function v2ClearBindings() {
+      v2WarmupGen++;
+      v2WarmupPromise = null;
       for (const b of v2NotifyBindings) {
         try { b.chr.removeEventListener('characteristicvaluechanged', b.fn); } catch {}
       }
@@ -2611,6 +2725,8 @@
       try {
         if (dataChar) {
           if (pinProtocolVersion === 2) {
+            v2WarmupGen++;
+            v2WarmupPromise = null;
             if ((v2ActiveSessionId > 0 || (v2EbSessId > 0 && v2EbState >= 1 && v2EbState <= 7) || v2ActiveSetId > 0 || v2SessionState === 0x03) && v2BootId) {
               await v2StopSetCommand({ waitMs: 300 });
               await sleep(50);
@@ -2827,10 +2943,15 @@
       v2EbState = eb.state;
       v2EbSessId = eb.sessionId;
       v2EbLastReqId = eb.lastRequestId;
+      v2EbLastSeq = eb.lastSeq || 0;
+      v2EbUpdatedAt = Date.now();
       v2XferPending = eb.resultCount;
       v2EbFlags = eb.flags;
       // Official libapp.so: sync requestId strictly above 0xEB[8..11] lastRequestId
       if (eb.lastRequestId > v2ReqId) v2ReqId = eb.lastRequestId;
+      if (v2ActiveSessionId > 0 && eb.sessionId === v2ActiveSessionId && v2IsTerminalEbState(eb.state)) {
+        v2ActiveSessionId = 0;
+      }
       return eb;
     }
 
@@ -2993,10 +3114,31 @@
       } else if (shouldResume) {
         logBleDiag('reconnect-resumed', `Sarja jatkettu automaattisesti uudelleenyhdistämisen jälkeen (${currentReps.length} toistoa)`);
         await startSetOnPin({ resuming: true });
+      } else {
+        // Pre-warm workout-level 0x60 session in background so ~3.7s IMU settle completes while user sets up
+        v2EnsureSessionRunning({ background: true }).catch(() => {});
       }
     }
 
-    async function v2StartSetCommand() {
+    function v2EnsureSessionRunning(opts = {}) {
+      if (v2IsSessionWarm()) {
+        return Promise.resolve({ ok: true, sessionId: v2ActiveSessionId, setId: v2ActiveSetId, armed: true, warm: true });
+      }
+      if (v2WarmupPromise) return v2WarmupPromise;
+      const gen = v2WarmupGen;
+      const p = (async () => {
+        try {
+          return await v2StartSetCommand(opts);
+        } finally {
+          if (v2WarmupGen === gen && v2WarmupPromise === p) v2WarmupPromise = null;
+        }
+      })();
+      v2WarmupPromise = p;
+      return p;
+    }
+
+    async function v2StartSetCommand(opts = {}) {
+      const isBackground = Boolean(opts && opts.background);
       if (!dataChar || pinProtocolVersion !== 2) return { ok: false, reason: 'not_connected' };
       if (!v2BootId && v2Chars && v2Chars.caps) {
         const caps = v2ParseCapabilities(await v2ReadOptional(v2Chars.caps));
@@ -3005,8 +3147,12 @@
       if (!v2BootId) return { ok: false, reason: 'no_boot_id' };
 
       // 1. Official libapp.so pre-start flow: probe 0x64 -> sync v2ReqId > 0xEB[8..11]
-      await v2ProbeSessionStatus(600);
-      if (!dataChar) return { ok: false, reason: 'disconnected' };
+      //    Skip redundant probe when we already have a fresh (<5 s) idle/terminal 0xEB snapshot.
+      const hasFreshTerminalEb = v2EbUpdatedAt > 0 && (Date.now() - v2EbUpdatedAt) < 5000 && v2IsTerminalEbState(v2EbState);
+      if (!hasFreshTerminalEb) {
+        await v2ProbeSessionStatus(300);
+        if (!dataChar) return { ok: false, reason: 'disconnected' };
+      }
 
       // 2. If a prior session is still active/draining (state 1..7), stop it with 0x61 and wait for terminal state {0,8,9,10}
       if (v2EbSessId > 0 && v2EbState >= 1 && v2EbState <= 7) {
@@ -3019,7 +3165,7 @@
       }
       if (!dataChar) return { ok: false, reason: 'disconnected' };
 
-      if (Date.now() - v2LastLeaseAt >= 20000) {
+      if (Date.now() - v2LastLeaseAt >= 40000) {
         const lw = v2WaitForEvent((e) => e.kind === 'e5', 1000);
         await writeBytes(new Uint8Array([V2_CMD_APP_CONTEXT, V2_APP_CTX_WORKOUT]));
         await lw;
@@ -3030,7 +3176,7 @@
       const V2_BUSY_BACKOFF_MS = [300, 800, 1500];
       let busyRetries = 0;
       v2StaleSetIdAtStart = v2LastSeenSetId;
-      v2LateStartUntil = 0;
+      if (!isBackground) v2LateStartUntil = 0;
       for (let i = v2StartModeIdx; i < V2_START_MODE_FLAGS.length; ) {
         const modeByte = V2_START_MODE_FLAGS[i];
         const reqId = ++v2ReqId;
@@ -3039,18 +3185,24 @@
         let sawSessionCycle = prevSessionState !== 0x03;
         let matchedSessionId = 0;
         const startedAt = Date.now();
-        // Wait for 0xEB confirming sessionId for reqId AND sensor zeroing completion (E1=3 or E4>=1),
-        // or direct E4 active set / armed completion.
+        // Wait for 0xEB confirming sessionId for reqId AND sensor zeroing completion (E1=3 / E4>=1 / EB=2),
+        // resolving immediately regardless of E1=3 vs E4=1 arrival order (never stalling to 6 s timeout).
         const replyWait = v2WaitForEvent((e) => {
           if (e.kind === 'e0' && e.opcode === V2_CMD_START_SET) return true;
           if (e.kind === 'eb' && e.lastRequestId === reqId && e.sessionId > 0) {
             matchedSessionId = e.sessionId;
+            if (v2ActiveSessionId !== e.sessionId) { v2LastAckedSeq = 0; v2SetStartSeq = 0; }
             v2ActiveSessionId = e.sessionId;
-            if (v2SessionState === 0x03 || v2SetState >= 0x02) return true;
+            if (v2SessionState === 0x03 && (e.state === 2 || v2SetState >= 0x01)) return true;
+            if (v2SetState >= 0x02) return true;
           }
           if (e.kind === 'e1') {
             if (e.sessionState <= 0x02) sawSessionCycle = true;
-            if (e.sessionState === 0x03 && (matchedSessionId > 0 || (sawSessionCycle && v2SetState === 0x01))) return true;
+            if (e.sessionState === 0x03 && (
+              (matchedSessionId > 0 && (v2EbState === 2 || v2SetState >= 0x01 || sawSessionCycle)) ||
+              (v2EbState === 2 && v2EbSessId > 0) ||
+              (sawSessionCycle && v2SetState >= 0x01)
+            )) return true;
           }
           if (e.kind === 'e4') {
             if (e.setId > 0 && e.state >= 0x02 && (matchedSessionId > 0 || e.setId !== v2StaleSetIdAtStart || prevSessionState !== 0x03)) return true;
@@ -3059,7 +3211,7 @@
           return false;
         }, 6000);
         const startPkt = v2EncodeStartSet(reqId, modeByte, v2BootId);
-        v2LogTx(startPkt, `start60:0x${modeByte.toString(16)}`);
+        v2LogTx(startPkt, `start60:0x${modeByte.toString(16)}${isBackground ? '(bg)' : ''}`);
         await writeBytes(startPkt);
         const res = await replyWait;
         const ebConfirmedOnly = Boolean(!res && matchedSessionId > 0);
@@ -3073,11 +3225,17 @@
         if (activeE4Ok || armedOk) {
           v2StartModeIdx = i;
           if (activeE4Ok) v2ActiveSetId = res.setId;
-          if (matchedSessionId > 0) v2ActiveSessionId = matchedSessionId;
-          else if (v2EbSessId > 0 && v2EbState >= 1 && v2EbState <= 5) v2ActiveSessionId = v2EbSessId;
+          const newSid = matchedSessionId > 0 ? matchedSessionId : ((v2EbSessId > 0 && v2EbState >= 1 && v2EbState <= 5) ? v2EbSessId : 0);
+          if (newSid > 0 && newSid !== v2ActiveSessionId) {
+            v2ActiveSessionId = newSid;
+            v2LastAckedSeq = 0;
+            v2SetStartSeq = 0;
+          } else if (newSid > 0) {
+            v2ActiveSessionId = newSid;
+          }
           v2CalibrationValid = true;
           logBleDiag('v2-start', armedOk
-            ? `V2 sessio valmis liikkeelle (sid=${v2ActiveSessionId}, E1=0x${v2SessionState.toString(16)}, E4=0x${v2SetState.toString(16)}, mode=0x${modeByte.toString(16)})`
+            ? `V2 sessio valmis liikkeelle (sid=${v2ActiveSessionId}, E1=0x${v2SessionState.toString(16)}, E4=0x${v2SetState.toString(16)}, mode=0x${modeByte.toString(16)}${isBackground ? ', bg' : ''})`
             : `V2 sarja käynnistetty (sid=${v2ActiveSessionId}, setId=${res.setId}, mode=0x${modeByte.toString(16)})`);
           return { ok: true, sessionId: v2ActiveSessionId, setId: activeE4Ok ? res.setId : 0, armed: armedOk };
         }
@@ -3152,8 +3310,8 @@
           }
           await sleep(700);
         }
-        // Keep listening: a late 0xE4/0xE1 start reply is still adopted for a while
-        v2LateStartUntil = Date.now() + 15000;
+        // Keep listening: a late 0xE4/0xE1 start reply is still adopted for a while (only on explicit user Start)
+        if (!isBackground) v2LateStartUntil = Date.now() + 15000;
         return { ok: false, reason: 'timeout' };
       }
       return { ok: false, reason: 'unsupported_mode' };
@@ -3232,17 +3390,39 @@
 
     async function rezeroPin() {
       if (!dataChar || setActive || zeroing || bleConnecting) return;
+      ensureAudio();
       if (pinProtocolVersion === 2) {
-        logBleDiag('rezero', 'V2-anturin tilan päivitys (0x06 + 0x69)');
-        await writeBytes(new Uint8Array([V2_CMD_APP_READY]));
-        await writeBytes(new Uint8Array([V2_CMD_APP_CONTEXT, V2_APP_CTX_WORKOUT]));
-        v2LastLeaseAt = Date.now();
-        const calib = v2ParseCalibrationStatus(await v2ReadOptional(v2Chars && v2Chars.calib));
-        if (calib) v2CalibrationValid = calib.hasValidCalibration;
-        if (v2CalibrationValid === false) {
-          showRezeroStatus('Pin vaatii 6-sivukalibroinnin Gpath-sovelluksessa', 5000);
-        } else {
-          showRezeroStatus('✓ Anturi valmis (V2)', 2500);
+        logBleDiag('rezero', 'V2-anturin uudelleennollaus (0x61 -> 0x60)');
+        v2WarmupGen++;
+        v2WarmupPromise = null;
+        zeroing = true;
+        updateHeaderStatus();
+        updateSetButton();
+        showRezeroStatus('Nollataan anturia (pidä paikallaan ~4 s)…', 0);
+        try {
+          if (v2BootId && (v2ActiveSessionId > 0 || (v2EbSessId > 0 && v2EbState >= 1 && v2EbState <= 7) || v2SessionState === 0x03)) {
+            await v2StopSetCommand({ waitTerminal: true, waitMs: 2500 });
+            await sleep(150);
+          }
+          if (!dataChar) return;
+          const calib = v2ParseCalibrationStatus(await v2ReadOptional(v2Chars && v2Chars.calib));
+          if (calib) v2CalibrationValid = calib.hasValidCalibration;
+          if (v2CalibrationValid === false) {
+            showRezeroStatus('Pin vaatii 6-sivukalibroinnin Gpath-sovelluksessa', 5000);
+            return;
+          }
+          const res = await v2EnsureSessionRunning({ background: true });
+          if (!dataChar) return;
+          if (res && res.ok) {
+            soundReady();
+            showRezeroStatus('✓ Anturi nollattu ja valmis (V2)', 2500);
+          } else {
+            showRezeroStatus('Anturin nollaus kesken – aloita sarja uudelleen', 4000);
+          }
+        } finally {
+          zeroing = false;
+          updateHeaderStatus();
+          updateSetButton();
         }
         return;
       }
@@ -3358,6 +3538,14 @@
       lastRepAt = 0;
 
       if (pinProtocolVersion === 2) {
+        // Instant 0 ms fast-path when workout-level 0x60 session is already running & IMU settled!
+        if (v2IsSessionWarm()) {
+          v2SetStartSeq = Math.max(v2EbLastSeq || 0, v2LastAckedSeq || 0);
+          showPinNotice('');
+          logBleDiag('v2-start', `V2 sarja aloitettu heti (lämmin sessio sid=${v2ActiveSessionId}, floor=${v2SetStartSeq})`);
+          v2MarkSetStarted();
+          return;
+        }
         v2StartingSet = true;
         zeroing = true;
         autoStartAfterZero = false;
@@ -3366,13 +3554,14 @@
         showPinNotice('Aloitetaan sarjaa – pidä tanko paikallaan…', 8000);
         let res = { ok: false, reason: 'error' };
         try {
-          res = await v2StartSetCommand();
+          res = await v2EnsureSessionRunning({ background: false });
         } finally {
           v2StartingSet = false;
           if (!setActive) zeroing = false;
         }
         if (res.ok) showPinNotice('');
         if (!res.ok) {
+          if (res.reason === 'timeout' && !v2LateStartUntil) v2LateStartUntil = Date.now() + 15000;
           stopAudioKeepWarm();
           if (res.reason === 'calibration_required') {
             showPinNotice('Gpath Pin vaatii 6-sivukalibroinnin virallisessa Gpath-sovelluksessa fw-2.90.8-päivityksen jälkeen ennen sarjaa.', 8000);
@@ -3390,6 +3579,7 @@
           updateSetButton();
           return;
         }
+        v2SetStartSeq = Math.max(v2EbLastSeq || 0, v2LastAckedSeq || 0);
         v2MarkSetStarted();
         return;
       }
@@ -3437,7 +3627,7 @@
       }
     }
 
-    async function stopSetOnPin(autoSave = true) {
+    async function stopSetOnPin(autoSave = true, opts = {}) {
       const wasSetActive = setActive;
       if (setActive && pinProtocolVersion === 1) commitPendingRepFallback('stopSet', { deferPostRep: true });
       if (setActive && pinProtocolVersion === 2 && currentReps.length === 0 && Date.now() - setStartedAt > 3000) {
@@ -3446,7 +3636,7 @@
       }
       activeSetToken++;
       clearZeroTimer();
-      stopAudioKeepWarm();
+      stopAudioKeepWarm(opts && opts.keepWarmDelayMs ? opts.keepWarmDelayMs : 0);
       autoStartAfterZero = false;
       resumeSetAfterReconnect = false;
       resumeSetDisconnectedAt = 0;
@@ -3457,9 +3647,10 @@
       pendingRep = { propVel: null, propAcc: null, romCm: null, phaseStartedAt: 0, lastPacketAt: 0 };
       if (currentReps.length > 0) barMovedSinceZero = true;
 
-      let v2StopPromise = null;
-      if (pinProtocolVersion === 2 && dataChar && v2BootId && (v2ActiveSessionId > 0 || (v2EbSessId > 0 && v2EbState >= 1 && v2EbState <= 7) || v2ActiveSetId > 0 || v2SessionState === 0x03 || wasSetActive)) {
-        v2StopPromise = v2StopSetCommand();
+      let v2EndPromise = null;
+      if (pinProtocolVersion === 2 && dataChar && v2BootId && v2ActiveSessionId > 0 && v2EbState === 2 && (v2SetState >= 2 || v2ActiveSetId > 0)) {
+        // End current set with 0x6C while keeping workout-level 0x60 session warm for 0 ms next set!
+        v2EndPromise = v2EndSetCommand();
       }
 
       // Automatically save completed set when user ends the set so next set starts fresh
@@ -3475,7 +3666,7 @@
         stopRestTimer();
       }
       updateHeaderStatus();
-      if (v2StopPromise) await v2StopPromise;
+      if (v2EndPromise) await v2EndPromise;
     }
 
     async function toggleSetOnPin() {
@@ -3573,7 +3764,7 @@
         // Target reps reached: play fanfare and automatically complete & save this set!
         setTimeout(() => speakRepVelocity(meanVel), 220);
         soundTargetReached();
-        stopSetOnPin(true);
+        stopSetOnPin(true, { keepWarmDelayMs: 700 });
       } else {
         setTimeout(() => speakRepVelocity(meanVel), 220);
         soundRep();
@@ -3818,6 +4009,12 @@
       if (v2ActiveSessionId > 0 && rec.sessionId > 0 && rec.sessionId !== v2ActiveSessionId) {
         v2ProcessedResultKeys.add(dedupKey);
         logBleDiag('v2-old-rec', `Vanhan session tietue kuitattu ja ohitettu (sess=${rec.sessionId}, seq=${rec.recSeq}, kind=${rec.kind}, oma=${v2ActiveSessionId})`);
+        return;
+      }
+      // Intra-session rest-period filter: skip stray records emitted before current set started (already ACKed above)
+      if (setActive && v2SetStartSeq > 0 && rec.sessionId === v2ActiveSessionId && rec.recSeq > 0 && rec.recSeq <= v2SetStartSeq) {
+        v2ProcessedResultKeys.add(dedupKey);
+        logBleDiag('v2-old-rec', `Levonaikainen tietue kuitattu ja ohitettu (sess=${rec.sessionId}, seq=${rec.recSeq} <= ${v2SetStartSeq})`);
         return;
       }
       v2ProcessedResultKeys.add(dedupKey);
@@ -6401,7 +6598,7 @@
         if (overCutoff) vbtCutoffAlerted = true;
         if (nearFailure) vbtFailureAlerted = true;
         if (vbtSettings.cutoffSound) soundCutoff();
-        if (vbtSettings.autoStopOnCutoff) { stopSetOnPin(true); return true; }
+        if (vbtSettings.autoStopOnCutoff) { stopSetOnPin(true, { keepWarmDelayMs: vbtSettings.cutoffSound ? 700 : 0 }); return true; }
       }
       return false;
     }
