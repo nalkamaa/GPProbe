@@ -6,99 +6,116 @@ This document covers both **V2 (`fw-2.90.8+`, current)** and **V1 (`FW-2.82-BETA
 
 ## V2 Protocol (`fw-2.90.8+`, ESP-IDF / NimBLE)
 
-Source: Live GATT probing of `GPATH_Sensor` (`E8:3D:C1:23:15:8A`, `2.90.8`, `HW-2.0`, SN `84269`) and analysis of official Gpath v2.2.0 (`versionCode=131`).
+Source: ARM64 disassembly of official **Gpath v2.2.0 (`versionCode=131`, Flutter/Dart `libapp.so`)** cross-verified against live GATT logs of `GPATH_Sensor` (`E8:3D:C1:23:15:8A`, `2.90.8`, `HW-2.0`, SN `84269`).
 
 - **Advertising:**
   - `ADV_IND`: 128-bit service UUID `34e06fd6-23c3-47f0-90ea-def5e3d1726e` (no local name).
   - `SCAN_RSP`: local name `GPATH_Sensor`.
   - Old V1 service `4fafc201-...` and old Espressif OTA UUID `0x8018` are **removed**.
-- **Security / Pairing:** Standard BLE SMP Just Works (`ConfirmOnly`, encryption). All characteristics except GAP (`0x1800`), GATT (`0x1801`), and `0xEA` Capabilities (`8be196ec-...`) require an encrypted link (`ATT 0x05` when unpaired).
+- **Security / Pairing:** Standard BLE SMP Just Works (`ConfirmOnly`, encryption). All characteristics except GAP (`0x1800`), GATT (`0x1801`), and `0xEA` Capabilities (`8be196ec-...`) require an encrypted link (`ATT 0x05` when unpaired; reading `0x2a24` Model Number triggers encrypted bonding).
 - **Primary V2 Service:** `34e06fd6-23c3-47f0-90ea-def5e3d1726e`
-- **NEVER write to V2 OTA Service:** `46af04dc-f4af-47e4-8d5e-d098702563bc` or send opcodes `0x70..0x76`.
+- **NEVER write to V2 OTA Service:** `46af04dc-f4af-47e4-8d5e-d098702563bc` (`c69602e5-...` OTA Data, `d50d2751-...` OTA Info, `635b25ac-...` OTA Status) or send opcodes `0x70..0x76`.
 
 ### V2 Characteristics
 
 | UUID | Props | Packet | Purpose |
 |---|---|---|---|
-| `58775354-81ea-446c-a90f-962564dc1225` | Read, Write, Notify | `0x86`, `0xE0`, `0xE3`, `0xE5`, `0xE6`, `0xE8`, `0xE9`, `0xEB` | Command channel & command replies |
-| `918ffb4b-d399-472f-b81f-f77f653a89bd` | Read, Notify | `0xE1` (20B) | Session status (`u16@2` connSeq, `u8@4` state: 0 idle/1 zeroing/2 settling/3 active/4 stopping, `u16@6` sessionSeq, `u8@14..16` zeroing/activity flags, `u8@17` calibration record state) |
-| `5dfec28f-e5e4-4993-801a-2c84133c222b` | Read, Notify | `0xE2` (20B) | Calibration status (`u64@4` calId, `u8@12` stage, `u8@13` pose, `u8@17` flags) |
-| `c88ee236-08ae-48a4-b320-e928174d919c` | Read, Notify | `0xE4` (20B) | Measurement / active set status (`u8@2` state, `u32@4` setId, `u16@8` repCount, `u32@12` elapsedMs) |
-| `58e5c291-a7b2-4f17-9289-5e6b21db742e` | Notify | `0xD0` frags | Secondary stream / high-rate raw samples (client subscribes to both `58e5c291-...` and `d8a1fb32-...`) |
-| `fcb733ab-655b-4310-9318-1b7454d5724d` | Read, Notify | `0xE6` (20B) | Link health (`u16@10` MTU) |
-| `38cf7f0b-4c79-47c5-9fd5-afbd8087872f` | Read, Notify | `0xEB` (20B) | Transfer status |
-| `d8a1fb32-0f18-46ed-a6bd-1d807c8a1153` | Notify | `0xD2` frags | **Verified on fw-2.90.8**: carries reassembled 128-byte `V2Result` (`GPV2`) live rep records! |
-| `8be196ec-bcd9-4fc5-a5a4-e583742c87cc` | Read | `0xEA` (20B) | Capabilities (`bytes[4..11]` = 8-byte `bootId`, `u32@12` featureMask); readable unpaired |
-| `be23f205-36ab-4eb7-9b5f-2a173853bbae` | Read, Notify | `0xEC` (20B) | Power status (`u8@2` flags, `u8@3` battery %, `u16@4` mV) |
+| `58775354-81ea-446c-a90f-962564dc1225` | Read, Write, Notify | `0xE0`, `0xE2`, `0xE3`, `0xE5`, `0xE6`, `0xEB`, `0xED`, `0xA1..0xA4` | Command channel (Write With Response) & command replies |
+| `d8a1fb32-0f18-46ed-a6bd-1d807c8a1153` | Notify | `0xD2` v2 frags | **Results Stream**: reassembled 128-byte `GPV2` live rep records (ACK with `0x65`) |
+| `58e5c291-a7b2-4f17-9289-5e6b21db742e` | Notify | `0xD0` v1 frags | **Samples Stream**: `GPB1` sample windows up to 2112 B (ACK with `0x51`, credit with `0x52`; unsubscribed by Gpath Lite) |
+| `8be196ec-bcd9-4fc5-a5a4-e583742c87cc` | Read | `0xEA` v2 (20 B) | Capabilities (`[4..11]` = 8-byte `bootId`, `u32@12` caps, `[19]` security flags); readable unpaired |
+| `918ffb4b-d399-472f-b81f-f77f653a89bd` | Read, Notify | `0xE1` v1/v2 (20 B) | Measurement status (`[4]` state: `0=off, 1=starting, 2=preparing, 3=measuring, 4=stopping, 5=fault, 6=calibrating`; `[6..13]` opId; `[14]` signalQuality; `[17]` calRecordState; `[19]` sensorHealth) |
+| `38cf7f0b-4c79-47c5-9fd5-afbd8087872f` | Read, Notify | `0xEB` v2 (20 B) | Session status (`[2]` state `0..10`, `[3]` reason, `u32@4` sessionId, `u32@8` lastRequestId, `u32@12` lastSeq, `u16@16` resultCount `<=32`, `[18]` flags, `[19]` mode) |
+| `5dfec28f-e5e4-4993-801a-2c84133c222b` | Read, Notify | `0xE2` v1 (20 B) | Calibration status (`[4..11]` opId, `[12]` stage `0..8`, `[13]` pose `0..6`, `[14]` completedMask `0x3F`, `[15]` progress `0..100`, `[16]` failureReason, `[17]` flags) |
+| `c88ee236-08ae-48a4-b320-e928174d919c` | Read, Notify | `0xE4` v1 (20 B) | Set status (`[2]` state: `0=waitingForQuality, 1=armed, 2=candidate, 3=active, 4=ending, 5=recovering`; `u32@4` setId; `u16@8` repCount; `u32@12` elapsedMs) |
+| `fcb733ab-655b-4310-9318-1b7454d5724d` | Read, Notify | `0xE6` v1 (20 B) | Transfer status (`[2]` flags, `u16@10` MTU `23..517`) |
+| `be23f205-36ab-4eb7-9b5f-2a173853bbae` | Read, Notify | `0xEC` v1 (20 B) | Power status (`[2]` flags, `[3]` battery % `0..100|0xFF`, `u16@4` mV, `[6]` sleepState `0=awake, 1=countdown, 2=preparing`) |
 
-Standard services also present: `0x180a` (Device Info: `0x2a26` `"2.90.8"`, `0x2a27` `"HW-2.0"`), `0x180f` (Battery Service: `0x2a19`).
+Standard services also present: `0x180a` (Device Info: `0x2a24` `"Gpath Pin"`, `0x2a26` `"2.90.8"`, `0x2a27` `"HW-2.0"`, `0x2a29` `"Gpath"`), `0x180f` (Battery Service: `0x2a19`).
 
-### V2 Commands (`58775354-...`, Write with Response)
+### V2 Commands (`58775354-...`, Write With Response)
 
 | Opcode | Length | Format (little-endian) | Reply / Effect |
 |---|---|---|---|
-| `0x06` | 1 B | `[0x06]` | Application-ready / awake handshake → `0x86` (1 B). **Required before `0x69` and `0x60`.** |
-| `0x41` | 1 B | `[0x41]` | Read training settings → `0xE3` (15 B, `f32@7`/`f32@11` min rep distance in mm, default 50 mm). |
-| `0x52` | 9 B | `[0x52, setId(u32), recSeq(u32)]` | Acknowledge received `0xD2` result record. **Rejected (`E0 52 09`) by fw-2.90.8 — see observations below.** |
-| `0x54` | 1 B | `[0x54]` | Link health query → `0xE6` (20 B). |
-| `0x60` | 14 B | `[0x60, reqId(u32), modeFlags(u8), bootId(8B)]` | Start session/set. `modeFlags`: `0x40` (v3, `E0 60 09` on fw-2.90.8), `0x80` (v2, starts session: `E1` 0→1→2→3 + `E4` 0→1 armed after ~3.9 s), or `0x00` (v1). `bootId` is raw `0xEA[4..11]`. |
-| `0x61` | 17 B | `[0x61, reqId(u32), sessionId(u32), bootId(8B)]` | **Confirmed**: stops active session when `sessionId` matches `0xEB u32@4` (`E1 → 0x04 → 0x00`, `E4 → 0x00`, plus `0xE8`/`0xE9` on `cmd`). Client still falls back across prioritized IDs on `E0 61 09`. |
-| `0x64` | 1 B | `[0x64]` | Transfer status query → `0xEB` (20 B). |
-| `0x69` | 2 B | `[0x69, appContext(u8)]` | App context lease (`0x01` = workout, 60 s lease; `0x02` = idle) → `0xE5` (20 B, `u32@4` lease ms). Renew every ~25 s during workout. |
+| `0x06` | 1 B | `[0x06]` | Legacy V1 wake / `prepareMigrationToV2` (`→ 0x86`, still answered by `fw-2.90.8`). |
+| `0x31` | 1 B | `[0x31]` | Start 6-pose calibration → `0xA1` (`opId`). |
+| `0x32` | 9 B | `[0x32, opId(u64)]` | Cancel calibration → `0xA2`. |
+| `0x33` | 1 B | `[0x33]` | Refresh calibration status → `0xE2` (20 B). |
+| `0x34` | 9 B | `[0x34, opId(u64)]` | Ack/clear calibration input/result → `0xA4`. |
+| `0x40` | 5 B | `[0x40, minDistMm(f32)]` | Set min rep distance (`0 < mm < 2000`) → `0xE3` (15 B). |
+| `0x41` | 1 B | `[0x41]` | Read training settings → `0xE3` (15 B, `f32@7`/`f32@11` min rep distance in mm, default `50.0`). |
+| `0x51` | 13 B | `[0x51, streamId(u32), windowSeq(u32), crc32(u32)]` | Acknowledge `0xD0` (`GPB1`) sample window on `58e5c291-...`. |
+| `0x52` | 9 B | `[0x52, streamId(u32), creditUpTo(u32)]` | Grant `0xD0` (`GPB1`) sample-window flow-control credit (NOT for `0xD2` results!). |
+| `0x54` | 1 B | `[0x54]` | Refresh transfer status → `0xE6` (20 B). |
+| `0x60` | 14 B | `[0x60, requestId(u32), sampleFlags(u8), bootId(8B)]` | Start session (`sampleFlags`: `0x80=compact`, `0x00=float32`, `0x40=fixed16`). `requestId` must be `> 0xEB[8..11]`. Replies via `0xEB` (`lastRequestId == requestId`, `sessionId != 0`). |
+| `0x61` | 17 B | `[0x61, requestId(u32), sessionId(u32), bootId(8B)]` | Finish/stop session (`sessionId` = `0xEB[4..7]`) → `0xEB` transitions to `stopping(6)/draining(7)` then `complete(8)/incomplete(9)/aborted(10)/idle(0)`. |
+| `0x62` | 17 B | `[0x62, requestId(u32), sessionId(u32), bootId(8B)]` | Pause session. |
+| `0x63` | 17 B | `[0x63, requestId(u32), sessionId(u32), bootId(8B)]` | Resume paused session → `0xEB`. |
+| `0x64` | 1 B | `[0x64]` | Probe session status → `0xEB` (20 B). Used before `0x60` to sync `requestId > lastRequestId` and detect stale sessions (`state in 1..7`). |
+| `0x65` | 13 B | `[0x65, sessionId(u32), resultId(u32), crc32(u32)]` | **Acknowledge `0xD2` (`GPV2`) result record** (`sessionId = GPV2[0x10..0x13]`, `resultId = GPV2[0x14..0x17]`, `crc32 = GPV2[0x7C..0x7F]`). Must ACK every CRC-valid `0xD2` record (`kind` 1..5), including while draining after `0x61`. |
+| `0x66` | 9 B | `[0x66, ...]` | Symmetric result-credit opcode (validated in length map, unused by v2.2.0). |
+| `0x69` | 2 B | `[0x69, appContext(u8)]` | App context lease (`0=unknown, 1=idleFg, 2=idleBg, 3=workoutFg, 4=workoutBg`) → `0xE5` (8+ B, `u32@4` lease ms). Send `0x03` during workout (renew every ~25 s) and `0x01` when idle/disconnecting. |
+| `0x6B` | 1 B | `[0x6B]` | Read boot diagnostics → `0xED` (20 B). |
+| `0x6C` | 17 B | `[0x6C, requestId(u32), sessionId(u32), bootId(8B)]` | End current set within a running session. |
 
-Error replies have format `[0xE0, opcode, status]` (3 B):
-- `0x03`: Not ready / busy (send `0x06` first, or retry).
-- `0x06`: Calibration required (after migrating from V1 to `fw-2.90.8`, the Pin requires a one-time 6-face calibration in the official Gpath app).
-- `0x09`: Invalid parameter / `bootId` mismatch / unsupported mode flag / no active set.
+### V2 Error Replies (`0xE0`, 3 B: `[0xE0, rejectedOpcode, errorCode]`)
 
-### fw-2.90.8 field observations (2026-12-02, Gpath Lite BLE logs)
+| Code | Name | Meaning |
+|---|---|---|
+| `0x01` | `unsupported` | Unsupported opcode / feature |
+| `0x02` | `invalidLength` | Wrong payload length for opcode |
+| `0x03` | `busy` | Busy / previous session still active or draining |
+| `0x04` | `hardware` | Hardware error |
+| `0x05` | `notSubscribed` | Required notify characteristic not subscribed |
+| `0x06` | `calibrationRequired` | One-time 6-pose calibration required in official Gpath app |
+| `0x07` | `calibrationFailed` | Calibration failed |
+| `0x08` | `storageError` | Flash/storage error |
+| `0x09` | `invalidOperation` | Invalid parameter / `bootId` mismatch / stale `requestId` / wrong `sessionId` or no active stream |
+| `0x0A` | `unauthorized` | Unencrypted / unbonded link |
+| `0x0B` | `lowBattery` | Battery too low |
 
-- `0x60` mode `0x40` → `E0 60 09` (unsupported). `0x60` mode `0x80` starts a **session** (not a single `0xE4` `setId`):
-  - `0xEB` immediately initializes `u32@4 = sessionId` (e.g. `4`), `u32@8 = streamId` (e.g. `0x1b = 27`, constant for the session), `lastSeq = 0`, `pending = 0`.
-  - `0xE1` transitions `state = 0 → 1 → 2` (with zeroing bitmask `byte[15]: 0x46 → 0x42 → 0x40 → 0x00`, ~3 s) → `state = 3` (ACTIVE SESSION, ~3.9 s after `0x60`).
-  - `0xE4` transitions `0x00 → 0x01` (ARMED, `setId = 0`) and stays at `0x01/0` until bar movement begins.
-  - Inside an active session, the Pin **autonomously segments movement bouts** into sequential `0xE4` `setId`s (e.g. `30 → 0 → 31 → 0 → 32`) without additional `0x60` commands.
-- `0xE4` during a movement bout: state `0x02` (start) → `0x03` (active) ↔ `0x04` (pause/rest, matching `E1 byte[16] = 0x04`), `u16@8` = rep count (`1, 2, 3 …`), `u32@12` = elapsed ms since bout start. Armed/idle = `0x01`/`0x00` with `setId = 0`.
-- `0xEB` transfer status (20 B): `u8@1` = ver (`2`), `u8@2` = state (`1` idle, `2` sending), `u32@4` = `sessionId` (matches `0xD2` `u32@0x10`), `u32@8` = constant session/stream ID (e.g. `0x1b`), `u32@12` = `lastCreatedSeq`, `u16@16` = `pendingCount` (decrements by 1 on head drop/ACK), `u16@18` = flags (`0` normal, `4` on first timeout/drop, `6` resending after drop).
-- `0xD2` live rep records arrive on **`d8a1fb32-0f18-46ed-a6bd-1d807c8a1153`** (`char=samples`, 136 B single-fragment notifications on iOS/Bluefy). Field `0x10` is `sessionId` (`0xEB u32@4`) and field `0x18` is `0xE4`'s `setId`. On session start the Pin emits `kind = 4` (`seq = 1`, `valid = 0`).
-- Unacknowledged records are retransmitted **4 times at ~2 s intervals (~8 s/record)** before expiring and advancing the queue head; meanwhile new reps (`seq = 10..19`) accumulate behind the stuck head, and `E0 60 03` (busy) persists while the queue is blocked.
-- `0x52` ACK length & format constraints (verified across 2026-12-02 logs):
-  - **5 B** (all 12 singles from `rec.raw[0x00..0x2C]` + `fragSeq`) → `E0 52 02` (invalid length).
-  - **17 B** → `E0 52 02` (invalid length).
-  - **21 B** → rejected at Bluefy/CoreBluetooth ATT layer (`write-err: 2`, >20 B write limit; never reaches Pin).
-  - **9 B** (all 132 pairs solely from `rec.raw[0x00..0x2C]` + `fragSeq`) → `E0 52 09` (passes length check, fails param validation).
-  - **Correct format still being discovered**: `v2-r3` eliminates disproven 5 B / `0x00..0x2C` pairs and probes untested 9 B (`eb8`, `eb4`, `reqId`, `crc32`, `e1Sess`, `e1Conn`, constant/type prefixes, `0x04`/`0x60`, mixed-width headers, `startUs`) and 13 B (`bootId`, `req+sess+recSeq`, `sess+recSeq+crc`) candidates (max 3 tries/record).
-- `0x61` stop **confirmed**: sending `[0x61, reqId(4), sessionId(4), bootId(8)]` with `sessionId === 0xEB u32@4` stopped the session cleanly with zero `E0 61` error (`E1 → 0x04 → 0x00`, `E4 → 0x00`, plus `0xE8`/`0xE9` replies on `cmd`). Passing `0xE4`'s auto-segmented `setId` (`32 != 4`) returned `E0 61 09` and left the session running.
+### V2 Session Status (`0xEB`, 20 B) & Lifecycle
 
-### V2 Live Rep Results (`0xD2`, 128 bytes reassembled, verified from raw `GPV2` hex 2026-12-02)
+- `0xEB[2]` states: `0=idle`, `1=starting`, `2=running`, `3=pausing`, `4=paused`, `5=resuming`, `6=stopping`, `7=draining`, `8=complete`, `9=incomplete`, `10=aborted`.
+- **Pre-start**: Send `0x64` → sync `requestId > 0xEB[8..11]` → if `sessionId != 0 && state in 1..7`, send `0x61(reqId, sessionId, bootId)` and wait for terminal state `{0, 8, 9, 10}`.
+- **Start**: Send `0x60(reqId, 0x80, bootId)` → `0xEB` confirms `lastRequestId == reqId && sessionId != 0`; `0xE1` zeroes `0→1→2→3` (~3.9 s) and `0xE4` arms (`0→1`). Inside an active session, the Pin auto-segments movement bouts into `0xE4` `setId`s (`state` `2=candidate`, `3=active`, `4=ending`).
+- **Stop & Drain**: Send `0x61(reqId, sessionId, bootId)` → continue ACKing every incoming `0xD2` record (through `kind=5` `terminal`) with 13 B `0x65`.
 
-Each notification fragment arrives on `d8a1fb32-0f18-46ed-a6bd-1d807c8a1153` with header `[0xD2, 0x02, seq(u32 LE), offset(u16 LE), payload...]`. Reassemble to 128 bytes and verify IEEE 802.3 CRC32 over bytes `0..123` against `u32@124`:
+### V2 Live Rep Results (`0xD2` on `d8a1fb32-...`, 128 bytes reassembled `GPV2`)
+
+Each notification fragment (`8 < len <= 244`) has header `[0xD2, 0x02, resultId(u32 LE), fragOffset(u16 LE), payload...]`. Reassemble to 128 bytes, verify `u32@0x14 == resultId`, and verify IEEE 802.3 CRC32 over bytes `0x00..0x7B` against `u32@0x7C`:
 
 | Offset | Type | Meaning |
 |---|---|---|
 | `0x00` | `char[4]` | Magic `"GPV2"` (`47 50 56 32`) |
 | `0x04` | `u8` | Version (`2`) |
-| `0x05` | `u8` | Kind (`1` = phase start, `2` = phase complete, `3` = set summary, `4` = session start) |
-| `0x06` | `u16` | Flags (`bit 1` / `0x0002` observed on valid `kind=2` rep records; client accepts `flags & 0x03`) |
-| `0x08` | `u8[8]` | `bootId` (matches `0xEA[4..11]`) |
-| `0x10` | `u32` | `sessionId` (matches `0xEB u32@4`) |
-| `0x14` | `u32` | `recSeq` |
-| `0x18` | `u32` | `setId` (matches `0xE4 u32@4`) |
-| `0x20` | `u32` | `repIndex` |
-| `0x24` | `u32` | `windowId` |
-| `0x30` | `u64` | Phase start timestamp (µs) |
-| `0x38` | `u64` | Phase end timestamp (µs) |
-| `0x40` | `f32` | **Mean velocity in cm/s** (`÷ 100` → m/s; verified: `29.336956 cm/s × 0.8125 s = 23.836277 cm`) |
-| `0x44` | `f32` | **Peak velocity in cm/s** (`÷ 100` → m/s; verified: `37.900223 cm/s → 0.379 m/s`) |
-| `0x48` | `f32` | **Range of motion in cm** (already in cm; verified: `23.836275 cm`) |
-| `0x4C` | `f32` | Propulsive velocity in cm/s (`÷ 100` → m/s; `0` for eccentric) |
-| `0x54` | `f32` | Configured min rep distance in mm (`50.0`) |
-| `0x5C` | `u8` | Phase (`1` = concentric, `2` = eccentric / lowering) |
-| `0x5D` | `u8` | Signal quality / state (`0x04` observed) |
-| `0x5E` | `u8` | Sub-kind (`0x05` observed on eccentric `kind=2`) |
-| `0x60` | `u32` | Monotonic timestamp / counter |
-| `0x68` | `f32` | Propulsive acceleration (`cm/s² ÷ 100` when `> 30`, else `m/s²`) |
-| `0x7C` | `u32` | IEEE CRC32 over bytes `0x00..0x7B` |
+| `0x05` | `u8` | Kind (`1=phaseStarted`, `2=phaseCompleted`, `3=setEvent`, `4=segment`, `5=terminal`) |
+| `0x06` | `u16` | Flags (valid mask `0x0007`; **bit 0 = `qualified`**, i.e. meets min ROM & rep criteria; bits 1–2 unread — note: unqualified sub-50mm noise can have `flags=0x0002` with `bit 0 == 0`!) |
+| `0x08` | `u64` | `bootId` (`!= 0`, matches `0xEA[4..11]`) |
+| `0x10` | `u32` | `sessionId` (`!= 0`, matches `0xEB[4..7]`, used in `0x65` ACK) |
+| `0x14` | `u32` | `resultId` / `recordSeq` (`!= 0`, monotonic +1, matches `0xD2` header `[2..5]`, used in `0x65` ACK) |
+| `0x18` | `u64` | `operationId` (`!= 0`) |
+| `0x20` | `u32` | `segmentId` (`!= 0` when `kind <= 2`) |
+| `0x24` | `u32` | `phaseId` (`!= 0` when `kind <= 2`) |
+| `0x28` | `u32` | `setId` (matches `0xE4[4..7]`) |
+| `0x2C` | `u32` | `count` (`firmware_rep_count`) |
+| `0x30` | `u64` | `startTime` in microseconds (`µs`) |
+| `0x38` | `u64` | `endTime` in microseconds (`µs`, `>= startTime` for `kind == 2`) |
+| `0x40` | `f32` | `meanVelocity` in **mm/s** (`÷ 1000.0` → m/s) |
+| `0x44` | `f32` | Peak velocity in **mm/s** (`÷ 1000.0` → m/s; finite-checked, unread by v2.2.0 getters) |
+| `0x48` | `f32` | `distance` (ROM) in **mm** (`÷ 10.0` → cm) |
+| `0x4C` | `f32` | `mpv` (mean propulsive velocity) in **mm/s** (`÷ 1000.0` → m/s, **requires `u8@0x5E == 1`**) |
+| `0x54` | `f32` | Configured min rep distance in mm (e.g. `50.0`) |
+| `0x58` | `u32` | `precedingResultCount` (for `kind == 5` terminal, `== resultId - 1`) |
+| `0x5C` | `u8` | `motionPhase` (`1=concentric`, `2=eccentric`) |
+| `0x5D` | `u8` | `reasonCode` (`3=IMU_CONTINUITY_LOST`, `4=IMU_INVALID_INPUT`, `6=IMU_RECOVERY_TIMEOUT`) |
+| `0x5E` | `u8` | `propulsiveStatus` (**`1` = valid propulsive phase**, gates both `mpv@0x4C` and `propulsiveAcceleration@0x68`) |
+| `0x5F` | `u8` | `setEvent` (`0=none, 1=phasesAssociated, 2=started, 5=ended, 6=interrupted, 7=discarded`) |
+| `0x68` | `f32`/`u32` | Union: `f32 propulsiveAcceleration` in **mm/s²** (`÷ 1000.0` → m/s², when `kind <= 2 && u8@0x5E == 1 && != 0`), OR `u32 firstPhaseId` (when `setEvent == phasesAssociated`) |
+| `0x6C` | `u32` | `secondPhaseId` |
+| `0x70` | `u32` | `problemBits` (mask `0x1F`: bit 0=`IMU_SAMPLE_GAP`, 1=`IMU_CONTINUITY_LOST`, 2=`IMU_INVALID_INPUT`, 3=`IMU_RANGE_LIMIT`, 4=`IMU_RECOVERY_TIMEOUT`) |
+| `0x78` | `u32` | Terminal loss counter (`hasTerminalLoss`: `u32@0x70 != 0 || u32@0x78 != 0`) |
+| `0x7C` | `u32` | IEEE 802.3 **CRC32** over `GPV2[0x00..0x7B]` (124 B, used in `0x65` ACK) |
 
 ---
 

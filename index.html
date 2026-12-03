@@ -1291,34 +1291,36 @@
     const CMD_STOP     = 0x04;
     const CMD_END      = 0x05;
 
-    // V2 (fw-2.90.8+, ESP-IDF / NimBLE) — NOTE: NEVER touch V2 OTA service 46af04dc-... or opcodes 0x70..0x76
+    // V2 (fw-2.90.8+, ESP-IDF / NimBLE, verified against official Gpath v2.2.0 libapp.so)
+    // NOTE: NEVER touch V2 OTA service 46af04dc-... or opcodes 0x70..0x76
     const V2_SERVICE_UUID      = '34e06fd6-23c3-47f0-90ea-def5e3d1726e';
     const V2_CHR_CMD_UUID      = '58775354-81ea-446c-a90f-962564dc1225';
     const V2_CHR_SESSION_UUID  = '918ffb4b-d399-472f-b81f-f77f653a89bd';
     const V2_CHR_CALIB_UUID    = '5dfec28f-e5e4-4993-801a-2c84133c222b';
     const V2_CHR_SET_UUID      = 'c88ee236-08ae-48a4-b320-e928174d919c';
-    const V2_CHR_RESULT_UUID   = '58e5c291-a7b2-4f17-9289-5e6b21db742e';
-    const V2_CHR_TRANSFER_UUID = '38cf7f0b-4c79-47c5-9fd5-afbd8087872f';
-    const V2_CHR_SAMPLES_UUID  = 'd8a1fb32-0f18-46ed-a6bd-1d807c8a1153';
+    const V2_CHR_RESULT_UUID   = 'd8a1fb32-0f18-46ed-a6bd-1d807c8a1153'; // 0xD2 GPV2 Results Stream
+    const V2_CHR_TRANSFER_UUID = '38cf7f0b-4c79-47c5-9fd5-afbd8087872f'; // 0xEB Session Status
+    const V2_CHR_SAMPLES_UUID  = '58e5c291-a7b2-4f17-9289-5e6b21db742e'; // 0xD0 GPB1 Samples Stream (unsubscribed)
     const V2_CHR_CAPS_UUID     = '8be196ec-bcd9-4fc5-a5a4-e583742c87cc';
     const V2_CHR_POWER_UUID    = 'be23f205-36ab-4eb7-9b5f-2a173853bbae';
     const BLE_BATTERY_SVC_UUID = '0000180f-0000-1000-8000-00805f9b34fb';
     const BLE_BATTERY_CHR_UUID = '00002a19-0000-1000-8000-00805f9b34fb';
     const V2_CMD_APP_READY     = 0x06;
     const V2_CMD_READ_SETTINGS = 0x41;
-    const V2_CMD_ACK_RESULT    = 0x52;
     const V2_CMD_LINK_HEALTH   = 0x54;
     const V2_CMD_START_SET     = 0x60;
     const V2_CMD_STOP_SET      = 0x61;
     const V2_CMD_TRANSFER_STAT = 0x64;
+    const V2_CMD_ACK_RESULT    = 0x65; // 13 B: [0x65, sessionId(4), resultId(4), crc32(4)]
     const V2_CMD_APP_CONTEXT   = 0x69;
-    const V2_APP_CTX_WORKOUT   = 0x01;
-    const V2_APP_CTX_IDLE      = 0x02;
-    const V2_START_MODE_FLAGS  = [0x40, 0x80, 0x00];
+    const V2_CMD_END_SET       = 0x6C;
+    const V2_APP_CTX_IDLE      = 0x01; // idleFg
+    const V2_APP_CTX_WORKOUT   = 0x03; // workoutFg
+    const V2_START_MODE_FLAGS  = [0x80, 0x00, 0x40]; // 0x80 compact first, then 0x00 float32, 0x40 fixed16
     const V2_RESULT_MAGIC      = 0xD2;
     const V2_RESULT_VERSION    = 0x02;
     const V2_RESULT_SIZE       = 128;
-    const V2_BUILD_TAG         = 'v2-r3';
+    const V2_BUILD_TAG         = 'v2-r4';
 
     // --- Storage Keys ---
     const KEY_EXERCISES = 'gpath_exercises_v1';
@@ -1356,16 +1358,16 @@
     let v2Diag = null;
     let v2LateStartUntil = 0;
     let v2StartingSet = false;
-    let v2SessionState = 0;
+    let v2SessionState = 0;      // 0xE1[4] measurement state (0=off..3=measuring)
     let v2E1ConnSeq = 0;
     let v2E1SessionSeq = 0;
-    let v2SetState = 0;
-    let v2EbSessId = 0;
-    let v2EbStreamId = 0;
-    let v2EbFlags = 0;
-    let v2XferPending = null;
-    let v2XferHead = null; // { sess: u32@4, lastSeq: u32@12 } from 0xEB
-    let v2RecFloor = null;
+    let v2SetState = 0;          // 0xE4[2] set state (0=waiting..3=active)
+    let v2ActiveSessionId = 0;   // active 0xEB sessionId started by this app
+    let v2EbState = 0;           // 0xEB[2] session state (0=idle..10=aborted)
+    let v2EbSessId = 0;          // 0xEB[4..7] sessionId
+    let v2EbLastReqId = 0;       // 0xEB[8..11] lastRequestId
+    let v2EbFlags = 0;           // 0xEB[18] flags
+    let v2XferPending = null;    // 0xEB[16..17] resultCount
     let v2StartReqId = 0;
     let v2StaleSetIdAtStart = 0;
     function v2MarkSetStarted() {
@@ -1382,7 +1384,7 @@
     }
     function v2ResetDiag() {
       v2Diag = { ready86At: 0, lease: '', sess: '', set: '', cal: '', xfer: '', subFail: [], writeErr: '', e0: [], start: '',
-        d2: { frag: 0, badHdr: 0, lastBadHdr: '', rec: 0, bad: 0, kinds: {} }, ack: { sent: 0, err: 0 }, unknown: 0, recLogged: 0, txAckLogged: 0 };
+        d2: { frag: 0, badHdr: 0, lastBadHdr: '', rec: 0, bad: 0, kinds: {} }, ackSent: 0, ackErr: 0, unknown: 0, recLogged: 0, txAckLogged: 0 };
     }
     v2ResetDiag();
     function v2NoteWriteErr(arr, err) {
@@ -1406,9 +1408,8 @@
       if (d.start) parts.push('start=' + d.start);
       const kinds = Object.entries(d.d2.kinds).map(([k, n]) => `k${k}:${n}`).join('/');
       parts.push(`d2=${d.d2.frag}f/${d.d2.rec}r${kinds ? '(' + kinds + ')' : ''}${d.d2.bad ? '/' + d.d2.bad + 'crc' : ''}${d.d2.badHdr ? '/hdr:' + d.d2.lastBadHdr : ''}`);
-      const ackLbl = v2Ack.exhausted ? 'LOPPU' : v2AckCandLabel(V2_ACK_CANDS[v2Ack.idx]);
-      parts.push(`ack=${d.ack.sent}/${d.ack.err}err/${ackLbl}${v2Ack.verified ? '✓' : '?'}`);
-      if (v2StopFmt && v2StopFmt.savedKind) parts.push('stop=' + v2StopFmt.savedKind + '✓');
+      parts.push(`ack65=${d.ackSent}/${d.ackErr}err`);
+      if (v2ActiveSessionId > 0) parts.push('sid=' + v2ActiveSessionId);
       if (v2XferPending !== null) parts.push('jono=' + v2XferPending);
       if (d.xfer) parts.push('xfer=' + d.xfer);
       if (d.subFail.length) parts.push('tilaus-virhe=' + d.subFail.join(','));
@@ -1426,8 +1427,7 @@
     function v2LogTx(arr, tag = '', isAck = false) {
       if (!arr || typeof logBleDiag !== 'function') return;
       if (isAck && v2Diag) {
-        if (v2Ack.verified && v2Diag.txAckLogged >= 6) return;
-        if (v2Diag.txAckLogged++ >= 80) return;
+        if (v2Diag.txAckLogged++ >= 6) return;
       }
       const dv = new DataView(arr.buffer, arr.byteOffset, arr.byteLength);
       logBleDiag('v2-tx', `${tag ? tag + ' ' : ''}${v2HexOf(dv)}`);
@@ -2188,353 +2188,124 @@
       return buf;
     }
 
-    // Paced, bounded ACK (0x52) discovery for 0xD2 records.
-    // All candidates are 9 B or 13 B (<= 17 B, safely under Bluefy's 20 B ATT write limit).
-    // 2026-12-02 live log proved: 5 B -> E0 52 02, 17 B -> E0 52 02, 21 B -> ATT write err 2,
-    // and all 9 B pairs solely from rec.raw[0x00..0x2C]+fragSeq -> E0 52 09.
-    // Legacy keys ('gpath_v2_ackfmt', 'gpath_v2_ackcand2', 'gpath_v2_ackcand3') are purged.
-    const KEY_V2_ACK_CAND = 'gpath_v2_ackcand4';
-    const KEY_V2_STOP_FMT = 'gpath_v2_stopfmt';
-    const V2_ACK_MAX_TRIES_PER_REC = 3;
+    // Purge all legacy heuristic ACK/stop localStorage keys from pre-v2-r4 builds
     function v2PurgeLegacyStorage() {
       try {
         localStorage.removeItem('gpath_v2_ackfmt');
         localStorage.removeItem('gpath_v2_ackcand2');
         localStorage.removeItem('gpath_v2_ackcand3');
+        localStorage.removeItem('gpath_v2_ackcand4');
+        localStorage.removeItem('gpath_v2_stopfmt');
       } catch {}
     }
     v2PurgeLegacyStorage();
-    function v2ReadRecU32(rec, off) {
-      if (!rec || !rec.raw || off + 4 > rec.raw.byteLength) return 0;
-      return new DataView(rec.raw.buffer, rec.raw.byteOffset, rec.raw.byteLength).getUint32(off, true);
-    }
-    function v2PackU32s(opcode, vals) {
-      const buf = new Uint8Array(1 + 4 * vals.length);
-      const dv = new DataView(buf.buffer);
-      buf[0] = opcode;
-      for (let i = 0; i < vals.length; i++) dv.setUint32(1 + 4 * i, (vals[i] || 0) >>> 0, true);
-      return buf;
-    }
-    function v2PackAckHdr4(b1, b2, b3, b4, tailU32) {
-      const buf = new Uint8Array(9);
+    let v2WriteErrCount = 0;
+
+    // Exact 0xD2 GPV2 Result ACK (verified from official Gpath v2.2.0 libapp.so):
+    // 13 B Write With Response on command char (58775354-...):
+    // [0x65, sessionId(u32 LE), resultId(u32 LE), crc32(u32 LE)]
+    function v2EncodeAckResult(sessionId, resultId, crc32) {
+      const buf = new Uint8Array(13);
       const dv = new DataView(buf.buffer);
       buf[0] = V2_CMD_ACK_RESULT;
-      buf[1] = b1 & 0xFF; buf[2] = b2 & 0xFF; buf[3] = b3 & 0xFF; buf[4] = b4 & 0xFF;
-      dv.setUint32(5, (tailU32 || 0) >>> 0, true);
+      dv.setUint32(1, (sessionId || 0) >>> 0, true);
+      dv.setUint32(5, (resultId || 0) >>> 0, true);
+      dv.setUint32(9, (crc32 || 0) >>> 0, true);
       return buf;
     }
-    const V2_ACK_CANDS = [
-      // Priority 9 B (1 + 8 B) untested candidates
-      { id: 'eb8+recSeq',    usesReq: false, enc: (r) => v2EbStreamId > 0 ? v2PackU32s(0x52, [v2EbStreamId, v2ReadRecU32(r, 0x14)]) : null },
-      { id: 'recSeq+eb8',    usesReq: false, enc: (r) => v2EbStreamId > 0 ? v2PackU32s(0x52, [v2ReadRecU32(r, 0x14), v2EbStreamId]) : null },
-      { id: 'eb4+eb8',       usesReq: false, enc: () => (v2EbSessId > 0 && v2EbStreamId > 0) ? v2PackU32s(0x52, [v2EbSessId, v2EbStreamId]) : null },
-      { id: 'eb8+eb4',       usesReq: false, enc: () => (v2EbSessId > 0 && v2EbStreamId > 0) ? v2PackU32s(0x52, [v2EbStreamId, v2EbSessId]) : null },
-      { id: 'req+recSeq',    usesReq: true,  enc: (r, req) => v2PackU32s(0x52, [req, v2ReadRecU32(r, 0x14)]) },
-      { id: 'req+frag',      usesReq: true,  enc: (r, req) => v2PackU32s(0x52, [req, (r.fragSeq || 0) >>> 0]) },
-      { id: 'recSeq+crc',    usesReq: false, enc: (r) => v2PackU32s(0x52, [v2ReadRecU32(r, 0x14), v2ReadRecU32(r, 0x7C)]) },
-      { id: 'crc+recSeq',    usesReq: false, enc: (r) => v2PackU32s(0x52, [v2ReadRecU32(r, 0x7C), v2ReadRecU32(r, 0x14)]) },
-      { id: 'e1Sess+recSeq', usesReq: false, enc: (r) => v2E1SessionSeq > 0 ? v2PackU32s(0x52, [v2E1SessionSeq, v2ReadRecU32(r, 0x14)]) : null },
-      { id: 'recSeq+e1Sess', usesReq: false, enc: (r) => v2E1SessionSeq > 0 ? v2PackU32s(0x52, [v2ReadRecU32(r, 0x14), v2E1SessionSeq]) : null },
-      { id: 'e1Conn+recSeq', usesReq: false, enc: (r) => v2E1ConnSeq > 0 ? v2PackU32s(0x52, [v2E1ConnSeq, v2ReadRecU32(r, 0x14)]) : null },
-      { id: 's2+recSeq',     usesReq: false, enc: (r) => v2PackU32s(0x52, [2, v2ReadRecU32(r, 0x14)]) },
-      { id: 's1+recSeq',     usesReq: false, enc: (r) => v2PackU32s(0x52, [1, v2ReadRecU32(r, 0x14)]) },
-      { id: 's0+recSeq',     usesReq: false, enc: (r) => v2PackU32s(0x52, [0, v2ReadRecU32(r, 0x14)]) },
-      { id: 'recSeq+s2',     usesReq: false, enc: (r) => v2PackU32s(0x52, [v2ReadRecU32(r, 0x14), 2]) },
-      { id: '0x04+recSeq',   usesReq: false, enc: (r) => v2PackU32s(0x52, [v2ReadRecU32(r, 0x04), v2ReadRecU32(r, 0x14)]) },
-      { id: 'recSeq+0x04',   usesReq: false, enc: (r) => v2PackU32s(0x52, [v2ReadRecU32(r, 0x14), v2ReadRecU32(r, 0x04)]) },
-      { id: '0x60+recSeq',   usesReq: false, enc: (r) => v2PackU32s(0x52, [v2ReadRecU32(r, 0x60), v2ReadRecU32(r, 0x14)]) },
-      { id: 'recSeq+0x60',   usesReq: false, enc: (r) => v2PackU32s(0x52, [v2ReadRecU32(r, 0x14), v2ReadRecU32(r, 0x60)]) },
-      // Mixed-width 9 B headers
-      { id: 'b2k+recSeq',    usesReq: false, enc: (r) => v2PackAckHdr4(0x02, r.kind || 0, 0x00, 0x00, v2ReadRecU32(r, 0x14)) },
-      { id: 'b2s+recSeq',    usesReq: false, enc: (r) => { const s = v2ReadRecU32(r, 0x10) & 0xFFFF; return v2PackAckHdr4(0x02, 0x00, s & 0xFF, (s >>> 8) & 0xFF, v2ReadRecU32(r, 0x14)); } },
-      { id: 'bd2+recSeq',    usesReq: false, enc: (r) => v2PackAckHdr4(0xD2, 0x02, 0x00, 0x00, v2ReadRecU32(r, 0x14)) },
-      { id: 'startUs',       usesReq: false, enc: (r) => { if (!r || !r.raw || r.raw.byteLength < 0x38) return null; const b = new Uint8Array(9); b[0] = 0x52; b.set(r.raw.subarray(0x30, 0x38), 1); return b; } },
-      // Priority 13 B (1 + 12 B) candidates
-      { id: 'recSeq+boot',     usesReq: false, enc: (r) => { if (!v2BootId || v2BootId.length !== 8) return null; const b = new Uint8Array(13); b[0] = 0x52; new DataView(b.buffer).setUint32(1, v2ReadRecU32(r, 0x14), true); b.set(v2BootId, 5); return b; } },
-      { id: 'boot+recSeq',     usesReq: false, enc: (r) => { if (!v2BootId || v2BootId.length !== 8) return null; const b = new Uint8Array(13); b[0] = 0x52; b.set(v2BootId, 1); new DataView(b.buffer).setUint32(9, v2ReadRecU32(r, 0x14), true); return b; } },
-      { id: 'req+sess+recSeq', usesReq: true,  enc: (r, req) => v2PackU32s(0x52, [req, v2ReadRecU32(r, 0x10), v2ReadRecU32(r, 0x14)]) },
-      { id: 'req+eb8+recSeq',  usesReq: true,  enc: (r, req) => v2EbStreamId > 0 ? v2PackU32s(0x52, [req, v2EbStreamId, v2ReadRecU32(r, 0x14)]) : null },
-      { id: 'sess+recSeq+crc', usesReq: false, enc: (r) => v2PackU32s(0x52, [v2ReadRecU32(r, 0x10), v2ReadRecU32(r, 0x14), v2ReadRecU32(r, 0x7C)]) }
-    ];
-    function v2AckCandLabel(c) { return c ? c.id : '?'; }
-    const v2Ack = {
-      idx: 0, busy: false, lastKey: '', lastAt: 0, tentativeIdx: -1,
-      ebPendingBefore: null, ebFlagsBefore: 0,
-      okKeys: new Set(), rejected: new Set(), verified: false, saved: false, exhausted: false
-    };
-    function v2LoadSavedAckCand() {
-      try {
-        const saved = localStorage.getItem(KEY_V2_ACK_CAND);
-        const i = V2_ACK_CANDS.findIndex((c) => c.id === saved);
-        if (i >= 0 && !v2Ack.rejected.has(saved)) {
-          v2Ack.idx = i;
-          v2Ack.saved = true;
-          v2Ack.verified = true;
-          return;
-        }
-      } catch {}
-      v2Ack.idx = 0;
-      v2Ack.saved = false;
-      v2Ack.verified = false;
-    }
-    function v2ResetAckRuntime() {
-      v2Ack.busy = false;
-      v2Ack.lastKey = '';
-      v2Ack.lastAt = 0;
-      v2Ack.tentativeIdx = -1;
-      v2Ack.ebPendingBefore = null;
-      v2Ack.ebFlagsBefore = 0;
-      v2Ack.okKeys.clear();
-      v2Ack.rejected.clear();
-      v2Ack.exhausted = false;
-      v2LoadSavedAckCand();
-    }
-    v2LoadSavedAckCand();
-    let v2WriteErrCount = 0;
-    function v2EncodeAckCand(rec, cand, reqId = 0) {
-      if (!cand) return null;
-      const pkt = cand.enc(rec, reqId);
-      return (pkt && pkt.length <= 17) ? pkt : null;
-    }
-    function v2AckDedupSig(cand, pkt) {
-      if (!pkt) return '';
-      return cand.usesReq ? ('req:' + v2BytesToHex(pkt.subarray(5))) : ('raw:' + v2BytesToHex(pkt));
-    }
-    function v2ConfirmAckCand(idx, reason) {
-      const cand = V2_ACK_CANDS[idx];
-      if (!cand || v2Ack.verified) return;
-      v2Ack.idx = idx;
-      v2Ack.tentativeIdx = idx;
-      v2Ack.verified = true;
-      v2Ack.saved = true;
-      try { localStorage.setItem(KEY_V2_ACK_CAND, cand.id); } catch {}
-      logBleDiag('v2-ack-ok', `ACK-muoto ${cand.id} toimii (${reason})`);
-    }
-    function v2InvalidateVerifiedAck(reason) {
-      if (!v2Ack.verified) return;
-      const cand = V2_ACK_CANDS[v2Ack.idx];
-      if (cand) {
-        v2Ack.rejected.add(cand.id);
-        logBleDiag('v2-ack-fmt', `Tallennettu ACK ${cand.id} hylätty (${reason})`);
-      }
-      v2Ack.verified = false;
-      v2Ack.saved = false;
-      v2Ack.tentativeIdx = -1;
-      v2Ack.okKeys.clear();
-      try { localStorage.removeItem(KEY_V2_ACK_CAND); } catch {}
-      const nextIdx = V2_ACK_CANDS.findIndex((c) => !v2Ack.rejected.has(c.id));
-      v2Ack.idx = nextIdx >= 0 ? nextIdx : 0;
-    }
-    function v2CheckEbAckConfirm(newPending, newFlags) {
-      if (v2Ack.verified || v2Ack.tentativeIdx < 0) return;
-      if (v2Ack.ebPendingBefore !== null && newPending !== null && newPending < v2Ack.ebPendingBefore) {
-        const timeoutFlagJumped = ((newFlags & 0x04) !== 0) && ((v2Ack.ebFlagsBefore & 0x04) === 0);
-        if (!timeoutFlagJumped) {
-          v2ConfirmAckCand(v2Ack.tentativeIdx, `0xEB jono ${v2Ack.ebPendingBefore}->${newPending}`);
-        }
-      }
-    }
+
     function v2RecordKey(rec) {
-      return (rec.setId > 0 || rec.recSeq > 0) ? `${rec.setId}:${rec.recSeq}` : `0:0:${rec.fragSeq || 0}`;
-    }
-    async function v2AckRecord(rec) {
-      const key = v2RecordKey(rec);
-      const st = v2Ack;
-      if (st.exhausted || !dataChar) return;
-      const isRedelivery = key === st.lastKey && (Date.now() - st.lastAt) < 3500;
-      if (st.verified) {
-        if (isRedelivery) {
-          v2InvalidateVerifiedAck(`tietue ${key} tuli uudelleen`);
-        } else {
-          const cand = V2_ACK_CANDS[st.idx];
-          const reqId = cand && cand.usesReq ? ++v2ReqId : 0;
-          const pkt = v2EncodeAckCand(rec, cand, reqId);
-          if (!pkt) return;
-          const errBefore = v2WriteErrCount;
-          st.lastKey = key;
-          st.lastAt = Date.now();
-          v2LogTx(pkt, `ack:${cand.id}`, true);
-          if (v2Diag) v2Diag.ack.sent++;
-          writeBytes(pkt).then(() => {
-            if (v2WriteErrCount !== errBefore && st.verified && V2_ACK_CANDS[st.idx] === cand) {
-              if (v2Diag) v2Diag.ack.err++;
-              v2InvalidateVerifiedAck('kirjoitusvirhe');
-            }
-          });
-          return;
-        }
-      }
-      if (!st.busy && st.tentativeIdx >= 0 && isRedelivery) {
-        const bad = V2_ACK_CANDS[st.tentativeIdx];
-        logBleDiag('v2-ack-fmt', `ACK ${v2AckCandLabel(bad)} ei kuittaa (tietue ${key} tuli uudelleen)`);
-        if (bad) st.rejected.add(bad.id);
-        st.tentativeIdx = -1;
-        st.okKeys.clear();
-        st.saved = false;
-      }
-      if (st.busy) return;
-      st.busy = true;
-      try {
-        const order = [];
-        if (st.tentativeIdx >= 0 && !st.rejected.has(V2_ACK_CANDS[st.tentativeIdx].id)) {
-          order.push(st.tentativeIdx);
-        }
-        for (let i = 0; i < V2_ACK_CANDS.length; i++) {
-          if (i !== st.tentativeIdx && !st.rejected.has(V2_ACK_CANDS[i].id)) order.push(i);
-        }
-        const triedSigs = new Set();
-        let triesThisRec = 0;
-        for (const candIdx of order) {
-          if (!dataChar) return;
-          if (triesThisRec >= V2_ACK_MAX_TRIES_PER_REC) return;
-          const cand = V2_ACK_CANDS[candIdx];
-          const probePkt = v2EncodeAckCand(rec, cand, 1);
-          if (!probePkt) continue;
-          const sig = v2AckDedupSig(cand, probePkt);
-          if (triedSigs.has(sig)) continue;
-          triedSigs.add(sig);
-          const reqId = cand.usesReq ? ++v2ReqId : 0;
-          const pkt = cand.usesReq ? v2EncodeAckCand(rec, cand, reqId) : probePkt;
-          if (!pkt) continue;
-          triesThisRec++;
-          st.idx = candIdx;
-          const errBefore = v2WriteErrCount;
-          st.ebPendingBefore = v2XferPending;
-          st.ebFlagsBefore = v2EbFlags;
-          v2LogTx(pkt, `ack:${cand.id}`, true);
-          let ackSettled = false;
-          let earlyErr = null;
-          let settleAckWait = null;
-          const ackWaiter = {
-            predicate: (e) => e.kind === 'e0' && e.opcode === V2_CMD_ACK_RESULT,
-            resolve: (e) => { if (ackSettled) return; ackSettled = true; earlyErr = e; if (settleAckWait) settleAckWait(e); },
-            timer: null
-          };
-          v2PendingCmdWaiters.push(ackWaiter);
-          await writeBytes(pkt);
-          if (!dataChar) {
-            if (ackWaiter.timer) clearTimeout(ackWaiter.timer);
-            v2PendingCmdWaiters = v2PendingCmdWaiters.filter((w) => w !== ackWaiter);
-            return;
-          }
-          if (v2Diag) v2Diag.ack.sent++;
-          const r = ackSettled ? earlyErr : await new Promise((resolve) => {
-            settleAckWait = resolve;
-            ackWaiter.timer = setTimeout(() => resolve(null), 240);
-          });
-          if (ackWaiter.timer) clearTimeout(ackWaiter.timer);
-          v2PendingCmdWaiters = v2PendingCmdWaiters.filter((w) => w !== ackWaiter);
-          if (!dataChar) return;
-          if (v2WriteErrCount !== errBefore || (r && r.status !== 0)) {
-            if (v2Diag) v2Diag.ack.err++;
-            logBleDiag('v2-ack-fmt', `ACK ${cand.id} hylätty (${r ? 'E0 52 ' + r.status.toString(16).padStart(2, '0') : 'kirjoitusvirhe'})`);
-            st.rejected.add(cand.id);
-            st.tentativeIdx = -1;
-            st.okKeys.clear();
-            st.saved = false;
-            const nextAvail = V2_ACK_CANDS.findIndex((c) => !st.rejected.has(c.id));
-            if (nextAvail >= 0) st.idx = nextAvail;
-            continue;
-          }
-          st.tentativeIdx = candIdx;
-          st.lastKey = key;
-          st.lastAt = Date.now();
-          st.okKeys.add(key);
-          if (st.okKeys.size >= 2) {
-            v2ConfirmAckCand(candIdx, `${st.okKeys.size} tietuetta kuitattu`);
-          }
-          return;
-        }
-        if (st.rejected.size >= V2_ACK_CANDS.length) {
-          st.exhausted = true;
-          logBleDiag('v2-ack-fmt', 'Yksikään ACK-muoto ei kelvannut Pinille');
-        }
-      } finally {
-        st.busy = false;
-      }
+      const sid = rec.sessionId || rec.setId || 0;
+      return (sid > 0 || rec.recSeq > 0) ? `${sid}:${rec.recSeq}` : `0:0:${rec.fragSeq || 0}`;
     }
 
-    // Stop-set (0x61) smart fallback: tries 17 B [0x61, reqId(4), idParam(4), bootId(8)] across
-    // prioritized session/set ID candidates when Pin answers E0 61 09.
-    const V2_STOP_ID_KINDS = ['ebSess', 'ebStream', 'e1Sess', 'setId', 'startReq', 'zero'];
-    const v2StopFmt = { savedKind: '' };
-    function v2LoadSavedStopFmt() {
-      try {
-        const s = localStorage.getItem(KEY_V2_STOP_FMT) || '';
-        v2StopFmt.savedKind = V2_STOP_ID_KINDS.includes(s) ? s : '';
-      } catch { v2StopFmt.savedKind = ''; }
+    function v2AckRecord(rec) {
+      if (!dataChar || pinProtocolVersion !== 2 || !rec) return;
+      const sid = rec.sessionId || rec.setId || 0;
+      const rid = rec.recSeq || 0;
+      if (!(sid > 0 && rid > 0)) return;
+      const pkt = v2EncodeAckResult(sid, rid, rec.crc32 >>> 0);
+      v2LogTx(pkt, 'ack65', true);
+      if (v2Diag) v2Diag.ackSent++;
+      writeBytes(pkt);
     }
-    v2LoadSavedStopFmt();
-    function v2ResolveStopIdParam(kind, fallbackSetId = 0) {
-      if (kind === 'ebSess') return v2EbSessId >>> 0;
-      if (kind === 'ebStream') return v2EbStreamId >>> 0;
-      if (kind === 'e1Sess') return v2E1SessionSeq >>> 0;
-      if (kind === 'setId') return (fallbackSetId || v2ActiveSetId || v2LastSeenSetId) >>> 0;
-      if (kind === 'startReq') return v2StartReqId >>> 0;
-      return 0;
+
+    function v2IsTerminalEbState(state) {
+      return state === 0 || state === 8 || state === 9 || state === 10;
     }
-    async function v2StopSetCommand(preferredSetId = 0, opts = {}) {
+
+    // Deterministic Stop Session (0x61): 17 B [0x61, reqId(4), sessionId(4), bootId(8)]
+    async function v2StopSetCommand(opts = {}) {
       if (!dataChar || pinProtocolVersion !== 2 || !v2BootId) return { ok: false, reason: 'not_ready' };
-      const waitMs = opts.waitMs || 300;
-      const maxTries = opts.maxTries || V2_STOP_ID_KINDS.length;
-      const fromArmed = preferredSetId === 0 && v2SetState <= 0x01;
-      const kinds = [];
-      if (v2StopFmt.savedKind) kinds.push(v2StopFmt.savedKind);
-      for (const k of V2_STOP_ID_KINDS) if (!kinds.includes(k)) kinds.push(k);
-      const triedVals = new Set();
-      let tries = 0;
-      for (const kind of kinds) {
-        if (!dataChar || !v2BootId) return { ok: false, reason: 'disconnected' };
-        if (tries >= maxTries) break;
-        const val = v2ResolveStopIdParam(kind, preferredSetId);
-        if (val === 0 && kind !== 'zero') continue;
-        if (triedVals.has(val)) continue;
-        triedVals.add(val);
-        tries++;
-        const pkt = v2EncodeStopSet(++v2ReqId, val, v2BootId);
-        const errBefore = v2WriteErrCount;
-        v2LogTx(pkt, `stop:${kind}=${val}`);
-        let stopSettled = false;
-        let earlyStopRes = null;
-        let settleStopWait = null;
-        const stopWaiter = {
-          predicate: (e) => (e.kind === 'e0' && e.opcode === V2_CMD_STOP_SET) ||
-                            (e.kind === 'e1' && e.sessionState <= 0x01) ||
-                            (e.kind === 'e4' && (fromArmed ? e.state === 0x00 : (e.setId === 0 || e.state <= 0x01))),
-          resolve: (e) => { if (stopSettled) return; stopSettled = true; earlyStopRes = e; if (settleStopWait) settleStopWait(e); },
-          timer: null
-        };
-        v2PendingCmdWaiters.push(stopWaiter);
-        await writeBytes(pkt);
-        if (!dataChar) {
-          if (stopWaiter.timer) clearTimeout(stopWaiter.timer);
-          v2PendingCmdWaiters = v2PendingCmdWaiters.filter((w) => w !== stopWaiter);
-          return { ok: false, reason: 'disconnected' };
-        }
-        const res = stopSettled ? earlyStopRes : await new Promise((resolve) => {
-          settleStopWait = resolve;
-          stopWaiter.timer = setTimeout(() => resolve(null), waitMs);
-        });
+      const sessionId = (opts.sessionId !== undefined && opts.sessionId > 0)
+        ? opts.sessionId
+        : (v2ActiveSessionId || v2EbSessId || v2ActiveSetId);
+      if (!(sessionId > 0)) {
+        v2ActiveSetId = 0;
+        v2ActiveSessionId = 0;
+        return { ok: false, reason: 'no_session' };
+      }
+      const waitMs = opts.waitMs || 1500;
+      const waitTerminal = Boolean(opts.waitTerminal);
+      const pkt = v2EncodeStopSet(++v2ReqId, sessionId, v2BootId);
+      const errBefore = v2WriteErrCount;
+      v2LogTx(pkt, `stop61 sess=${sessionId}`);
+      let stopSettled = false;
+      let earlyStopRes = null;
+      let settleStopWait = null;
+      const stopWaiter = {
+        predicate: (e) => {
+          if (e.kind === 'e0' && e.opcode === V2_CMD_STOP_SET) return true;
+          if (e.kind === 'eb') {
+            return waitTerminal ? v2IsTerminalEbState(e.state) : (e.state === 0 || e.state >= 6);
+          }
+          if (!waitTerminal) {
+            if (e.kind === 'e1' && e.sessionState <= 0x01) return true;
+            if (e.kind === 'e4' && e.state === 0x00) return true;
+          }
+          return false;
+        },
+        resolve: (e) => { if (stopSettled) return; stopSettled = true; earlyStopRes = e; if (settleStopWait) settleStopWait(e); },
+        timer: null
+      };
+      v2PendingCmdWaiters.push(stopWaiter);
+      await writeBytes(pkt);
+      if (!dataChar) {
         if (stopWaiter.timer) clearTimeout(stopWaiter.timer);
         v2PendingCmdWaiters = v2PendingCmdWaiters.filter((w) => w !== stopWaiter);
-        if (!dataChar) return { ok: false, reason: 'disconnected' };
-        if (v2WriteErrCount !== errBefore || (res && res.kind === 'e0' && res.status !== 0)) {
-          const reason = (res && res.kind === 'e0') ? `E0 61 ${res.status.toString(16).padStart(2, '0')}` : 'kirjoitusvirhe';
-          logBleDiag('v2-stop-err', `0x61 (${kind}=${val}) hylätty (${reason})`);
-          if (kind === v2StopFmt.savedKind) {
-            v2StopFmt.savedKind = '';
-            try { localStorage.removeItem(KEY_V2_STOP_FMT); } catch {}
-          }
-          continue;
-        }
-        v2StopFmt.savedKind = kind;
-        try { localStorage.setItem(KEY_V2_STOP_FMT, kind); } catch {}
-        v2ActiveSetId = 0;
-        logBleDiag('v2-stop', `V2 sarja lopetettu (${kind}=${val})`);
-        return { ok: true, kind, val };
+        return { ok: false, reason: 'disconnected' };
       }
+      const res = stopSettled ? earlyStopRes : await new Promise((resolve) => {
+        settleStopWait = resolve;
+        stopWaiter.timer = setTimeout(() => resolve(null), waitMs);
+      });
+      if (stopWaiter.timer) clearTimeout(stopWaiter.timer);
+      v2PendingCmdWaiters = v2PendingCmdWaiters.filter((w) => w !== stopWaiter);
+      if (!dataChar) return { ok: false, reason: 'disconnected' };
       v2ActiveSetId = 0;
-      return { ok: false, reason: 'stop_rejected' };
+      v2ActiveSessionId = 0;
+      if (v2WriteErrCount !== errBefore || (res && res.kind === 'e0' && res.status !== 0)) {
+        const reason = (res && res.kind === 'e0') ? `E0 61 ${res.status.toString(16).padStart(2, '0')}` : 'kirjoitusvirhe';
+        logBleDiag('v2-stop-err', `0x61 (sess=${sessionId}) hylätty (${reason})`);
+        return { ok: false, reason: 'stop_rejected', status: res && res.kind === 'e0' ? res.status : undefined };
+      }
+      logBleDiag('v2-stop', `V2 sessio lopetettu (sess=${sessionId})`);
+      return { ok: true, sessionId };
+    }
+
+    function v2ParseSessionEb(dv) {
+      if (!dv || dv.byteLength < 12 || dv.getUint8(0) !== 0xEB) return null;
+      return {
+        version: dv.getUint8(1),
+        state: dv.getUint8(2),
+        reason: dv.getUint8(3),
+        sessionId: dv.getUint32(4, true),
+        lastRequestId: dv.getUint32(8, true),
+        lastSeq: dv.byteLength >= 16 ? dv.getUint32(12, true) : 0,
+        resultCount: dv.byteLength >= 18 ? dv.getUint16(16, true) : null,
+        flags: dv.byteLength >= 19 ? dv.getUint8(18) : 0,
+        mode: dv.byteLength >= 20 ? dv.getUint8(19) : 0
+      };
     }
 
     function v2ParseCapabilities(dv) {
@@ -2638,38 +2409,42 @@
       const actualCrc = v2Crc32(bytes, 124);
       if (actualCrc !== expectedCrc) return null;
       const flags = dv.getUint16(6, true);
-      const setId = dv.getUint32(0x10, true);
+      const sessionId = dv.getUint32(0x10, true);
       const recSeq = dv.getUint32(0x14, true);
-      const e4SetId = dv.getUint32(0x18, true);
-      const repIndex = dv.getUint32(0x20, true);
-      const windowId = dv.getUint32(0x24, true);
+      const segmentId = dv.getUint32(0x20, true);
+      const phaseId = dv.getUint32(0x24, true);
+      const e4SetId = dv.getUint32(0x28, true);
+      const fwRepCount = dv.getUint32(0x2C, true);
       const startUs = v2ReadU64LE(dv, 0x30);
       const endUs = v2ReadU64LE(dv, 0x38);
-      // fw-2.90.8 verified units (vel * dt == rom): 0x40 meanVel cm/s, 0x44 peakVel cm/s, 0x48 ROM cm, 0x4C propVel cm/s
-      const meanVelCmS = dv.getFloat32(0x40, true);
-      const peakVelCmS = dv.getFloat32(0x44, true);
-      const romCmRaw = dv.getFloat32(0x48, true);
-      const propVelCmS = dv.getFloat32(0x4C, true);
-      const propAccRaw = dv.getFloat32(0x68, true);
+      // Verified official libapp.so units: 0x40 meanVel mm/s, 0x44 peakVel mm/s, 0x48 ROM mm, 0x4C mpv mm/s, 0x68 propAcc mm/s²
+      const meanVelMmS = dv.getFloat32(0x40, true);
+      const peakVelMmS = dv.getFloat32(0x44, true);
+      const romMm = dv.getFloat32(0x48, true);
+      const propVelMmS = dv.getFloat32(0x4C, true);
+      const propAccMmS2 = dv.getFloat32(0x68, true);
       const phase = dv.getUint8(0x5C); // 1 = concentric, 2 = eccentric
-      const signalQuality = dv.getUint8(0x5D);
-      const subKind = dv.getUint8(0x5E);
-      // Real fw-2.90.8 kind=2 records set bit 1 (flags=0x0002); accept bit 0 OR bit 1
-      const validBit = (flags & 0x03) !== 0;
-      const peakVel = (Number.isFinite(peakVelCmS) && peakVelCmS > 0) ? peakVelCmS / 100.0 : null;
-      const propVel = (Number.isFinite(propVelCmS) && propVelCmS > 0) ? propVelCmS / 100.0 : null;
-      const propAcc = (Number.isFinite(propAccRaw) && propAccRaw > 0) ? (propAccRaw > 30 ? propAccRaw / 100.0 : propAccRaw) : null;
+      const reasonCode = dv.getUint8(0x5D);
+      const subKind = dv.getUint8(0x5E); // 1 = valid propulsive phase (gates mpv@0x4C & propAcc@0x68)
+      const setEvent = dv.getUint8(0x5F);
+      // Official libapp.so V2Result.qualified: bit 0 of flags@0x06
+      const validBit = (flags & 0x01) !== 0;
+      const peakVel = (Number.isFinite(peakVelMmS) && peakVelMmS > 0) ? peakVelMmS / 1000.0 : null;
+      const propVel = (subKind === 1 && Number.isFinite(propVelMmS) && propVelMmS > 0) ? propVelMmS / 1000.0 : null;
+      const propAcc = (subKind === 1 && Number.isFinite(propAccMmS2) && propAccMmS2 !== 0) ? propAccMmS2 / 1000.0 : null;
       return {
         version, kind, flags, validBit,
-        setId, recSeq, e4SetId, repIndex, windowId,
+        sessionId, setId: sessionId, recSeq, segmentId, phaseId, e4SetId, fwRepCount,
+        repIndex: segmentId, windowId: phaseId,
         fragSeq: bytes.fragSeq || recSeq,
+        crc32: expectedCrc,
         raw: bytes,
         startUs, endUs,
-        meanVel: Number.isFinite(meanVelCmS) ? meanVelCmS / 100.0 : NaN,
+        meanVel: Number.isFinite(meanVelMmS) ? meanVelMmS / 1000.0 : NaN,
         peakVel,
-        romCm: Number.isFinite(romCmRaw) ? romCmRaw : null,
+        romCm: Number.isFinite(romMm) ? romMm / 10.0 : null,
         propVel, propAcc,
-        phase, signalQuality, subKind
+        phase, reasonCode, signalQuality: reasonCode, subKind, setEvent
       };
     }
 
@@ -2699,6 +2474,7 @@
     function v2ResetSessionState() {
       v2BootId = null;
       v2ActiveSetId = 0;
+      v2ActiveSessionId = 0;
       v2LastSeenSetId = 0;
       v2CalibrationValid = null;
       v2LateStartUntil = 0;
@@ -2707,19 +2483,16 @@
       v2E1ConnSeq = 0;
       v2E1SessionSeq = 0;
       v2SetState = 0;
+      v2EbState = 0;
       v2EbSessId = 0;
-      v2EbStreamId = 0;
+      v2EbLastReqId = 0;
       v2EbFlags = 0;
       v2XferPending = null;
-      v2XferHead = null;
-      v2RecFloor = null;
       v2StartReqId = 0;
       v2StaleSetIdAtStart = 0;
       v2LastConcStartUs = 0;
       v2LastEccEndUs = 0;
       for (const k of Object.keys(v2DiagLastHex)) delete v2DiagLastHex[k];
-      v2ResetAckRuntime();
-      v2LoadSavedStopFmt();
     }
 
     function v2ClearBindings() {
@@ -2838,8 +2611,8 @@
       try {
         if (dataChar) {
           if (pinProtocolVersion === 2) {
-            if ((v2ActiveSetId > 0 || v2SessionState === 0x03) && v2BootId) {
-              await v2StopSetCommand(v2ActiveSetId, { maxTries: 1, waitMs: 150 });
+            if ((v2ActiveSessionId > 0 || (v2EbSessId > 0 && v2EbState >= 1 && v2EbState <= 7) || v2ActiveSetId > 0 || v2SessionState === 0x03) && v2BootId) {
+              await v2StopSetCommand({ waitMs: 300 });
               await sleep(50);
             }
             await writeBytes(new Uint8Array([V2_CMD_APP_CONTEXT, V2_APP_CTX_IDLE]));
@@ -3047,20 +2820,49 @@
     }
 
     function v2ApplyTransferStatus(dv) {
-      if (!dv || dv.byteLength < 12 || dv.getUint8(0) !== 0xEB) return;
+      const eb = v2ParseSessionEb(dv);
+      if (!eb) return null;
       v2DiagPacket('eb', dv);
       v2Diag.xfer = v2HexOf(new DataView(dv.buffer, dv.byteOffset, Math.min(dv.byteLength, 12)));
-      const sess = dv.getUint32(4, true);
-      const stream = dv.getUint32(8, true);
-      const lastSeq = dv.byteLength >= 16 ? dv.getUint32(12, true) : 0;
-      const pending = dv.byteLength >= 18 ? dv.getUint16(16, true) : null;
-      const flags = dv.byteLength >= 20 ? dv.getUint16(18, true) : 0;
-      if (sess > 0) v2EbSessId = sess;
-      if (stream > 0) v2EbStreamId = stream;
-      v2XferPending = pending;
-      v2EbFlags = flags;
-      if (dv.byteLength >= 16) v2XferHead = { sess, lastSeq };
-      v2CheckEbAckConfirm(pending, flags);
+      v2EbState = eb.state;
+      v2EbSessId = eb.sessionId;
+      v2EbLastReqId = eb.lastRequestId;
+      v2XferPending = eb.resultCount;
+      v2EbFlags = eb.flags;
+      // Official libapp.so: sync requestId strictly above 0xEB[8..11] lastRequestId
+      if (eb.lastRequestId > v2ReqId) v2ReqId = eb.lastRequestId;
+      return eb;
+    }
+
+    async function v2ProbeSessionStatus(timeoutMs = 600) {
+      if (!dataChar || pinProtocolVersion !== 2) return null;
+      let settled = false;
+      let earlyEb = null;
+      let resolveWait = null;
+      const waiter = {
+        predicate: (e) => e.kind === 'eb',
+        resolve: (e) => { if (settled) return; settled = true; earlyEb = e; if (resolveWait) resolveWait(e); },
+        timer: null
+      };
+      v2PendingCmdWaiters.push(waiter);
+      await writeBytes(new Uint8Array([V2_CMD_TRANSFER_STAT]));
+      if (!dataChar) {
+        if (waiter.timer) clearTimeout(waiter.timer);
+        v2PendingCmdWaiters = v2PendingCmdWaiters.filter((w) => w !== waiter);
+        return null;
+      }
+      const res = settled ? earlyEb : await new Promise((resolve) => {
+        resolveWait = resolve;
+        waiter.timer = setTimeout(() => resolve(null), timeoutMs);
+      });
+      if (waiter.timer) clearTimeout(waiter.timer);
+      v2PendingCmdWaiters = v2PendingCmdWaiters.filter((w) => w !== waiter);
+      if (res) return res;
+      if (v2Chars && v2Chars.transfer) {
+        const dv = await v2ReadOptional(v2Chars.transfer);
+        if (dv) return v2ApplyTransferStatus(dv);
+      }
+      return null;
     }
 
     async function openV2GattSession(server, v2Service) {
@@ -3080,11 +2882,11 @@
       const setChar = await getOptChar(V2_CHR_SET_UUID);
       const powerChar = await getOptChar(V2_CHR_POWER_UUID);
       const resultChar = await getOptChar(V2_CHR_RESULT_UUID);
-      const samplesChar = await getOptChar(V2_CHR_SAMPLES_UUID);
       const transferChar = await getOptChar(V2_CHR_TRANSFER_UUID);
 
-      // fw-2.90.8 streams 0xD2 live rep records on V2_CHR_SAMPLES_UUID (d8a1fb32-...); subscribe to both resultChar and samplesChar
-      v2Chars = { cmd: cmdChar, caps: capsChar, session: sessionChar, calib: calibChar, set: setChar, power: powerChar, result: resultChar, samples: samplesChar, transfer: transferChar };
+      // Subscribe to V2_CHR_RESULT_UUID (d8a1fb32-... = 0xD2 GPV2 Results Stream).
+      // Do NOT subscribe to V2_CHR_SAMPLES_UUID (58e5c291-... = 0xD0 raw samples stream, unused).
+      v2Chars = { cmd: cmdChar, caps: capsChar, session: sessionChar, calib: calibChar, set: setChar, power: powerChar, result: resultChar, transfer: transferChar };
       dataChar = cmdChar;
 
       // Read 0xEA Capabilities first (readable even before iOS pairing prompt)
@@ -3105,7 +2907,6 @@
       await v2SubscribeChar(setChar, 'set', 2);
       await v2SubscribeChar(powerChar, 'power', 1);
       await v2SubscribeChar(resultChar, 'result', 2);
-      await v2SubscribeChar(samplesChar, 'samples', 2);
       await v2SubscribeChar(transferChar, 'transfer', 1);
 
       // Read initial states (after pairing/encryption is established)
@@ -3147,14 +2948,12 @@
         if (curSet.setId > 0) v2LastSeenSetId = curSet.setId;
         v2Diag.set = `0x${curSet.state.toString(16)}/#${curSet.setId}`;
       }
-      // Prime 0xEB transfer status so backlog filtering & session/stream IDs are ready before Set #1
+      // Prime 0xEB session status so v2ReqId syncs with lastRequestId before Set #1
       const initXferDv = await v2ReadOptional(transferChar);
-      if (initXferDv && initXferDv.byteLength >= 12 && initXferDv.getUint8(0) === 0xEB) {
-        v2ApplyTransferStatus(initXferDv);
-      }
+      const initEb = initXferDv ? v2ApplyTransferStatus(initXferDv) : null;
       if (sess) logBleDiag('v2-conn', `session state=0x${sess.sessionState.toString(16)} seq=${sess.sessionSeq} cal=${sess.calRecordState}; set state=${curSet ? '0x' + curSet.state.toString(16) + ' id=' + curSet.setId : '-'}`);
 
-      // Mandatory V2 application-ready handshake (0x06 -> 0x86) + workout lease (0x69 0x01 -> 0xE5)
+      // Wake handshake (0x06 -> 0x86) + workoutFg app context (0x69 0x03 -> 0xE5)
       for (let attempt = 0; attempt < 2; attempt++) {
         const readyWait = v2WaitForEvent((e) => e.kind === 'ready86', 1800);
         await writeBytes(new Uint8Array([V2_CMD_APP_READY]));
@@ -3166,7 +2965,7 @@
       await writeBytes(new Uint8Array([V2_CMD_APP_CONTEXT, V2_APP_CTX_WORKOUT]));
       await leaseWait;
       v2LastLeaseAt = Date.now();
-      if (!v2XferHead) {
+      if (!initEb) {
         writeBytes(new Uint8Array([V2_CMD_TRANSFER_STAT]));
       }
 
@@ -3205,11 +3004,20 @@
       }
       if (!v2BootId) return { ok: false, reason: 'no_boot_id' };
 
-      if (v2ActiveSetId > 0 || v2SessionState === 0x03) {
-        // Stop any running session/set first; starting right after without stop triggers E0 60 03 (busy)
-        await v2StopSetCommand(v2ActiveSetId);
-        await sleep(250);
+      // 1. Official libapp.so pre-start flow: probe 0x64 -> sync v2ReqId > 0xEB[8..11]
+      await v2ProbeSessionStatus(600);
+      if (!dataChar) return { ok: false, reason: 'disconnected' };
+
+      // 2. If a prior session is still active/draining (state 1..7), stop it with 0x61 and wait for terminal state {0,8,9,10}
+      if (v2EbSessId > 0 && v2EbState >= 1 && v2EbState <= 7) {
+        logBleDiag('v2-prestop', `Suljetaan keskeneräinen sessio ennen aloitusta (sess=${v2EbSessId}, state=${v2EbState})`);
+        await v2StopSetCommand({ sessionId: v2EbSessId, waitTerminal: true, waitMs: 3000 });
+        await sleep(200);
+      } else if (v2ActiveSetId > 0 || v2SessionState === 0x03) {
+        await v2StopSetCommand({ waitTerminal: true, waitMs: 1500 });
+        await sleep(200);
       }
+      if (!dataChar) return { ok: false, reason: 'disconnected' };
 
       if (Date.now() - v2LastLeaseAt >= 20000) {
         const lw = v2WaitForEvent((e) => e.kind === 'e5', 1000);
@@ -3218,52 +3026,60 @@
         v2LastLeaseAt = Date.now();
       }
 
-      // 0x03 = not ready / busy (e.g. previous set still finalizing). Retry with growing backoff.
+      // 0x03 = not ready / busy. Retry with growing backoff.
       const V2_BUSY_BACKOFF_MS = [300, 800, 1500];
       let busyRetries = 0;
       v2StaleSetIdAtStart = v2LastSeenSetId;
       v2LateStartUntil = 0;
-      // Snapshot backlog floor right before 0x60; only records created strictly BEFORE this start are backlog
-      v2RecFloor = (v2XferHead && v2XferHead.sess > 0 && v2XferHead.lastSeq > 0)
-        ? { sess: v2XferHead.sess, seq: v2XferHead.lastSeq }
-        : null;
       for (let i = v2StartModeIdx; i < V2_START_MODE_FLAGS.length; ) {
         const modeByte = V2_START_MODE_FLAGS[i];
         const reqId = ++v2ReqId;
         v2StartReqId = reqId;
         const prevSessionState = v2SessionState;
         let sawSessionCycle = prevSessionState !== 0x03;
+        let matchedSessionId = 0;
         const startedAt = Date.now();
-        // Accept either:
-        // 1) 0xE4 entering an active set state (>=0x02) with a new setId, OR
-        // 2) Armed session completion: 0xE1 reaching state 0x03 with 0xE4 at state 0x01 (mode 0x80 zeroing ~3.9 s)
+        // Wait for 0xEB confirming sessionId for reqId AND sensor zeroing completion (E1=3 or E4>=1),
+        // or direct E4 active set / armed completion.
         const replyWait = v2WaitForEvent((e) => {
           if (e.kind === 'e0' && e.opcode === V2_CMD_START_SET) return true;
+          if (e.kind === 'eb' && e.lastRequestId === reqId && e.sessionId > 0) {
+            matchedSessionId = e.sessionId;
+            v2ActiveSessionId = e.sessionId;
+            if (v2SessionState === 0x03 || v2SetState >= 0x02) return true;
+          }
           if (e.kind === 'e1') {
             if (e.sessionState <= 0x02) sawSessionCycle = true;
-            if (sawSessionCycle && e.sessionState === 0x03 && v2SetState === 0x01) return true;
+            if (e.sessionState === 0x03 && (matchedSessionId > 0 || (sawSessionCycle && v2SetState === 0x01))) return true;
           }
           if (e.kind === 'e4') {
-            if (e.setId > 0 && e.state >= 0x02 && (e.setId !== v2StaleSetIdAtStart || prevSessionState !== 0x03)) return true;
-            if (sawSessionCycle && e.state === 0x01 && v2SessionState === 0x03) return true;
+            if (e.setId > 0 && e.state >= 0x02 && (matchedSessionId > 0 || e.setId !== v2StaleSetIdAtStart || prevSessionState !== 0x03)) return true;
+            if (e.state === 0x01 && v2SessionState === 0x03 && (matchedSessionId > 0 || sawSessionCycle)) return true;
           }
           return false;
         }, 6000);
         const startPkt = v2EncodeStartSet(reqId, modeByte, v2BootId);
-        v2LogTx(startPkt, `start:0x${modeByte.toString(16)}`);
+        v2LogTx(startPkt, `start60:0x${modeByte.toString(16)}`);
         await writeBytes(startPkt);
         const res = await replyWait;
-        const armedOk = Boolean(res && ((res.kind === 'e1' && res.sessionState === 0x03 && v2SetState === 0x01) || (res.kind === 'e4' && res.state === 0x01 && v2SessionState === 0x03)));
+        const ebConfirmedOnly = Boolean(!res && matchedSessionId > 0);
+        const armedOk = Boolean(ebConfirmedOnly || (res && (
+          (res.kind === 'eb' && matchedSessionId > 0) ||
+          (res.kind === 'e1' && res.sessionState === 0x03) ||
+          (res.kind === 'e4' && res.state === 0x01 && v2SessionState === 0x03)
+        )));
         const activeE4Ok = Boolean(res && res.kind === 'e4' && res.setId > 0 && res.state >= 0x02);
-        v2Diag.start = `0x${modeByte.toString(16)}:${res ? (res.kind === 'e0' ? 'E0 ' + res.status.toString(16) : (armedOk ? 'valmis' : 'ok')) : 'ei vastausta'} ${((Date.now() - startedAt) / 1000).toFixed(1)}s`;
+        v2Diag.start = `0x${modeByte.toString(16)}:${res ? (res.kind === 'e0' ? 'E0 ' + res.status.toString(16) : (armedOk ? 'valmis' : 'ok')) : (ebConfirmedOnly ? 'eb-ok' : 'ei vastausta')} ${((Date.now() - startedAt) / 1000).toFixed(1)}s`;
         if (activeE4Ok || armedOk) {
           v2StartModeIdx = i;
           if (activeE4Ok) v2ActiveSetId = res.setId;
+          if (matchedSessionId > 0) v2ActiveSessionId = matchedSessionId;
+          else if (v2EbSessId > 0 && v2EbState >= 1 && v2EbState <= 5) v2ActiveSessionId = v2EbSessId;
           v2CalibrationValid = true;
           logBleDiag('v2-start', armedOk
-            ? `V2 sessio valmis liikkeelle (E1=0x03, E4=0x01, mode=0x${modeByte.toString(16)})`
-            : `V2 sarja käynnistetty (setId=${res.setId}, mode=0x${modeByte.toString(16)})`);
-          return { ok: true, setId: activeE4Ok ? res.setId : 0, armed: armedOk };
+            ? `V2 sessio valmis liikkeelle (sid=${v2ActiveSessionId}, E1=0x${v2SessionState.toString(16)}, E4=0x${v2SetState.toString(16)}, mode=0x${modeByte.toString(16)})`
+            : `V2 sarja käynnistetty (sid=${v2ActiveSessionId}, setId=${res.setId}, mode=0x${modeByte.toString(16)})`);
+          return { ok: true, sessionId: v2ActiveSessionId, setId: activeE4Ok ? res.setId : 0, armed: armedOk };
         }
         if (res && res.kind === 'e0') {
           logBleDiag('v2-start-err', `0x60 virhe status=0x${res.status.toString(16)} (mode=0x${modeByte.toString(16)})`);
@@ -3276,15 +3092,11 @@
             logBleDiag('v2-busy', `Pin varattu (0x03), uusi yritys ${busyRetries}/${V2_BUSY_BACKOFF_MS.length} ${backoff} ms päästä`);
             await sleep(backoff);
             if (busyRetries === 2) {
-              // Escalation: only send 0x61 if a session or set is actually active
-              if (v2SessionState === 0x03 || v2ActiveSetId > 0) {
-                logBleDiag('v2-busy', `Suljetaan aktiivinen sessio/sarja (sess=0x${v2SessionState.toString(16)}, setId=${v2ActiveSetId})`);
-                await v2StopSetCommand(v2ActiveSetId || v2LastSeenSetId);
+              await v2ProbeSessionStatus(600);
+              if (v2EbSessId > 0 && v2EbState >= 1 && v2EbState <= 7) {
+                logBleDiag('v2-busy', `Suljetaan aktiivinen sessio (sess=${v2EbSessId}, state=${v2EbState})`);
+                await v2StopSetCommand({ sessionId: v2EbSessId, waitTerminal: true, waitMs: 1500 });
               }
-              // Query transfer status (unsent result records can block a new set)
-              const xw = v2WaitForEvent((e) => e.kind === 'eb', 800);
-              await writeBytes(new Uint8Array([V2_CMD_TRANSFER_STAT]));
-              await xw;
               const iw = v2WaitForEvent((e) => e.kind === 'e5', 1000);
               await writeBytes(new Uint8Array([V2_CMD_APP_CONTEXT, V2_APP_CTX_IDLE]));
               await iw;
@@ -3306,7 +3118,6 @@
             continue;
           }
           if (res.status === 0x03 && i + 1 < V2_START_MODE_FLAGS.length) {
-            // Still busy in this mode: the mode may need setup we don't send -> try the older mode flags once each
             logBleDiag('v2-busy', `Pin varattu tilassa 0x${modeByte.toString(16)}, kokeillaan tilaa 0x${V2_START_MODE_FLAGS[i + 1].toString(16)}`);
             busyRetries = V2_BUSY_BACKOFF_MS.length;
             i++;
@@ -3333,10 +3144,11 @@
           if (fbActive || fbArmed) {
             v2StartModeIdx = i;
             if (fbActive) v2ActiveSetId = fallbackSet.setId;
+            if (v2EbSessId > 0) v2ActiveSessionId = v2EbSessId;
             logBleDiag('v2-start', fbArmed
-              ? `V2 sessio valmis liikkeelle (luettu, E1=0x03, E4=0x01, mode=0x${modeByte.toString(16)})`
+              ? `V2 sessio valmis liikkeelle (luettu, sid=${v2ActiveSessionId}, E1=0x03, E4=0x01, mode=0x${modeByte.toString(16)})`
               : `V2 sarja käynnistetty (luettu, setId=${fallbackSet.setId}, mode=0x${modeByte.toString(16)})`);
-            return { ok: true, setId: fbActive ? fallbackSet.setId : 0, armed: fbArmed };
+            return { ok: true, sessionId: v2ActiveSessionId, setId: fbActive ? fallbackSet.setId : 0, armed: fbArmed };
           }
           await sleep(700);
         }
@@ -3646,10 +3458,8 @@
       if (currentReps.length > 0) barMovedSinceZero = true;
 
       let v2StopPromise = null;
-      if (pinProtocolVersion === 2 && dataChar && v2BootId && (v2ActiveSetId > 0 || v2SessionState === 0x03 || wasSetActive)) {
-        const stopId = v2ActiveSetId;
-        v2ActiveSetId = 0;
-        v2StopPromise = v2StopSetCommand(stopId);
+      if (pinProtocolVersion === 2 && dataChar && v2BootId && (v2ActiveSessionId > 0 || (v2EbSessId > 0 && v2EbState >= 1 && v2EbState <= 7) || v2ActiveSetId > 0 || v2SessionState === 0x03 || wasSetActive)) {
+        v2StopPromise = v2StopSetCommand();
       }
 
       // Automatically save completed set when user ends the set so next set starts fresh
@@ -3998,17 +3808,16 @@
 
     function handleV2ResultRecord(rec) {
       if (!rec) return;
-      // Acknowledge every valid CRC-checked 0xD2 record (even if setId/recSeq is 0) so the Pin advances its queue
-      if (dataChar && pinProtocolVersion === 2) {
+      // Official libapp.so: ACK EVERY CRC-valid 0xD2 GPV2 record (kind 1..5, including idle/post-stop drain) with 13 B 0x65
+      if (rec.sessionId > 0 && rec.recSeq > 0 && dataChar && pinProtocolVersion === 2) {
         v2AckRecord(rec);
       }
       const dedupKey = v2RecordKey(rec);
       if (v2ProcessedResultKeys.has(dedupKey)) return;
-      // Record field 0x10 is the session counter (not 0xE4 setId) and 0xEB u32@12 is the last
-      // created record seq. Records created strictly before our start command are backlog: drain, never count.
-      if (v2RecFloor && (rec.setId < v2RecFloor.sess || (rec.setId === v2RecFloor.sess && rec.recSeq <= v2RecFloor.seq))) {
+      // Clean session-based backlog filtering: drain (ACK above) and skip records from prior sessions
+      if (v2ActiveSessionId > 0 && rec.sessionId > 0 && rec.sessionId !== v2ActiveSessionId) {
         v2ProcessedResultKeys.add(dedupKey);
-        logBleDiag('v2-old-rec', `Ennen sarjaa syntynyt tietue ohitettu (s=${rec.setId}, seq=${rec.recSeq}, kind=${rec.kind}, raja=${v2RecFloor.sess}/${v2RecFloor.seq})`);
+        logBleDiag('v2-old-rec', `Vanhan session tietue kuitattu ja ohitettu (sess=${rec.sessionId}, seq=${rec.recSeq}, kind=${rec.kind}, oma=${v2ActiveSessionId})`);
         return;
       }
       v2ProcessedResultKeys.add(dedupKey);
@@ -4094,9 +3903,8 @@
         logBleDiag('v2-e0', v2HexOf(dv));
         v2Diag.e0.push(`${opcode.toString(16)}:${status.toString(16).padStart(2, '0')}`);
         if (v2Diag.e0.length > 8) v2Diag.e0.shift();
-        if (opcode === V2_CMD_ACK_RESULT && status !== 0 && v2Ack.verified) {
-          if (v2Diag) v2Diag.ack.err++;
-          v2InvalidateVerifiedAck(`E0 52 ${status.toString(16).padStart(2, '0')}`);
+        if (opcode === V2_CMD_ACK_RESULT && status !== 0 && v2Diag) {
+          v2Diag.ackErr++;
         }
         v2NotifyWaiters({ kind: 'e0', opcode, status });
         return;
@@ -4110,10 +3918,10 @@
         return;
       }
 
-      // 0xEB: V2 transfer status (pending result records)
+      // 0xEB: V2 Session status (sessionId, lastRequestId, resultCount)
       if (b0 === 0xEB) {
-        v2ApplyTransferStatus(dv);
-        v2NotifyWaiters({ kind: 'eb' });
+        const eb = v2ApplyTransferStatus(dv);
+        if (eb) v2NotifyWaiters({ kind: 'eb', ...eb });
         return;
       }
 
