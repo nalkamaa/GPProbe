@@ -741,8 +741,9 @@ test('4. ownVelocityCost filters todayObs by +-7.5% 1RM & avoids mid-session fal
     const plan = api.computeDailyPlan(ex, '2026-11-21');
     assert.equal(plan.stage, 'plan');
     assert.equal(plan.reps, 3, `${ex} reps should stay 3 at end of 2026-11-21`);
-    // Kyykky (normaali valmius +2,0 %) = 4x3 (jäljellä 0); penkki (kevyt päivä, valmius +4,6 % & RIR 4) = 5x3 (+1 työsarja -> jäljellä 1)
-    assert.equal(plan.remainingSets, ex === 'Sotilaspenkkipunnerrus' ? 1 : 0, `${ex} remainingSets mismatch`);
+    // Kyykky: 110 kg (~69 % < 70 % REF_PCT_MIN) jää lämmittelyksi → 1. 127.5 kg on ankkuri, 3 työsarjaa tehty -> 1 jäljellä (4×3);
+    // Penkki (kevyt päivä, valmius +4,6 % & RIR 4): 5×3 (+1 työsarja -> jäljellä 1)
+    assert.equal(plan.remainingSets, 1, `${ex} remainingSets mismatch`);
     if (ex === 'Sotilaspenkkipunnerrus') {
       assert.equal(plan.lightDay, true);
       assert.equal(plan.lightDayBonusSets, 1);
@@ -756,15 +757,27 @@ test('5. Rep progression: 2026-11-25 squat progresses reps, bench falls back to 
   const { api } = loadApp();
   const { w1029, w1111, w1121 } = buildFixtures();
   api.vbtSettings.goal = 'baseStrength';
+  // 110 kg (~69 % < 70 % REF_PCT_MIN) ei vielä yksin lukitse suunnitelmaa -> needRef
+  api.workouts = [w1029, w1111, w1121, {
+    date: '2026-11-25',
+    sets: [
+      { exercise: 'Jalkakyykky', weightKg: 110, targetReps: 3, reps: w1121.sets[0].reps }
+    ]
+  }];
+  assert.equal(api.computeDailyPlan('Jalkakyykky', '2026-11-25').stage, 'needRef', '110 kg (<70%) alone must stay needRef');
+
+  // 120 kg (~75 %) ja penkki 85 kg (~71 %) ankkurisarjojen jälkeen päivän suunnitelma aktivoituu
   api.workouts = [w1029, w1111, w1121, {
     date: '2026-11-25',
     sets: [
       { exercise: 'Jalkakyykky', weightKg: 110, targetReps: 3, reps: w1121.sets[0].reps },
-      { exercise: 'Sotilaspenkkipunnerrus', weightKg: 77.5, targetReps: 3, reps: [w1121.sets[6].reps[0]] }
+      { exercise: 'Jalkakyykky', weightKg: 120, targetReps: 3, reps: [makeRep(0.575, 65), makeRep(0.560, 65), makeRep(0.545, 65)] },
+      { exercise: 'Sotilaspenkkipunnerrus', weightKg: 85, targetReps: 3, reps: [makeRep(0.475, 29.8)] }
     ]
   }];
 
   const sq = api.computeDailyPlan('Jalkakyykky', '2026-11-25');
+  assert.equal(sq.stage, 'plan');
   assert.equal(sq.progression.mode, 'reps');
   assert.equal(sq.load, 127.5);
   assert.equal(sq.reps, 4);
@@ -774,6 +787,7 @@ test('5. Rep progression: 2026-11-25 squat progresses reps, bench falls back to 
   assert.ok(altHtml.includes(`data-plan-apply="${sq.alt.load}|${sq.alt.reps}"`));
 
   const bp = api.computeDailyPlan('Sotilaspenkkipunnerrus', '2026-11-25');
+  assert.equal(bp.stage, 'plan');
   assert.equal(bp.progression.mode, 'load', 'Bench must fall back to load progression when +1 rep exceeds VL cap');
   assert.equal(bp.load, 90);
   assert.equal(bp.reps, 3);
@@ -785,7 +799,7 @@ test('5. Rep progression: 2026-11-25 squat progresses reps, bench falls back to 
   assert.ok(!sqPeak.alt || sqPeak.alt.kind !== 'reps', 'Peaking must not propose rep progression alt');
 });
 
-test('6. "+1 toisto ok" skips ref set, uses valid.length, and voice cue toggles audioSession', () => {
+test('6. "+1 toisto ok" skips ref set, allows mid-session RIR>=4, uses valid.length, and voice cue toggles audioSession', () => {
   const { api, audioSessionLog, audioEvents, getLastAudioEl, getSpokenTexts } = loadApp();
   const { w1029, w1111, w1121 } = buildFixtures();
   api.vbtSettings.goal = 'baseStrength';
@@ -796,12 +810,19 @@ test('6. "+1 toisto ok" skips ref set, uses valid.length, and voice cue toggles 
   const aRef = api.analyzeSet(w1121.sets[0].reps, 'Jalkakyykky', 110, { dateStr: '2026-11-21' });
   assert.equal(api.extraRepHint(aRef, 3, 3, { isRef: true }), null);
 
-  // Kelvollinen viimeinen työsarja (#10 penkki 87.5 kg x 3)
+  // Kelvollinen työsarja (#10 penkki 87.5 kg x 3, VL 9.1 %, RIR 4)
   api.workouts = [w1029, w1111, w1121];
   const aWork = api.analyzeSet(w1121.sets[9].reps, 'Sotilaspenkkipunnerrus', 87.5, { dateStr: '2026-11-21' });
-  assert.equal(api.extraRepHint(aWork, 3, 3), null, 'extraRepHint must fail closed without isLastWorkSet: true');
-  assert.equal(api.extraRepHint(aWork, 3, 3, { isRef: false, isWorkSet: true, isLastWorkSet: false }), null, 'Earlier work set must not prompt +1 rep');
+  assert.equal(api.extraRepHint(aWork, 3, 3), null, 'extraRepHint must fail closed without isWorkSet: true');
+  assert.ok(api.extraRepHint(aWork, 3, 3, { isRef: false, isWorkSet: true, isLastWorkSet: false }), 'Mid-session clean work set with RIR>=4 and VL<0.5*cutoff must prompt +1 rep');
   assert.ok(api.extraRepHint(aWork, 3, 3, { isRef: false, isWorkSet: true, isLastWorkSet: true }), 'Clean last work set should allow +1 rep');
+  // Kesken treenin RIR 3 ei vielä anna +1 toistoa (jotta ei vedetä RIR 2:een), viimeisessä sarjassa RIR 3 riittää
+  const aMidRir3 = api.analyzeSet([makeRep(0.375, 30), makeRep(0.365, 30), makeRep(0.355, 30)], 'Sotilaspenkkipunnerrus', 92.5, { dateStr: '2026-11-21' });
+  assert.equal(aMidRir3.rirEnd, 3);
+  assert.equal(api.extraRepHint(aMidRir3, 3, 3, { isRef: false, isWorkSet: true, isLastWorkSet: false }), null, 'Mid-session RIR=3 must not prompt +1 rep');
+  assert.ok(api.extraRepHint(aMidRir3, 3, 3, { isRef: false, isWorkSet: true, isLastWorkSet: true }), 'Last work set RIR=3 may still prompt +1 rep');
+  // Enintään +2 lisätoistoa / sarja
+  assert.equal(api.extraRepHint(aWork, 3, 1, { isRef: false, isWorkSet: true, isLastWorkSet: false }), null, 'Must cap extra rep cue at +2 reps over target');
 
   // Epäilyttävä telineestä otto (1 suspect + 2 valid) ei saa täyttää targetReps=3
   const withUnrack = [makeRep(0.18, 28), makeRep(0.50, 29), makeRep(0.49, 29)];
@@ -1136,13 +1157,10 @@ test('12. Full 2026-10-29 + 2026-11-24 deadlift replay & computeDailyPlan checkp
   };
 
   const p2 = planAt(2);
-  assert.equal(p2.stage, 'plan');
-  assert.equal(p2.load, 120);
-  assert.equal(p2.reps, 4);
-  assert.equal(p2.progression.mode, 'reps');
-  assert.equal(p2.alt.load, 125);
+  assert.equal(p2.stage, 'needRef', '110 kg (~65% < 70% REF_PCT_MIN) must remain needRef until 120 kg anchor');
 
   const p3 = planAt(3);
+  assert.equal(p3.stage, 'plan');
   assert.equal(p3.load, 125);
   assert.equal(p3.reps, 3);
   assert.equal(p3.sets, 4);
@@ -1150,16 +1168,19 @@ test('12. Full 2026-10-29 + 2026-11-24 deadlift replay & computeDailyPlan checkp
 
   const p4 = planAt(4);
   assert.equal(p4.load, 130);
-  assert.equal(p4.reps, 3);
-  assert.equal(p4.sets, 4);
+  // Set #4 ylitti VL 20 % rajan (22.7 %, stopAfterCompleted=2) -> dynaaminen suunnitelma skaalaa aktiivisen toistotavoitteen 2:een
+  assert.equal(p4.reps, 2);
+  assert.equal(p4.adjust && p4.adjust.repDropOption && p4.adjust.repDropOption.reps, 2);
+  assert.equal(p4.sets, p4.doneSets + p4.remainingSets);
   assert.equal(p4.doneSets, 1);
   assert.equal(p4.doneReps, 3);
 
   const pFullRaw = planAt(8, false);
   assert.equal(pFullRaw.doneSets, 5);
   assert.equal(pFullRaw.doneReps, 9);
-  assert.equal(pFullRaw.remainingSets, 1);
-  assert.equal(pFullRaw.remainingReps, 3);
+  // 140 kg (~83 % 1RM) + baseStrength rirMin=3 -> 4×2 = 8 toistoa, joten 9 tehdyn toiston jälkeen volyymi on jo täynnä
+  assert.equal(pFullRaw.remainingSets, 0);
+  assert.equal(pFullRaw.remainingReps, 0);
 
   const pFullOvr = planAt(8, true);
   assert.equal(pFullOvr.doneSets, 5);
@@ -2992,16 +3013,19 @@ test('26. Anchor warmup guard (2026-11-29 Set #3), light-day +1 set priority & l
   assert.equal(planAfterSet3.stage, 'plan');
   assert.equal(planAfterSet3.ref.set.weightKg, 120);
 
-  // 3. Työsarja #6 (3/4, remainingSets=2) on kevyt (VL 0.4 %, RIR 4), mutta EI viimeinen sarja -> EI "+1 toisto"
+  // 3. Työsarja #6 (3/4, remainingSets=2) on kevyt (VL 0.4 %, RIR 4): kesken treenin sallitaan "+1 toisto" kun RIR >= 4 ja VL < 0.5*raja
   api.workouts = [w1029, w1111, w1121, { date: '2026-11-29', sets: sets1129.slice(0, 5) }];
   const ctxSet6 = api.extraRepSetContext('Jalkakyykky', '2026-11-29', 132.5);
   assert.equal(ctxSet6.isWorkSet, true);
   assert.equal(ctxSet6.isLastWorkSet, false, 'Set #6 (2 remaining sets) must not be marked as last work set');
   api.activeSetMeta = { exercise: 'Jalkakyykky', weightKg: 132.5 };
   api.currentReps = sets1129[5].reps;
-  assert.equal(api.liveExtraRepHint(2), null, 'Set #6 must not prompt +1 rep before the last work set');
+  assert.ok(api.liveExtraRepHint(2), 'Set #6 with VL 0.4% and RIR 4 must prompt +1 rep mid-session');
+  // Jos RIR on kesken treenin vain 3 (ei >=4), "+1 toisto" ei laukea ennen viimeistä työsarjaa
+  api.currentReps = [makeRep(0.455, 67, { stick: 0.410 }), makeRep(0.445, 67, { stick: 0.395 })];
+  assert.equal(api.liveExtraRepHint(2), null, 'Mid-session set with RIR 3 must not prompt +1 rep');
 
-  // 4. Työsarja #7 (4/4, remainingSets=1) ON viimeinen työsarja -> "+1 toisto" on sallittu kevyellä sarjalla
+  // 4. Työsarja #7 (4/4, remainingSets=1) ON viimeinen työsarja -> "+1 toisto" on sallittu kevyellä sarjalla (myös RIR 3)
   api.workouts = [w1029, w1111, w1121, { date: '2026-11-29', sets: sets1129.slice(0, 6) }];
   const ctxSet7 = api.extraRepSetContext('Jalkakyykky', '2026-11-29', 132.5);
   assert.equal(ctxSet7.isWorkSet, true);
@@ -3013,18 +3037,30 @@ test('26. Anchor warmup guard (2026-11-29 Set #3), light-day +1 set priority & l
   // 5. Kun päivän kaikki työsarjat on jo tehty (remainingSets=0), "+1 toisto" ei enää laukea
   api.workouts = [w1029, w1111, w1121, { date: '2026-11-29', sets: sets1129 }];
   const ctxAfterDone = api.extraRepSetContext('Jalkakyykky', '2026-11-29', 132.5);
+  assert.equal(ctxAfterDone.isWorkSet, false);
   assert.equal(ctxAfterDone.isLastWorkSet, false);
   assert.equal(api.liveExtraRepHint(3), null);
 
-  // 6. Kevyt päivä ankkurisarjan hyvän valmiuden perusteella -> ensisijaisesti +1 työsarja (4x3 -> 5x3)
-  // ja "+1 toisto" sallittu vasta 5. (viimeisessä) työsarjassa
+  // 6. Kevyt päivä ankkurisarjan hyvän valmiuden perusteella:
+  //    - Kun sarjat jäävät RIR 5+:aan perusvoimassa, nostetaan ensin toistoja (3 -> 4, tavoite RIR 3–4)
+  //    - Kun sarjat ovat jo RIR 4 -haarukassa, lisätään +1 työsarja (4×3 -> 5×3)
   const fastAnchor = {
     exercise: 'Jalkakyykky', weightKg: 120, targetReps: 3,
     reps: [makeRep(0.610, 66), makeRep(0.605, 66), makeRep(0.595, 66)]
   };
-  const lightWorkSet = {
+  const lightWorkSetRir5 = {
     exercise: 'Jalkakyykky', weightKg: 135, targetReps: 3,
     reps: [makeRep(0.545, 66), makeRep(0.540, 66), makeRep(0.525, 66)]
+  };
+  api.workouts = [w1029, w1111, w1121, { date: '2026-11-29', sets: [fastAnchor, lightWorkSetRir5, lightWorkSetRir5] }];
+  const pRir5Nudge = api.computeDailyPlan('Jalkakyykky', '2026-11-29');
+  assert.equal(pRir5Nudge.adjust && pRir5Nudge.adjust.type, 'up');
+  assert.equal(pRir5Nudge.adjust && pRir5Nudge.adjust.kind, 'reps');
+  assert.equal(pRir5Nudge.reps, 4, 'baseStrength RIR 5 set should nudge reps 3 -> 4 toward RIR 3-4');
+
+  const lightWorkSet = {
+    exercise: 'Jalkakyykky', weightKg: 135, targetReps: 3,
+    reps: [makeRep(0.505, 66), makeRep(0.500, 66), makeRep(0.490, 66)]
   };
   api.workouts = [w1029, w1111, w1121, { date: '2026-11-29', sets: [fastAnchor, lightWorkSet, lightWorkSet] }];
   const pLightReadiness = api.computeDailyPlan('Jalkakyykky', '2026-11-29');
@@ -3032,27 +3068,27 @@ test('26. Anchor warmup guard (2026-11-29 Set #3), light-day +1 set priority & l
   assert.equal(pLightReadiness.lightDay, true);
   assert.equal(pLightReadiness.lightDayBonusSets, 1);
   assert.equal(pLightReadiness.reps, 3);
-  assert.equal(pLightReadiness.sets, 5, 'Light day must increase heavy 3-rep sets from 4 to 5');
+  assert.equal(pLightReadiness.sets, 5, 'Light day with RIR 4 sets must increase heavy 3-rep sets from 4 to 5');
   assert.equal(pLightReadiness.remainingSets, 3);
 
-  // 4. työsarja (3 tehty / 5) ei ole vielä viimeinen -> ei "+1 toisto"
+  // 4. työsarja (3 tehty / 5): lightWorkSet (VL 3.0 %, RIR 4) laukaisee "+1 toisto" kesken treenin
   api.workouts = [w1029, w1111, w1121, { date: '2026-11-29', sets: [fastAnchor, lightWorkSet, lightWorkSet, lightWorkSet] }];
   api.activeSetMeta = { exercise: 'Jalkakyykky', weightKg: 135 };
   api.currentReps = lightWorkSet.reps;
-  assert.equal(api.liveExtraRepHint(3), null, 'Set 4 of 5 on light day must not trigger +1 rep');
+  assert.ok(api.liveExtraRepHint(3), 'Set 4 of 5 with VL 3.0% and RIR>=4 must trigger +1 rep mid-session');
 
-  // 5. työsarja (4 tehty / 5) ON viimeinen -> "+1 toisto" laukeaa
+  // 5. työsarja (4 tehty / 5) ON viimeinen -> "+1 toisto" laukeaa myös RIR 3:lla
   api.workouts = [w1029, w1111, w1121, { date: '2026-11-29', sets: [fastAnchor, lightWorkSet, lightWorkSet, lightWorkSet, lightWorkSet] }];
   assert.ok(api.liveExtraRepHint(3), 'Set 5 of 5 (last work set) on light day must trigger +1 rep');
 
-  // 7. Kevyt päivä kesken treenin (normaali valmius, mutta 2 ensimmäistä työsarjaa kevyitä) -> lisää +1 työsarja (4 -> 5)
+  // 7. Kevyt päivä kesken treenin (normaali valmius, mutta 2 ensimmäistä työsarjaa kevyitä RIR 4 -haarukassa) -> lisää +1 työsarja (4 -> 5)
   const normAnchor = {
     exercise: 'Jalkakyykky', weightKg: 120, targetReps: 3,
     reps: [makeRep(0.530, 66), makeRep(0.525, 66), makeRep(0.515, 66)]
   };
   const lightWork132 = {
     exercise: 'Jalkakyykky', weightKg: 132.5, targetReps: 3,
-    reps: [makeRep(0.515, 66), makeRep(0.510, 66), makeRep(0.495, 66)]
+    reps: [makeRep(0.480, 66), makeRep(0.475, 66), makeRep(0.460, 66)]
   };
   api.workouts = [w1029, w1111, w1121, { date: '2026-11-29', sets: [normAnchor, lightWork132] }];
   const pAfter1 = api.computeDailyPlan('Jalkakyykky', '2026-11-29');
@@ -4683,6 +4719,158 @@ test('32. Selected exercise persistence, V2 15s drain wait, IMU_RANGE_LIMIT & un
   assert.ok(recLogs[1].msg.includes('kind=2 ph=2 valid=0') && recLogs[1].msg.includes('rom=15.0cm') && recLogs[1].msg.includes('fl=0x2') && recLogs[1].msg.includes('rc=4') && recLogs[1].msg.includes('sub=0'));
 
   await drainTimers(api.disconnectPin());
+});
+
+test('33. 2026-12-08 Jalkakyykky baseStrength replay: 70% anchor guard, RIR 3-4 targeting, dynamic plan scaling & mid-session "+1 toisto" cue', () => {
+  const { api, els } = loadApp();
+  const { w1029, w1111, w1121 } = buildFixtures();
+  api.vbtSettings.goal = 'baseStrength';
+  api.vbtSettings.mode = 'guided';
+  els.get('workoutDate').value = '2026-12-08';
+
+  // Exact 2026-12-08 squat session from user CSV
+  const s1_110x5 = {
+    exercise: 'Jalkakyykky', weightKg: 110, targetReps: 5,
+    reps: [
+      makeRep(0.604, 69.4, { low: 0.547 }),
+      makeRep(0.642, 67.5, { low: 0.348 }),
+      makeRep(0.585, 62.9, { low: 0.336 }),
+      makeRep(0.588, 61.0, { low: 0.654 }),
+      makeRep(0.594, 65.4, { low: 0.136 })
+    ]
+  };
+  const sAnchor_125x3 = {
+    exercise: 'Jalkakyykky', weightKg: 125, targetReps: 3,
+    reps: [
+      makeRep(0.531, 69.7, { low: 0.264 }),
+      makeRep(0.520, 66.9, { low: 0.356 }),
+      makeRep(0.461, 60.5, { low: 0.617 })
+    ]
+  };
+  const s2_125x6 = {
+    exercise: 'Jalkakyykky', weightKg: 125, targetReps: 6,
+    reps: [
+      makeRep(0.531, 69.7, { low: 0.264 }),
+      makeRep(0.520, 66.9, { low: 0.356 }),
+      makeRep(0.461, 60.5, { low: 0.617 }),
+      makeRep(0.467, 65.4, { low: 0.614 }),
+      makeRep(0.420, 63.1, { low: 0.631 }),
+      makeRep(0.386, 63.6, { low: 0.148 })
+    ]
+  };
+  const s3_125x4 = {
+    exercise: 'Jalkakyykky', weightKg: 125, targetReps: 4,
+    reps: [
+      makeRep(0.534, 66.1, { low: 0.591 }),
+      makeRep(0.539, 68.1, { low: 0.666 }),
+      makeRep(0.531, 70.3, { low: 0.555 }),
+      makeRep(0.486, 70.4, { low: 0.086 })
+    ]
+  };
+  const s4_125x3 = {
+    exercise: 'Jalkakyykky', weightKg: 125, targetReps: 3,
+    reps: [
+      makeRep(0.553, 65.7, { low: 0.548 }),
+      makeRep(0.495, 66.9, { low: 0.610 }),
+      makeRep(0.505, 65.6, { low: 0.222 })
+    ]
+  };
+  const s5_125x3 = {
+    exercise: 'Jalkakyykky', weightKg: 125, targetReps: 3,
+    reps: [
+      makeRep(0.535, 65.5, { low: 0.593 }),
+      makeRep(0.501, 64.5, { low: 0.604 }),
+      makeRep(0.467, 64.8, { low: 0.134 })
+    ]
+  };
+  const s6_125x3 = {
+    exercise: 'Jalkakyykky', weightKg: 125, targetReps: 3,
+    reps: [
+      makeRep(0.545, 66.7, { low: 0.619 }),
+      makeRep(0.531, 67.0, { low: 0.644 }),
+      makeRep(0.521, 68.4, { low: 0.249 })
+    ]
+  };
+  const s7_125x6 = {
+    exercise: 'Jalkakyykky', weightKg: 125, targetReps: 6,
+    reps: [
+      makeRep(0.526, 66.4, { low: 0.585 }),
+      makeRep(0.495, 65.0, { low: 0.332 }),
+      makeRep(0.446, 60.8, { low: 0.612 }),
+      makeRep(0.462, 65.9, { low: 0.624 }),
+      makeRep(0.428, 67.4, { low: 0.628 }),
+      makeRep(0.367, 70.2, { low: 0.117 })
+    ]
+  };
+
+  // 1. Set 1 (5x110 kg, ~66% 1RM, RIR 7) must NOT lock daily work sets -> needRef (asks for ~75% anchor like 3x125)
+  api.workouts = [w1029, w1111, w1121, { date: '2026-12-08', sets: [s1_110x5] }];
+  const pAfter1 = api.computeDailyPlan('Jalkakyykky', '2026-12-08');
+  assert.equal(pAfter1.stage, 'needRef', '5x110 kg (~66% 1RM) must stay in needRef and request an anchor set');
+  assert.ok(pAfter1.refLoad >= 117.5 && pAfter1.refLoad <= 127.5, `Expected ~75% anchor recommendation, got ${pAfter1.refLoad}`);
+
+  // 2. With clean 3x125 kg anchor after 5x110, baseStrength uses rirMin=3 (RIR 3-4 target) and prescribes <=5 reps (not 6!)
+  api.workouts = [w1029, w1111, w1121, { date: '2026-12-08', sets: [s1_110x5, sAnchor_125x3] }];
+  const pAfterAnchor = api.computeDailyPlan('Jalkakyykky', '2026-12-08');
+  assert.equal(pAfterAnchor.stage, 'plan');
+  assert.equal(pAfterAnchor.rirMin, 3, 'baseStrength must use rirMin=3 (RIR 3-4 target)');
+  assert.ok(pAfterAnchor.reps <= 5, `After 3x125 anchor, must not prescribe 6 reps, got ${pAfterAnchor.reps}`);
+
+  // 3. Replaying actual session: Set 2 (6x125, VL 27.4%, RIR 1) without prior anchor must NOT lock 4x6x125!
+  api.workouts = [w1029, w1111, w1121, { date: '2026-12-08', sets: [s1_110x5, s2_125x6] }];
+  const pAfter2 = api.computeDailyPlan('Jalkakyykky', '2026-12-08');
+  assert.equal(pAfter2.stage, 'plan');
+  assert.equal(pAfter2.doneSets, 1, 'Fatigued 6x125 set must count in doneSets');
+  assert.equal(pAfter2.doneReps, 6, 'Fatigued 6x125 set must count in doneReps');
+  assert.ok(pAfter2.volume <= 18, `Red set must not lock volume to 24, got ${pAfter2.volume}`);
+  assert.ok(pAfter2.adjust && pAfter2.adjust.repDropOption, 'Set 2 (VL 27.4%, RIR 1) must suggest autoregulation');
+  assert.equal(pAfter2.adjust.repDropOption.reps, 4, 'Option B after Set 2 must suggest 4x125');
+  assert.ok(pAfter2.reps < 6, `Plan headline reps must dynamically scale down from 6, got ${pAfter2.reps}`);
+  assert.equal(pAfter2.sets, pAfter2.doneSets + pAfter2.remainingSets, 'Plan total sets must scale dynamically with doneSets + remainingSets');
+
+  // 4. After Set 3 (4x125, VL 9.9%, RIR 5): Set 2 fatigue must NOT poison Set 3! No false drop to 3 reps; instead nudges out of RIR 5
+  api.workouts = [w1029, w1111, w1121, { date: '2026-12-08', sets: [s1_110x5, s2_125x6, s3_125x4] }];
+  const pAfter3 = api.computeDailyPlan('Jalkakyykky', '2026-12-08');
+  assert.ok(!pAfter3.adjust || pAfter3.adjust.type !== 'down', 'Clean Set 3 (VL 9.9%, RIR 5) must clear Set 2 fatigue and never drop to 3 reps');
+  assert.equal(pAfter3.adjust && pAfter3.adjust.type, 'up', 'baseStrength RIR 5 set must nudge next set toward RIR 3-4');
+  assert.equal(pAfter3.adjust.kind, 'reps');
+  assert.ok(pAfter3.reps >= 4 && pAfter3.reps <= 5, `Next target reps after RIR 5 4x125 should stay in 4-5 range, got ${pAfter3.reps}`);
+  const htmlAfter3 = api.buildDailyPlanHTML(pAfter3, { withButtons: true, dateStr: '2026-12-08' });
+  assert.ok(htmlAfter3.includes('tavoite RIR 3–4'), 'Compact plan UI must explain RIR 3-4 rep nudge instead of weight-increase text');
+
+  // 5. During Set 4 (3x125, VL 8.7%, RIR 5): mid-session work set MUST trigger "+1 toisto" voice cue
+  api.workouts = [w1029, w1111, w1121, { date: '2026-12-08', sets: [s1_110x5, s2_125x6, s3_125x4] }];
+  api.activeSetMeta = { exercise: 'Jalkakyykky', weightKg: 125 };
+  api.currentReps = s4_125x3.reps;
+  const hint4 = api.liveExtraRepHint(3);
+  assert.ok(hint4, 'Set 4 (3x125, VL 8.7%, RIR 5) must trigger "+1 toisto" cue mid-session');
+
+  // 6. During Set 5 (3x125, VL 12.6%, RIR 5): VL >= 10% (0.5*20%) -> NO voice cue ("Ok sarja")
+  api.workouts = [w1029, w1111, w1121, { date: '2026-12-08', sets: [s1_110x5, s2_125x6, s3_125x4, s4_125x3] }];
+  api.currentReps = s5_125x3.reps;
+  assert.equal(api.liveExtraRepHint(3), null, 'Set 5 (3x125, VL 12.6% >= 10%) must NOT trigger "+1 toisto" cue');
+
+  // 7. After Set 5 (RIR 5, VL 12.6% < 14%), plan suggests stepping back up from 3 -> 4 reps (RIR 3-4)
+  api.workouts = [w1029, w1111, w1121, { date: '2026-12-08', sets: [s1_110x5, s2_125x6, s3_125x4, s4_125x3, s5_125x3] }];
+  const pAfter5 = api.computeDailyPlan('Jalkakyykky', '2026-12-08');
+  assert.equal(pAfter5.adjust && pAfter5.adjust.type, 'up');
+  assert.equal(pAfter5.reps, 4, 'After RIR 5 3x125 set, next target must rise to 4x125');
+
+  // 8. During Set 6 (3x125, VL 4.3%, RIR 6): MUST trigger "+1 toisto" cue (and cap at +2 reps max)
+  api.currentReps = s6_125x3.reps;
+  const hint6 = api.liveExtraRepHint(3);
+  assert.ok(hint6, 'Set 6 (3x125, VL 4.3%, RIR 6) must trigger "+1 toisto" cue');
+  // Cap check: 5 reps when target was 3 (+2 already added) -> must stop cueing
+  api.currentReps = [...s6_125x3.reps, makeRep(0.518, 67), makeRep(0.515, 67)];
+  assert.equal(api.liveExtraRepHint(3), null, 'Extra rep cue must stop after +2 bonus reps');
+
+  // 9. Set 7 (6x125, VL 30.2%, RIR 1): RIR 1 confirmed & volume complete
+  api.workouts = [w1029, w1111, w1121, { date: '2026-12-08', sets: [s1_110x5, s2_125x6, s3_125x4, s4_125x3, s5_125x3, s6_125x3, s7_125x6] }];
+  const a7 = api.analyzeSet(s7_125x6.reps, 'Jalkakyykky', 125, { dateStr: '2026-12-08' });
+  assert.equal(a7.rirEnd, 1, 'Set 7 (6x125, VL 30.2%) RIR estimate must remain 1');
+  const pAfter7 = api.computeDailyPlan('Jalkakyykky', '2026-12-08');
+  assert.equal(pAfter7.remainingReps, 0);
+  assert.equal(pAfter7.remainingSets, 0);
 });
 
 let failed = 0;
