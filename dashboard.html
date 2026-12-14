@@ -1414,8 +1414,11 @@
       return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
     }
     function vbtLinReg(xs, ys) {
+      if (!Array.isArray(xs) || !Array.isArray(ys) || xs.length !== ys.length || xs.length < 2) return null;
       const n = xs.length;
-      if (n < 2) return null;
+      for (let i = 0; i < n; i++) {
+        if (!Number.isFinite(xs[i]) || !Number.isFinite(ys[i])) return null;
+      }
       const mx = xs.reduce((a, b) => a + b, 0) / n;
       const my = ys.reduce((a, b) => a + b, 0) / n;
       let num = 0, den = 0;
@@ -1512,6 +1515,37 @@
       return { value: cfg.mvt, source: 'default', label: 'oletus' };
     }
 
+    function computeAnchorMap() {
+      const baseMap = new Map();
+      const minHeavyMap = new Map();
+      const bestMap = new Map();
+      Object.keys(LIFT_ANALYSIS).forEach((k) => {
+        const rm = getRefMax(LIFT_ANALYSIS[k].name);
+        const base = rm ? rm.e1RM : null;
+        baseMap.set(k, base);
+        minHeavyMap.set(k, base ? base * 0.78 : (k === 'bench' ? 75 : 100));
+        bestMap.set(k, 0);
+      });
+      workouts.forEach((w) => {
+        (w.sets || []).forEach((s) => {
+          const k = getLiftKey(s.exercise);
+          if (!k) return;
+          const wt = Number(s.weightKg) || 0;
+          const reps = Array.isArray(s.reps) ? s.reps : [];
+          if (wt < minHeavyMap.get(k) || reps.length < 1 || reps.length > 8) return;
+          const est = calcRef1RM(wt, reps.length);
+          if (est && est > bestMap.get(k)) bestMap.set(k, est);
+        });
+      });
+      const out = new Map();
+      Object.keys(LIFT_ANALYSIS).forEach((k) => {
+        const base = baseMap.get(k);
+        const best = bestMap.get(k);
+        out.set(k, base ? Math.max(base, best) : (best || null));
+      });
+      return out;
+    }
+
     function analyzeSetVbt(reps, exerciseName, weightKg, opts = {}) {
       const cfg = getLiftCfg(exerciseName);
       const n = Array.isArray(reps) ? reps.length : 0;
@@ -1519,7 +1553,7 @@
       const redVl = cfg ? cfg.redVl : 30;
       const mvtInfo = getLearnedMvt(exerciseName);
       const mvt = mvtInfo.value;
-      const anchor1RM = getAnchor1RM(exerciseName);
+      const anchor1RM = (opts.anchor1RM !== undefined) ? opts.anchor1RM : getAnchor1RM(exerciseName);
 
       if (n === 0) {
         return {
@@ -1688,7 +1722,7 @@
       return { value: null, source: null };
     }
 
-    function buildLVProfile(points, exerciseName) {
+    function buildLVProfile(points, exerciseName, opts = {}) {
       const cfg = getLiftCfg(exerciseName);
       const mvt = getLearnedMvt(exerciseName).value;
       const byLoad = new Map();
@@ -1705,7 +1739,7 @@
       const span = pts[pts.length - 1].load - pts[0].load;
       const res = { points: pts, allPoints: points, slope: reg.slope, intercept: reg.intercept, r2: reg.r2, span, mvt, valid: false, e1RM: null };
       if (mvt !== null) {
-        const anchor1RM = getAnchor1RM(exerciseName);
+        const anchor1RM = (opts.anchor1RM !== undefined) ? opts.anchor1RM : getAnchor1RM(exerciseName);
         const meanL = pts.reduce((a, p) => a + p.load, 0) / pts.length;
         const meanV = pts.reduce((a, p) => a + p.v, 0) / pts.length;
         let rawE1RM = (mvt - reg.intercept) / reg.slope;
@@ -1746,6 +1780,7 @@
     }
 
     function enrichWorkouts() {
+      const anchorByLift = computeAnchorMap();
       return workouts.map((w) => {
         const maxByEx = new Map();
         (w.sets || []).forEach((s) => {
@@ -1757,9 +1792,11 @@
           const ex = String(s.exercise || '').trim();
           const wt = Number(s.weightKg) || 0;
           const reps = Array.isArray(s.reps) ? s.reps : [];
+          const liftK = getLiftKey(ex);
           const analysis = analyzeSetVbt(reps, ex, wt, {
             dayMaxWeight: maxByEx.get(ex) || 0,
-            repCountOverride: s.repCountOverride
+            repCountOverride: s.repCountOverride,
+            anchor1RM: liftK ? anchorByLift.get(liftK) : null
           });
           const repCount = (Number(s.repCountOverride) > 0)
             ? Math.round(Number(s.repCountOverride))
@@ -2237,7 +2274,7 @@
       items.forEach(({ r, i }, k) => {
         const col = i === a.vBestIdx ? '#3b82f6' : repColor(k, items.length);
         s += `<polyline points="${r.trace.curve.map((c) => `${X(c[0]).toFixed(1)},${Y(c[1] / 1000).toFixed(1)}`).join(' ')}" fill="none" stroke="${col}" stroke-width="${i === a.vBestIdx ? 2.3 : 1.5}"/>`;
-        if (r.trace.stick) {
+        if (r.trace.stick && Number.isFinite(r.trace.stick.h) && Number.isFinite(r.trace.stick.vmin)) {
           s += `<circle cx="${X(r.trace.stick.h).toFixed(1)}" cy="${Y(r.trace.stick.vmin).toFixed(1)}" r="3.8" fill="#0f172a" stroke="#f9a8d4" stroke-width="2"/>`;
         }
       });
@@ -2545,7 +2582,8 @@
         const vlNow = a.vlFinal;
         const vlCls = (vlNow === null || a.isWarmup) ? '' : (vlNow > a.redVl ? 'red' : (vlNow > a.cutoffPct ? 'amber' : 'green'));
         const rirTxt = a.rirEnd === null ? '--' : (a.rirEnd >= 10 ? '10+' : `~${a.rirEnd}`);
-        const hasTrace = (s.reps || []).some((r) => r && r.trace && (r.trace.curve || r.trace.path));
+        const hasTrace = (s.reps || []).some((r) => r && r.trace && ((Array.isArray(r.trace.curve) && r.trace.curve.length > 1) || (Array.isArray(r.trace.path) && r.trace.path.length > 1)));
+        const isTracePruned = !hasTrace && (s.reps || []).some((r) => r && r.trace && r.trace.pruned);
         const rules = a.cfg ? TRACE_LIFT_RULES[a.cfg.id] : null;
         const goalShort = getGoal().short;
         const mvtSub = a.mvt !== null
@@ -2591,7 +2629,10 @@
                   <div class="svg-box">${buildTraceCurvesSVG(s.reps, a)}</div>
                   <div class="svg-box">${buildBarPathSVG(s.reps, a, rules)}</div>
                 </div>
-              </div>` : ''}
+              </div>` : (isTracePruned ? `
+              <div style="margin-top:8px; padding-top:8px; border-top:1px dashed rgba(148,163,184,0.25); font-size:11px; color:var(--muted);">
+                📡 Vanhemman sarjan 80 Hz käyräpisteet on karsittu paikallisesta tallennustilasta (mittausarvot ja analyysi säilytetty).
+              </div>` : '')}
           </div>
         `;
       }).join('');
