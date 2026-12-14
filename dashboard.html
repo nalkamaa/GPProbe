@@ -468,6 +468,266 @@
     .ana-table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 6px; }
     .ana-table th, .ana-table td { padding: 5px 6px; text-align: center; border-bottom: 1px solid rgba(51, 65, 85, 0.6); }
 
+    /* Inline term help buttons & tooltips */
+    .term-help {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 16px;
+      height: 16px;
+      margin-left: 4px;
+      padding: 0;
+      border-radius: 50%;
+      border: 1px solid rgba(148, 163, 184, 0.45);
+      background: rgba(148, 163, 184, 0.12);
+      color: var(--muted);
+      font-size: 10px;
+      font-weight: 800;
+      line-height: 1;
+      cursor: help;
+      vertical-align: middle;
+      transition: background 0.15s, border-color 0.15s, color 0.15s, transform 0.1s;
+      flex-shrink: 0;
+      text-transform: none;
+      letter-spacing: 0;
+    }
+    .term-help:hover, .term-help:focus-visible {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: #93c5fd;
+      outline: none;
+      transform: scale(1.08);
+    }
+    .term-help.mini {
+      width: 14px;
+      height: 14px;
+      font-size: 9px;
+      margin-left: 3px;
+    }
+    .badge[data-term] {
+      cursor: help;
+      transition: filter 0.15s, box-shadow 0.15s;
+    }
+    .badge[data-term]:hover {
+      filter: brightness(1.15);
+      box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.45);
+    }
+    #chartTooltip.term-tt {
+      max-width: 340px;
+      padding: 11px 13px;
+    }
+    #chartTooltip .tt-tag {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 700;
+      color: #93c5fd;
+      background: var(--accent-soft);
+      padding: 1px 6px;
+      border-radius: 999px;
+      margin-left: 6px;
+      vertical-align: middle;
+    }
+    #chartTooltip .tt-desc {
+      color: #e2e8f0;
+      font-size: 12px;
+      line-height: 1.45;
+      margin-top: 3px;
+    }
+    #chartTooltip .tt-extra {
+      margin-top: 6px;
+      padding-top: 6px;
+      border-top: 1px solid rgba(71, 85, 105, 0.6);
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.4;
+    }
+    #chartTooltip .tt-hint {
+      margin-top: 6px;
+      font-size: 10px;
+      color: #60a5fa;
+      font-weight: 600;
+    }
+
+    /* Glossary modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 90;
+      background: rgba(2, 6, 23, 0.74);
+      backdrop-filter: blur(6px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal-panel {
+      width: min(860px, 100%);
+      max-height: 88vh;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .modal-head {
+      padding: 16px 20px 12px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-elev);
+    }
+    .modal-head-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    .modal-title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 800;
+      letter-spacing: -0.01em;
+    }
+    .modal-sub {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 3px;
+      line-height: 1.4;
+    }
+    .modal-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .modal-search {
+      flex: 1 1 200px;
+      padding: 8px 11px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13px;
+    }
+    .modal-search:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+    .glossary-cats {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .glossary-cat-pill {
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--muted);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+    .glossary-cat-pill:hover {
+      border-color: #475569;
+      color: var(--text);
+    }
+    .glossary-cat-pill.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .modal-body {
+      padding: 16px 20px 22px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .glossary-item {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      transition: border-color 0.25s, box-shadow 0.25s, background 0.25s;
+    }
+    .glossary-item.highlight {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.35);
+      background: #1a2942;
+    }
+    .glossary-item-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 6px;
+    }
+    .glossary-item-title {
+      font-size: 14.5px;
+      font-weight: 800;
+      color: var(--text);
+    }
+    .glossary-item-short {
+      font-size: 13px;
+      font-weight: 600;
+      color: #e2e8f0;
+      line-height: 1.45;
+      margin-bottom: 6px;
+    }
+    .glossary-item-detail {
+      font-size: 12.5px;
+      color: var(--muted);
+      line-height: 1.55;
+    }
+    .glossary-formula {
+      display: inline-block;
+      margin-top: 8px;
+      padding: 4px 9px;
+      border-radius: 8px;
+      background: var(--bg);
+      border: 1px solid rgba(71, 85, 105, 0.65);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+      color: #93c5fd;
+    }
+    .glossary-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 10px;
+      font-size: 12px;
+      background: rgba(15, 23, 42, 0.55);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .glossary-table th, .glossary-table td {
+      padding: 6px 9px;
+      text-align: left;
+      border-bottom: 1px solid rgba(51, 65, 85, 0.55);
+      white-space: normal;
+    }
+    .glossary-table th {
+      position: static;
+      background: rgba(30, 41, 59, 0.85);
+      font-size: 10.5px;
+    }
+    .glossary-table tr.active-row {
+      background: rgba(59, 130, 246, 0.16);
+    }
+    .glossary-tip {
+      margin-top: 8px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      background: rgba(59, 130, 246, 0.10);
+      border-left: 3px solid var(--accent);
+      font-size: 12px;
+      color: #cbd5e1;
+      line-height: 1.45;
+    }
+
     /* Responsive */
     @media (max-width: 1160px) {
       .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -480,6 +740,12 @@
       .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .vbt-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .trace-grid { grid-template-columns: 1fr; }
+      .modal-backdrop { padding: 8px; }
+      .modal-panel { max-height: 92vh; border-radius: 14px; }
+      .modal-head { padding: 12px 14px 10px; }
+      .modal-body { padding: 12px 14px 16px; }
+      .glossary-table { font-size: 11px; }
+      .glossary-table th, .glossary-table td { padding: 5px 6px; }
     }
   </style>
 </head>
@@ -500,6 +766,7 @@
         </div>
         <button type="button" class="btn small" id="refreshBtn" title="Hae uusimmat tiedot Firestoresta">↻ Päivitä</button>
         <button type="button" class="btn small" id="exportCsvBtn" title="Vie suodatettu data CSV-tiedostoksi">⬇ Vie CSV</button>
+        <button type="button" class="btn small" id="openGlossaryBtn" title="Avaa dashboardin termiopas ja selitykset">📖 Termit &amp; opas</button>
         <button type="button" class="btn small ghost hidden" id="signOutBtn">Kirjaudu ulos</button>
         <a class="btn small primary" href="index.html" title="Palaa Gpath Lite -mittaussovellukseen">← Gpath Lite</a>
       </div>
@@ -573,7 +840,7 @@
           <input type="date" id="dateToInput" />
         </div>
         <div class="filter-group" style="min-width:150px;">
-          <span class="filter-label">1RM-laskenta</span>
+          <span class="filter-label">1RM-laskenta <button type="button" class="term-help mini" data-term="e1rm" aria-label="Lisätietoa: 1RM-laskenta">?</button></span>
           <select id="e1rmModeSelect" aria-label="1RM-laskentatapa">
             <option value="hybrid">VBT + Epley (oletus)</option>
             <option value="vbt">Vain VBT-e1RM</option>
@@ -581,7 +848,7 @@
           </select>
         </div>
         <div class="filter-group" style="min-width:auto;">
-          <span class="filter-label">Sarjasuodatus</span>
+          <span class="filter-label">Sarjasuodatus <button type="button" class="term-help mini" data-term="workset" aria-label="Lisätietoa: Työsarjat ja lämmittelyt">?</button></span>
           <label class="toggle-chip">
             <input type="checkbox" id="workSetsOnlyChk" checked />
             <span>Vain työsarjat</span>
@@ -601,7 +868,7 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h2 class="card-title">Viikkotason volyymi: tonnaasi &amp; toistot</h2>
+              <h2 class="card-title">Viikkotason volyymi: tonnaasi &amp; toistot <button type="button" class="term-help" data-term="tonnage" aria-label="Lisätietoa: Tonnaasi ja volyymi">?</button></h2>
               <div class="card-sub" id="weeklyVolSub">Työsarjoissa nostettu kokonaiskuorma (kg) ja toistomäärä ISO-viikoittain · klikkaa viikkoa</div>
             </div>
             <div class="legend">
@@ -615,7 +882,7 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h2 class="card-title">Viikkotason voima: laskennallinen 1RM &amp; kuormat</h2>
+              <h2 class="card-title">Viikkotason voima: laskennallinen 1RM &amp; kuormat <button type="button" class="term-help" data-term="e1rm" aria-label="Lisätietoa: Laskennallinen 1RM">?</button></h2>
               <div class="card-sub" id="weeklyStrengthSub">Laskennallinen max 1, raskain työsarja ja keskimääräinen työsarjakuorma (kg)</div>
             </div>
             <div class="legend">
@@ -633,7 +900,7 @@
         <div class="card col-7">
           <div class="card-head">
             <div>
-              <h2 class="card-title">Treenisykli (päiviä treenien välissä)</h2>
+              <h2 class="card-title">Treenisykli (päiviä treenien välissä) <button type="button" class="term-help" data-term="cycle" aria-label="Lisätietoa: Treenisykli">?</button></h2>
               <div class="card-sub" id="cycleSub">Kahden perättäisen saman liikkeen treenin välinen päivämääräero · klikkaa korttia tai pylvästä</div>
             </div>
             <label class="toggle-chip" style="padding:5px 9px; font-size:11px;">
@@ -648,7 +915,7 @@
         <div class="card col-5">
           <div class="card-head">
             <div>
-              <h2 class="card-title" id="lvCardTitle">Kuorma–nopeusprofiili (L–V)</h2>
+              <h2 class="card-title" id="lvCardTitle">Kuorma–nopeusprofiili (L–V) <button type="button" class="term-help" data-term="lv" aria-label="Lisätietoa: Kuorma–nopeusprofiili">?</button></h2>
               <div class="card-sub" id="lvCardSub">Valitse yksittäinen liike nähdäksesi VBT kuorma–nopeusregression</div>
             </div>
           </div>
@@ -672,12 +939,12 @@
               <thead>
                 <tr>
                   <th>Päivä</th>
-                  <th>Vko</th>
+                  <th>Vko <button type="button" class="term-help mini" data-term="isoweek" aria-label="Lisätietoa: ISO-viikko">?</button></th>
                   <th>Liikkeet</th>
                   <th class="num">Sarjat</th>
                   <th class="num">Toistot</th>
-                  <th class="num">Tonnaasi</th>
-                  <th class="num">e1RM</th>
+                  <th class="num">Tonnaasi <button type="button" class="term-help mini" data-term="tonnage" aria-label="Lisätietoa: Tonnaasi">?</button></th>
+                  <th class="num">e1RM <button type="button" class="term-help mini" data-term="e1rm" aria-label="Lisätietoa: e1RM">?</button></th>
                 </tr>
               </thead>
               <tbody id="workoutsTableBody"></tbody>
@@ -699,6 +966,32 @@
       </div>
     </section>
   </main>
+
+  <!-- GLOSSARY MODAL -->
+  <div id="glossaryModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="glossaryModalTitle">
+    <div class="modal-panel">
+      <div class="modal-head">
+        <div class="modal-head-top">
+          <div>
+            <h2 class="modal-title" id="glossaryModalTitle">📖 Termit &amp; statistiikkaopas</h2>
+            <div class="modal-sub">Selitykset dashboardin VBT-, voima-, volyymi- ja syklimittareille. Vie hiiri minkä tahansa <strong>?</strong>-merkin päälle pikavihjettä varten tai klikkaa avataksesi selityksen.</div>
+          </div>
+          <button type="button" class="btn small ghost" id="closeGlossaryBtn" aria-label="Sulje termiopas">Sulje ✕</button>
+        </div>
+        <div class="modal-controls">
+          <input type="search" id="glossarySearchInput" class="modal-search" placeholder="Hae termiä (esim. MVT, Velocity Loss, RIR, e1RM, R²...)" aria-label="Hae termiä" />
+          <div class="glossary-cats" id="glossaryCats">
+            <button type="button" class="glossary-cat-pill active" data-cat="all">Kaikki</button>
+            <button type="button" class="glossary-cat-pill" data-cat="vbt">Nopeus &amp; VBT</button>
+            <button type="button" class="glossary-cat-pill" data-cat="strength">Voima &amp; L–V</button>
+            <button type="button" class="glossary-cat-pill" data-cat="volume">Volyymi &amp; Sykli</button>
+            <button type="button" class="glossary-cat-pill" data-cat="trace">80 Hz Raakadata</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-body" id="glossaryBody"></div>
+    </div>
+  </div>
 
   <div id="chartTooltip"></div>
 
@@ -2100,27 +2393,27 @@
 
       document.getElementById('kpiGrid').innerHTML = `
         <div class="kpi-card">
-          <div class="kpi-label">Laskennallinen 1RM</div>
+          <div class="kpi-label">Laskennallinen 1RM ${termHelpBtn('e1rm', 'Laskennallinen 1RM', true)}</div>
           <div class="kpi-value" style="color:var(--pink);">${latestE1 ? fmtNum(latestE1.bestE1rmKg, 1) + ' kg' : '--'}</div>
           <div class="kpi-sub">${e1DeltaHtml}</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Viikkotonnaasi (ka.)</div>
+          <div class="kpi-label">Viikkotonnaasi (ka.) ${termHelpBtn('tonnage', 'Viikkotonnaasi', true)}</div>
           <div class="kpi-value" style="color:var(--accent);">${activeWeeks.length ? fmtNum(Math.round(avgTon)) + ' kg' : '--'}</div>
           <div class="kpi-sub">Viimeisin vko: ${fmtNum(Math.round(lastWeekTon))} kg · Yht. ${fmtNum(Math.round(totalTon))} kg</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Työsarjatoistot / vk</div>
+          <div class="kpi-label">Työsarjatoistot / vk ${termHelpBtn('workset', 'Työsarjatoistot', true)}</div>
           <div class="kpi-value" style="color:var(--green);">${activeWeeks.length ? fmtNum(avgReps, 1) : '--'}</div>
           <div class="kpi-sub">Yhteensä ${fmtNum(totalReps)} toistoa · ${fmtNum(totalSets)} sarjaa (${activeWeeks.length} akt. vk)</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Raskain työsarja</div>
+          <div class="kpi-label">Raskain työsarja ${termHelpBtn('tonnage', 'Raskain työsarja', true)}</div>
           <div class="kpi-value">${bestSet ? fmtNum(bestSet.weightKg, 1) + ' kg' : '--'}</div>
           <div class="kpi-sub">${bestSet ? `${bestSet.repCount} toistoa · ${esc(bestSet.exercise)} (${fmtDateShort(bestSet.date)})` : 'Ei työsarjoja'}</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Treenisykli (viimeisin)</div>
+          <div class="kpi-label">Treenisykli (viimeisin) ${termHelpBtn('cycle', 'Treenisykli', true)}</div>
           <div class="kpi-value" style="color:var(--cyan);">${cycVal}</div>
           <div class="kpi-sub">${cycSub}</div>
         </div>
@@ -2161,23 +2454,24 @@
       const chartEl = document.getElementById('lvProfileChart');
       const metaEl = document.getElementById('lvProfileMeta');
       if (!exName) {
-        titleEl.textContent = 'Kuorma–nopeusprofiili (L–V)';
+        titleEl.innerHTML = `Kuorma–nopeusprofiili (L–V) ${termHelpBtn('lv', 'Kuorma–nopeusprofiili')}`;
         subEl.textContent = 'Valitse liike yläpalkista tai syklikortista';
         chartEl.innerHTML = `<div class="empty-state">Valitse yksittäinen liike nähdäksesi kuorma–nopeusprofiilin.</div>`;
         metaEl.innerHTML = '';
         return;
       }
-      titleEl.textContent = `Kuorma–nopeusprofiili · ${exName}`;
-      subEl.textContent = prof && prof.valid
-        ? `R² = ${prof.r2.toFixed(2)} · kuormaväli ${prof.span.toFixed(0)} kg · ${prof.points.length} kuormatasoa`
-        : (prof && prof.reason ? prof.reason : 'Nopeusdataa kerätään');
+      const mvtMeta = getLearnedMvt(exName);
+      titleEl.innerHTML = `Kuorma–nopeusprofiili · ${esc(exName)} ${termHelpBtn('lv', 'Kuorma–nopeusprofiili')}`;
+      subEl.innerHTML = prof && prof.valid
+        ? `R² = ${prof.r2.toFixed(2)} ${termHelpBtn('r2', 'R² selitysaste', true)} · kuormaväli ${prof.span.toFixed(0)} kg · ${prof.points.length} kuormatasoa`
+        : esc(prof && prof.reason ? prof.reason : 'Nopeusdataa kerätään');
       chartEl.innerHTML = buildLVProfileSVG(prof);
       if (prof && prof.valid) {
         metaEl.innerHTML = `
-          <div style="display:flex; gap:12px; flex-wrap:wrap;">
-            <span><strong>VBT-e1RM:</strong> ${prof.e1RM.toFixed(1)} kg</span>
-            <span><strong>MVT:</strong> ${fmtV(prof.mvt)} m/s</span>
-            <span><strong>Kulmakerroin:</strong> ${prof.slope.toFixed(4)} m/s/kg</span>
+          <div style="display:flex; gap:12px; flex-wrap:wrap; align-items:center;">
+            <span><strong>VBT-e1RM:</strong> ${prof.e1RM.toFixed(1)} kg ${termHelpBtn('e1rm', 'VBT-e1RM', true)}</span>
+            <span><strong>MVT:</strong> ${fmtV(prof.mvt)} m/s${mvtMeta.label ? ` (${esc(mvtMeta.label)})` : ''} ${termHelpBtn('mvt', 'MVT', true)}</span>
+            <span><strong>Kulmakerroin:</strong> ${prof.slope.toFixed(4)} m/s/kg ${termHelpBtn('r2', 'Kulmakerroin', true)}</span>
           </div>`;
       } else {
         metaEl.innerHTML = '';
@@ -2253,34 +2547,38 @@
         const rirTxt = a.rirEnd === null ? '--' : (a.rirEnd >= 10 ? '10+' : `~${a.rirEnd}`);
         const hasTrace = (s.reps || []).some((r) => r && r.trace && (r.trace.curve || r.trace.path));
         const rules = a.cfg ? TRACE_LIFT_RULES[a.cfg.id] : null;
+        const goalShort = getGoal().short;
+        const mvtSub = a.mvt !== null
+          ? `MVT ${fmtV(a.mvt)} m/s${a.mvtInfo && a.mvtInfo.label ? ' (' + esc(a.mvtInfo.label) + ')' : ''}`
+          : 'MVT --';
         return `
           <div class="set-card ${a.isWarmup ? 'warmup' : ''}">
             <div class="set-head">
               <div class="set-title">#${idx + 1} · ${esc(s.exercise)} — ${fmtNum(s.weightKg, 1)} kg × ${s.repCount}</div>
               <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                <span class="badge ${a.isWarmup ? 'muted' : 'blue'}">${a.isWarmup ? 'Lämmittely' : 'Työsarja'}</span>
-                ${e1.value ? `<span class="badge green">e1RM ${fmtNum(e1.value, 1)} kg (${e1.source})</span>` : ''}
-                ${a.score !== null ? `<span class="badge ${a.gradeClass === 'green' ? 'green' : (a.gradeClass === 'amber' ? 'amber' : 'red')}">RQI ${a.score}</span>` : ''}
+                <span class="badge ${a.isWarmup ? 'muted' : 'blue'}" data-term="workset">${a.isWarmup ? 'Lämmittely' : 'Työsarja'}</span>
+                ${e1.value ? `<span class="badge green" data-term="e1rm">e1RM ${fmtNum(e1.value, 1)} kg (${e1.source})</span>` : ''}
+                ${a.score !== null ? `<span class="badge ${a.gradeClass === 'green' ? 'green' : (a.gradeClass === 'amber' ? 'amber' : 'red')}" data-term="rqi">RQI ${a.score}</span>` : ''}
               </div>
             </div>
             <div class="vbt-kpi-grid">
               <div class="vbt-kpi">
-                <span class="vbt-kpi-l">V<sub>best</sub> (m/s)</span>
+                <span class="vbt-kpi-l">V<sub>best</sub> (m/s) ${termHelpBtn('vbest', 'V_best', true)}</span>
                 <span class="vbt-kpi-v">${fmtV(a.vBest)}</span>
-                <span class="vbt-kpi-s">${a.pct1RM !== null ? `~${Math.round(a.pct1RM)} % 1RM` : 'ei profiilia'}</span>
+                <span class="vbt-kpi-s">${a.pct1RM !== null ? `~${Math.round(a.pct1RM)} % 1RM` : 'ei profiilia'} ${termHelpBtn('pct1rm', 'Prosenttia 1RM:stä', true)}</span>
               </div>
               <div class="vbt-kpi">
-                <span class="vbt-kpi-l">Velocity Loss</span>
+                <span class="vbt-kpi-l">Velocity Loss ${termHelpBtn('vl', 'Velocity Loss', true)}</span>
                 <span class="vbt-kpi-v ${vlCls}">${vlNow !== null ? vlNow.toFixed(0) + ' %' : '--'}</span>
-                <span class="vbt-kpi-s">raja ${a.cutoffPct} %</span>
+                <span class="vbt-kpi-s">raja ${a.cutoffPct} % · ${esc(goalShort)}</span>
               </div>
               <div class="vbt-kpi">
-                <span class="vbt-kpi-l">RIR-arvio</span>
+                <span class="vbt-kpi-l">RIR-arvio ${termHelpBtn('rir', 'RIR-arvio', true)}</span>
                 <span class="vbt-kpi-v">${rirTxt}</span>
-                <span class="vbt-kpi-s">MVT ${fmtV(a.mvt)}</span>
+                <span class="vbt-kpi-s">${mvtSub} ${termHelpBtn('mvt', 'MVT', true)}</span>
               </div>
               <div class="vbt-kpi">
-                <span class="vbt-kpi-l">Kuorma / Epley</span>
+                <span class="vbt-kpi-l">Kuorma / Epley ${termHelpBtn('e1rm', 'Kuorma ja Epley-1RM', true)}</span>
                 <span class="vbt-kpi-v">${fmtNum(Math.round(s.tonnageKg))} kg</span>
                 <span class="vbt-kpi-s">${a.epley1RM ? `Epley ${a.epley1RM.toFixed(1)} kg` : '--'}</span>
               </div>
@@ -2288,7 +2586,7 @@
             ${a.vBest ? `<div class="svg-box">${buildRepCurveSVG(a)}</div>` : ''}
             ${hasTrace ? `
               <div style="margin-top:8px; padding-top:8px; border-top:1px dashed rgba(148,163,184,0.25);">
-                <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">📡 Gpath Pin 80 Hz raakadata</div>
+                <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">📡 Gpath Pin 80 Hz raakadata ${termHelpBtn('trace', '80 Hz raakadata', true)}</div>
                 <div class="trace-grid">
                   <div class="svg-box">${buildTraceCurvesSVG(s.reps, a)}</div>
                   <div class="svg-box">${buildBarPathSVG(s.reps, a, rules)}</div>
@@ -2299,14 +2597,312 @@
       }).join('');
     }
 
+    // =========================================================================
+    // Term Glossary & Interactive Help
+    // =========================================================================
+    const GLOSSARY_CAT_LABELS = {
+      vbt: 'Nopeus & VBT',
+      strength: 'Voima & L–V',
+      volume: 'Volyymi & Sykli',
+      trace: '80 Hz Raakadata'
+    };
+
+    const GLOSSARY_TERMS = [
+      {
+        id: 'mvt',
+        cat: 'vbt',
+        title: 'MVT (Minimum Velocity Threshold)',
+        tag: '1RM-kynnysnopeus',
+        short: 'Alin keskinopeus (m/s), jolla maksimitoisto (1RM) vielä saadaan nostettua loppuun.',
+        detail: 'MVT vaihtelee liikkeittäin nostomatkan ja biomekaniikan takia — siksi dashboardissa näkyy eri MVT-arvoja eri liikkeille (esim. kyykyssä suurempi kuin maastavedossa). Jos toiston nopeus putoaa MVT:n alle, nosto on aivan äärirajoilla. Dashboard käyttää MVT:tä kolmeen asiaan: RIR-arvion pohjarajana, kuorma–nopeusprofiilin (L–V) VBT-e1RM-leikkauspisteenä sekä toiston laatuluokituksessa.',
+        formula: 'VBT-e1RM = kuorma, jossa L–V-suora leikkaa MVT:n',
+        tip: 'Oletusarvot perustuvat väestökeskiarvoihin. Jos olet asettanut oman MVT-arvon Gpath Liten asetuksissa, dashboard käyttää asetettua arvoa ja merkitsee sen tunnisteella "(asetettu)".',
+        extraTooltip: () => {
+          const sq = getLearnedMvt('Jalkakyykky');
+          const bn = getLearnedMvt('Penkkipunnerrus');
+          const dl = getLearnedMvt('Maastaveto');
+          return `Kyykky ${fmtV(sq.value)} · Penkki ${fmtV(bn.value)} · Maastaveto ${fmtV(dl.value)} m/s`;
+        },
+        renderExtra: () => {
+          const rows = ['squat', 'bench', 'deadlift'].map((k) => {
+            const c = LIFT_ANALYSIS[k];
+            const cur = getLearnedMvt(c.name);
+            const isCustom = cur.source === 'manual';
+            return `<tr class="${isCustom ? 'active-row' : ''}">
+              <td><strong>${esc(c.name)}</strong></td>
+              <td>${c.mvt.toFixed(3)} m/s</td>
+              <td>${c.mvtFloor.toFixed(2)} m/s</td>
+              <td>${fmtV(cur.value)} m/s <span class="badge ${isCustom ? 'blue' : 'muted'}">${esc(cur.label)}</span></td>
+            </tr>`;
+          }).join('');
+          return `<table class="glossary-table">
+            <thead><tr><th>Liike</th><th>Oletus-MVT</th><th>Lattiaraja</th><th>Käytössä nyt</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>`;
+        }
+      },
+      {
+        id: 'vl',
+        cat: 'vbt',
+        title: 'Velocity Loss (VL %)',
+        tag: 'Nopeushäviö',
+        short: 'Kuinka monta prosenttia tangon nopeus hidastui sarjan nopeimmasta toistosta viimeiseen toistoon.',
+        detail: 'Velocity Loss mittaa sarjan sisäistä hermolihasväsymystä. Pieni nopeushäviö (5–15 %) kehittää maksimivoimaa ja räjähtävyyttä pienemmällä palautumisvelalla. Keskisuuri nopeushäviö (15–20 %) lisää lihaskasvuärsykettä, ja yli 25–28 % ylitys (punainen raja) kasvattaa väsymystä suhteettomasti hyötyyn nähden. Värikoodit: vihreä ≤ tavoiteraja, keltainen = tavoiterajan ja punaisen rajan välissä, punainen > punainen raja.',
+        formula: 'VL % = (V_best − V_last) / V_best × 100 %',
+        tip: 'Toistokäyrässä oranssi katkoviiva näyttää aktiivisen treenitavoitteen VL-rajan (m/s).',
+        extraTooltip: () => {
+          const g = getGoal();
+          return `Aktiivinen tavoite: ${g.short} (Kyykky ${g.vl.squat} %, Penkki ${g.vl.bench} %, Mave ${g.vl.deadlift} %)`;
+        },
+        renderExtra: () => {
+          const activeKey = getGoal().key;
+          const rows = Object.values(VBT_GOALS).map((g) => `<tr class="${g.key === activeKey ? 'active-row' : ''}">
+            <td><strong>${esc(g.short)}</strong>${g.key === activeKey ? ' <span class="badge blue">aktiivinen</span>' : ''}</td>
+            <td>${g.pctRange[0]}–${g.pctRange[1]} %</td>
+            <td>${g.vl.squat} %</td>
+            <td>${g.vl.bench} %</td>
+            <td>${g.vl.deadlift} %</td>
+          </tr>`).join('');
+          return `<table class="glossary-table">
+            <thead><tr><th>Tavoite</th><th>Kuorma (% 1RM)</th><th>Kyykky VL</th><th>Penkki VL</th><th>Mave VL</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>`;
+        }
+      },
+      {
+        id: 'vbest',
+        cat: 'vbt',
+        title: 'V_best (m/s)',
+        tag: 'Sarjan paras nopeus',
+        short: 'Sarjan nopeimman hyväksytyn toiston konsentrinen keskinopeus (metriä sekunnissa).',
+        detail: 'V_best toimii sarjan lähtötasona: siitä lasketaan Velocity Loss (%), arvioitu suhteellinen kuorma (% 1RM) sekä kuorma–nopeusprofiilin (L–V) mittauspiste. Virheelliset tai selvästi vajaat toistot (liian pieni ROM tai nopeus ≤ 0,04 m/s) suodatetaan pois. Nopeusyksikkö on asetuksista riippuen joko MV (koko nostovaiheen keskinopeus) tai MPV (työntövaiheen keskinopeus ilman jarrutusta).',
+        extraTooltip: () => `Käytössä oleva nopeusmittari: ${vbtSettings.velocityMetric === 'mpv' ? 'MPV (työntövaihe)' : 'MV (keskinopeus)'}`
+      },
+      {
+        id: 'rir',
+        cat: 'vbt',
+        title: 'RIR-arvio (Reps in Reserve)',
+        tag: 'Toistot varastossa',
+        short: 'Arvio siitä, montako onnistunutta toistoa sarjan lopussa jäi vielä varastoon ennen uupumusta.',
+        detail: 'RIR lasketaan vertaamalla sarjan viimeisen toiston nopeutta liikkeen MVT-rajaan ja jakamalla erotus toistokohtaisella hidastumisella (esim. kyykky ~0,055, penkki ~0,060, maastaveto ~0,038 m/s per toisto, mukautuen sarjan omaan hidastumiseen). Jos 80 Hz raakadatan kuolokohdassa nopeus käy alle 0,10 m/s, RIR tiputetaan arvoon 0 vaikka keskinopeus näyttäisi kohtuulliselta.',
+        formula: 'RIR ≈ ⌊(V_last − MVT) / hidastuminen_per_toisto⌋',
+        tip: 'RIR 2–3 on yleinen makea piste perus- ja maksimivoimaharjoittelussa; RIR 0–1 tarkoittaa lähes maksimaalista sarjaa.'
+      },
+      {
+        id: 'rqi',
+        cat: 'vbt',
+        title: 'RQI (Rep Quality Index, 0–100)',
+        tag: 'Sarjan laatupisteet',
+        short: 'Yhdistetty 0–100 laatupisteytys työsarjalle nopeushäviön hallinnan ja toistojen laadun perusteella.',
+        detail: 'RQI painottaa 55 % sitä, pysyikö sarjan nopeushäviö tavoiterajan sisällä (eikä pudonnut alle MVT:n), ja 45 % hyvien (vihreiden) toistojen osuutta koko sarjasta. Lämmittelysarjoille RQI:tä ei lasketa.',
+        renderExtra: () => `<table class="glossary-table">
+          <thead><tr><th>Pisteet</th><th>Arvosana</th><th>Tulkinta</th></tr></thead>
+          <tbody>
+            <tr><td><span class="badge green">80–100</span></td><td>Erinomainen</td><td>Nopeus pysyi terävänä tavoiterajan sisällä.</td></tr>
+            <tr><td><span class="badge green">65–79</span></td><td>Hyvä</td><td>Hallittu väsymys, laadukas työsarja.</td></tr>
+            <tr><td><span class="badge amber">50–64</span></td><td>Kohtalainen</td><td>Tavoite-VL ylittyi, kohtalainen väsymys.</td></tr>
+            <tr><td><span class="badge red">&lt; 50</span></td><td>Kuormittava</td><td>Suuri nopeushäviö tai toisto alle MVT:n.</td></tr>
+          </tbody>
+        </table>`
+      },
+      {
+        id: 'vbt',
+        cat: 'vbt',
+        title: 'VBT (Velocity-Based Training)',
+        tag: 'Nopeusperusteinen harjoittelu',
+        short: 'Voimaharjoittelumenetelmä, jossa kuormaa, päivän valmiutta ja väsymystä ohjataan tangon nopeuden (m/s) avulla.',
+        detail: 'Koska kuorman (% 1RM) ja nostovauhdin välinen suhde on yksilöllisesti varsin vakaa, nopeus paljastaa päivän todellisen suorituskyvyn jo lämmittely- ja ensimmäisissä työsarjoissa. MV (Mean Velocity) on koko konsentrisen vaiheen keskinopeus ja MPV (Mean Propulsive Velocity) vain kiihdytys-/työntövaiheen keskinopeus.'
+      },
+      {
+        id: 'e1rm',
+        cat: 'strength',
+        title: 'e1RM / Laskennallinen 1RM',
+        tag: 'Yhden toiston maksimiarvio',
+        short: 'Arvioitu yhden toiston maksimipaino (kg), joka lasketaan joko tangon nopeudesta (VBT), toistomäärästä (Epley) tai molempien yhdistelmästä.',
+        detail: 'Yläpalkin "1RM-laskenta"-valikolla voit valita kolmesta laskentatavasta. VBT-e1RM toimii myös kevyemmistä, ei-uupumukseen tehdyistä sarjoista, kun taas Epley on perinteinen kaava uupumukseen tai sen lähelle tehdyille sarjoille ja apuliikkeille.',
+        formula: 'Epley: paino × (1 + toistot / 30)  |  VBT: kuorma / (%1RM_nopeudesta)',
+        renderExtra: () => `<table class="glossary-table">
+          <thead><tr><th>Laskentatapa</th><th>Miten toimii</th></tr></thead>
+          <tbody>
+            <tr><td><strong>VBT + Epley (oletus)</strong></td><td>Käyttää VBT-e1RM:ää pääliikkeissä (kun nopeusdataa on) ja Epley-kaavaa apuliikkeissä.</td></tr>
+            <tr><td><strong>Vain VBT-e1RM</strong></td><td>Laskee maksimin nopeudesta (V_best) ja L–V-suhteesta; kovissa sarjoissa (RIR ≤ 3 tai VL ≥ 12 %) yhdistää RIR-korjatun arvion.</td></tr>
+            <tr><td><strong>Vain Epley-1RM</strong></td><td>Pelkkä painon ja toistojen suhde. Aliarvioi maksimia, jos sarjaan jäi paljon toistoja varastoon.</td></tr>
+          </tbody>
+        </table>`
+      },
+      {
+        id: 'pct1rm',
+        cat: 'strength',
+        title: '% 1RM (Suhteellinen kuorma)',
+        tag: 'Intensiteetti',
+        short: 'Sarjan kuorman arvioitu osuus yhden toiston maksimista (esim. ~80 % 1RM).',
+        detail: 'Arvioidaan V_best-nopeuden, liikkeen kuorma–nopeustaulukon (tai yksilöllisen L–V-profiilin) ja ankkuri-1RM:n avulla. Samaa prosenttia käytetään työsarjan ja lämmittelyn automaattiseen erotteluun (raja 65 % 1RM pääliikkeissä).'
+      },
+      {
+        id: 'lv',
+        cat: 'strength',
+        title: 'Kuorma–nopeusprofiili (L–V)',
+        tag: 'Load–Velocity',
+        short: 'Lineaarinen regressiosuora, joka kuvaa miten tangon nopeus (V_best) hidastuu kuorman (kg) kasvaessa.',
+        detail: 'Jokaiselta kuormatasolta otetaan nopein mitattu toisto (sinireunainen piste). Sinisen regressiosuoran ja pinkin MVT-katkoviivan leikkauspiste antaa liikkeen yksilöllisen VBT-e1RM-arvion. Kelvolliseen profiiliin tarvitaan vähintään 2 eri kuormaa, riittävä kuormaväli (penkki ≥ 15 kg, kyykky/mave ≥ 20 kg), laskeva suora sekä selitysaste R² ≥ 0,65.',
+        tip: 'Mitä laajemmalta kuormaväliltä (esim. 60 % → 90 % 1RM) nostoja on mitattu, sitä tarkempi L–V-profiili on.'
+      },
+      {
+        id: 'r2',
+        cat: 'strength',
+        title: 'R² (Selitysaste) & Kulmakerroin',
+        tag: 'Regressiomittarit',
+        short: 'R² (0–1) kertoo L–V-suoran luotettavuuden; kulmakerroin (m/s/kg) kertoo nopeuden hidastumisen per lisäkilo.',
+        detail: 'R² lähellä arvoa 1,00 tarkoittaa, että mittauspisteet osuvat erittäin siististi suoralle (≥ 0,85 erinomainen, 0,65–0,84 riittävä, < 0,65 liian suuri hajonta). Kulmakerroin on negatiivinen luku (esim. −0,0065 m/s/kg), joka kuvaa kuinka paljon tangon nopeus putoaa jokaista +1 kg kuorman lisäystä kohti.'
+      },
+      {
+        id: 'tonnage',
+        cat: 'volume',
+        title: 'Tonnaasi (kg), Keskikuorma & Raskain kuorma',
+        tag: 'Volyymi & kuormitus',
+        short: 'Tonnaasi on työsarjoissa nostettu kokonaiskilomäärä (paino × toistot).',
+        detail: 'Viikkotonnaasi kertoo kokonaistyömäärän kehityksen. Keskikuorma (tonnaasi / toistot) kuvaa keskimääräistä nostopainoa per toisto, ja raskain kuorma/työsarja on jakson suurin työsarjassa käytetty paino. Yhdessä e1RM:n kanssa nämä auttavat näkemään, kasvaako kunto volyymin vai kuormien nousun kautta.',
+        formula: 'Tonnaasi = Σ (paino × toistot)  |  Keskikuorma = Tonnaasi / Toistot'
+      },
+      {
+        id: 'workset',
+        cat: 'volume',
+        title: 'Työsarja vs. Lämmittely',
+        tag: 'Sarjasuodatus',
+        short: 'Automaattinen luokittelu, joka pitää kevyet lämmittelysarjat erillään treenivolyymin ja syklin tilastoista.',
+        detail: 'Pääliikkeissä (kyykky, penkki, maastaveto) sarja on työsarja, kun arvioitu kuorma on vähintään 65 % 1RM (alle 65 % = lämmittely). Apuliikkeissä ilman nopeusprofiilia rajana on 70 % kyseisen päivän raskaimmasta kuormasta. Voit halutessasi näyttää myös lämmittelyt ottamalla "Vain työsarjat" -valinnan pois päältä.'
+      },
+      {
+        id: 'cycle',
+        cat: 'volume',
+        title: 'Treenisykli (päiviä treenien välissä)',
+        tag: 'Frekvenssi & palautuminen',
+        short: 'Kalenteripäivien määrä kahden perättäisen saman liikkeen treenin välillä.',
+        detail: 'Syklikorteissa näkyy viimeisin väli (suuri luku), keskiarvo (ka.), mediaani (med., vähemmän herkkä yksittäisille lomille tai sairastauoille), vaihteluväli (min–max) sekä "nyt X pv" (päiviä viimeisimmästä treenistä). Pylväiden värit suhteessa keskiarvoon: vihreä ≤ 1,25× ka., keltainen 1,25–1,65× ka., punainen > 1,65× ka.'
+      },
+      {
+        id: 'isoweek',
+        cat: 'volume',
+        title: 'ISO-viikko (Vko / V47)',
+        tag: 'Kalenteriviikko',
+        short: 'Standardin ISO 8601 mukainen kalenteriviikko (maanantai–sunnuntai).',
+        detail: 'Viikkokaaviot näyttävät myös tyhjät viikot (0 kg / 0 toistoa), jotta kevennykset ja treenitauot näkyvät totuudenmukaisesti aikajanalla. Klikkaamalla viikkopylvästä voit suodattaa treenipäivälistan kyseiseen viikkoon.'
+      },
+      {
+        id: 'trace',
+        cat: 'trace',
+        title: '80 Hz Raakadata: Nopeuskäyrä, Kuolokohta & Tankoreitti',
+        tag: 'Gpath Pin -sensoridata',
+        short: 'Tarkka 80 Hz sensoridata näyttää tangon hetkellisen nopeuden, kuolokohdan ja sivusuuntaisen reitin koko noston ajalta.',
+        detail: 'Vasen kuvaaja (Nopeuskäyrä, cm vs. m/s) piirtää kunkin toiston nopeuden korkeuden funktiona; sininen paksunnettu viiva on sarjan nopein toisto (V_best) ja pinkki ympyrä merkitsee kuolokohdan (sticking point, V_min). Oikea kuvaaja (Tankoreitti, cm) näyttää tangon vaakasiirtymän (ΔX) sivusta katsottuna; keltaiset katkoviivat merkitsevät suositellut vaakapoikkeamarajat (kyykky ±6,0 cm, maastaveto ±3,5 cm).',
+        tip: 'Jos kuolokohdan miniminopeus V_min putoaa alle 0,10 m/s, nosto on aivan jumirajalla (RIR 0).'
+      }
+    ];
+
+    let glossaryState = { cat: 'all', query: '' };
+
+    function termHelpBtn(termId, ariaLabel = '', mini = false) {
+      const lbl = ariaLabel || (getTermInfo(termId)?.title || termId);
+      return `<button type="button" class="term-help${mini ? ' mini' : ''}" data-term="${esc(termId)}" aria-label="Lisätietoa: ${esc(lbl)}">?</button>`;
+    }
+
+    function getTermInfo(termId) {
+      return GLOSSARY_TERMS.find((t) => t.id === termId) || null;
+    }
+
+    function buildTermTooltipHTML(termId) {
+      const t = getTermInfo(termId);
+      if (!t) return '';
+      const extra = typeof t.extraTooltip === 'function' ? t.extraTooltip() : '';
+      return `
+        <div class="tt-title">${esc(t.title)} <span class="tt-tag">${esc(t.tag)}</span></div>
+        <div class="tt-desc">${esc(t.short)}</div>
+        ${extra ? `<div class="tt-extra">${esc(extra)}</div>` : ''}
+        <div class="tt-hint">Klikkaa avataksesi koko selityksen →</div>
+      `;
+    }
+
+    function buildGlossaryHTML(filterCat = 'all', query = '', highlightId = '') {
+      const q = String(query || '').trim().toLowerCase();
+      const items = GLOSSARY_TERMS.filter((t) => {
+        if (filterCat && filterCat !== 'all' && t.cat !== filterCat) return false;
+        if (!q) return true;
+        const hay = `${t.title} ${t.tag} ${t.short} ${t.detail} ${t.formula || ''} ${t.tip || ''}`.toLowerCase();
+        return hay.includes(q);
+      });
+      if (!items.length) {
+        return `<div class="empty-state">Hakusanalla "${esc(query)}" ei löytynyt termejä.</div>`;
+      }
+      return items.map((t) => {
+        const isHi = highlightId && t.id === highlightId;
+        const extraHtml = typeof t.renderExtra === 'function' ? t.renderExtra() : '';
+        return `
+          <article class="glossary-item ${isHi ? 'highlight' : ''}" data-term-id="${esc(t.id)}">
+            <div class="glossary-item-head">
+              <div class="glossary-item-title">${esc(t.title)}</div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <span class="badge blue">${esc(t.tag)}</span>
+                <span class="badge muted">${esc(GLOSSARY_CAT_LABELS[t.cat] || t.cat)}</span>
+              </div>
+            </div>
+            <div class="glossary-item-short">${esc(t.short)}</div>
+            <div class="glossary-item-detail">${esc(t.detail)}</div>
+            ${t.formula ? `<div class="glossary-formula">${esc(t.formula)}</div>` : ''}
+            ${extraHtml}
+            ${t.tip ? `<div class="glossary-tip">💡 ${esc(t.tip)}</div>` : ''}
+          </article>
+        `;
+      }).join('');
+    }
+
+    function renderGlossaryBody(highlightId = '') {
+      const body = document.getElementById('glossaryBody');
+      if (!body) return;
+      body.innerHTML = buildGlossaryHTML(glossaryState.cat, glossaryState.query, highlightId);
+      if (highlightId && typeof body.querySelectorAll === 'function') {
+        const nodes = body.querySelectorAll('.glossary-item');
+        for (const node of nodes) {
+          if (node.dataset && node.dataset.termId === highlightId) {
+            if (typeof node.scrollIntoView === 'function') {
+              node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    function openGlossary(termId = '') {
+      const modal = document.getElementById('glossaryModal');
+      if (!modal) return;
+      hideTooltip();
+      if (termId) {
+        glossaryState.cat = 'all';
+        glossaryState.query = '';
+        const searchEl = document.getElementById('glossarySearchInput');
+        if (searchEl) searchEl.value = '';
+        document.querySelectorAll('.glossary-cat-pill').forEach((p) => {
+          p.classList.toggle('active', p.dataset.cat === 'all');
+        });
+      }
+      modal.classList.remove('hidden');
+      renderGlossaryBody(termId);
+    }
+
+    function closeGlossary() {
+      const modal = document.getElementById('glossaryModal');
+      if (modal) modal.classList.add('hidden');
+    }
+
     // --- Tooltip & Chart Click Handlers ---
-    function showTooltip(ev, html) {
+    function showTooltip(ev, html, isTerm = false) {
       const tt = document.getElementById('chartTooltip');
       if (!tt) return;
+      tt.classList.toggle('term-tt', !!isTerm);
       tt.innerHTML = html;
       tt.style.display = 'block';
       const pad = 14;
-      const w = tt.offsetWidth || 220;
+      const w = tt.offsetWidth || (isTerm ? 310 : 220);
       const h = tt.offsetHeight || 100;
       let left = ev.clientX + pad;
       let top = ev.clientY + pad;
@@ -2317,7 +2913,10 @@
     }
     function hideTooltip() {
       const tt = document.getElementById('chartTooltip');
-      if (tt) tt.style.display = 'none';
+      if (tt) {
+        tt.style.display = 'none';
+        tt.classList.remove('term-tt');
+      }
     }
 
     function buildTooltipForHit(el) {
@@ -2621,8 +3220,35 @@
         renderDashboard();
       });
 
-      // Delegated clicks: cycle cards, workout rows, SVG hits
+      // Glossary modal controls
+      document.getElementById('openGlossaryBtn').addEventListener('click', () => openGlossary(''));
+      document.getElementById('closeGlossaryBtn').addEventListener('click', closeGlossary);
+      document.getElementById('glossaryModal').addEventListener('click', (e) => {
+        if (e.target && e.target.id === 'glossaryModal') closeGlossary();
+      });
+      document.getElementById('glossarySearchInput').addEventListener('input', (e) => {
+        glossaryState.query = e.target.value;
+        renderGlossaryBody('');
+      });
+      document.getElementById('glossaryCats').addEventListener('click', (e) => {
+        const pill = e.target.closest('.glossary-cat-pill');
+        if (!pill) return;
+        glossaryState.cat = pill.dataset.cat || 'all';
+        document.querySelectorAll('.glossary-cat-pill').forEach((p) => p.classList.toggle('active', p === pill));
+        renderGlossaryBody('');
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') closeGlossary();
+      });
+
+      // Delegated clicks: term help, cycle cards, workout rows, SVG hits
       document.addEventListener('click', (e) => {
+        const termEl = e.target.closest('[data-term]');
+        if (termEl && termEl.dataset.term) {
+          e.stopPropagation();
+          openGlossary(termEl.dataset.term);
+          return;
+        }
         const cycCard = e.target.closest('.cycle-card');
         if (cycCard && cycCard.dataset.cycleEx) {
           filters.exercise = cycCard.dataset.cycleEx;
@@ -2657,12 +3283,17 @@
         }
       });
 
-      // Delegated hover tooltips for SVG charts
+      // Delegated hover tooltips for SVG charts & inline term help
       document.addEventListener('mousemove', (e) => {
+        const termEl = e.target.closest && e.target.closest('[data-term]');
+        if (termEl && termEl.dataset.term) {
+          const html = buildTermTooltipHTML(termEl.dataset.term);
+          if (html) { showTooltip(e, html, true); return; }
+        }
         const hit = e.target.closest && e.target.closest('.svg-hit');
         if (!hit) { hideTooltip(); return; }
         const html = buildTooltipForHit(hit);
-        if (html) showTooltip(e, html);
+        if (html) showTooltip(e, html, false);
         else hideTooltip();
       });
       document.addEventListener('mouseleave', hideTooltip);

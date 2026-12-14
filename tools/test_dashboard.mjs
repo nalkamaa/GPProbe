@@ -96,9 +96,11 @@ function loadDashboard(opts = {}) {
       buildWeeklyVolumeSVG, buildWeeklyStrengthSVG, buildCycleChartSVG,
       buildLVProfileSVG, buildRepCurveSVG, buildTraceCurvesSVG, buildBarPathSVG,
       buildFilteredCSV, renderDashboard, generateDemoWorkouts,
+      GLOSSARY_TERMS, getTermInfo, buildTermTooltipHTML, buildGlossaryHTML, openGlossary, closeGlossary,
       getState: () => ({ workouts, filters, vbtSettings, lastRenderState }),
       setWorkouts: (w) => { workouts = w; },
-      setFilters: (patch) => { Object.assign(filters, patch); }
+      setFilters: (patch) => { Object.assign(filters, patch); },
+      setVbtSettings: (patch) => { Object.assign(vbtSettings, patch); }
     };
   `, ctx);
 
@@ -331,6 +333,60 @@ test('SVG rendering & CSV export: no NaN/undefined and XSS escaping works', () =
   const csv = api.buildFilteredCSV();
   assert.ok(csv.startsWith('date,iso_week,exercise,weight_kg,reps,tonnage_kg'));
   assert.ok(csv.split('\n').length > 10);
+});
+
+test('Glossary & inline term help: all data-term references resolve and dynamic MVT/VL tables render', () => {
+  const { html, api, els } = loadDashboard();
+  const demo = api.generateDemoWorkouts();
+  api.setWorkouts(demo);
+  api.setFilters({ exercise: 'Maastaveto', range: 'all', workSetsOnly: true });
+  api.renderDashboard();
+
+  const knownIds = new Set(api.GLOSSARY_TERMS.map((t) => t.id));
+  const requiredIds = ['mvt', 'vl', 'vbest', 'rir', 'rqi', 'vbt', 'e1rm', 'pct1rm', 'lv', 'r2', 'tonnage', 'workset', 'cycle', 'isoweek', 'trace'];
+  for (const id of requiredIds) {
+    assert.ok(knownIds.has(id), `Missing required glossary term: ${id}`);
+    const tt = api.buildTermTooltipHTML(id);
+    assert.ok(tt.includes('tt-title') && tt.includes('tt-desc'), `Tooltip HTML invalid for ${id}`);
+  }
+  assert.equal(api.buildTermTooltipHTML('nonexistent_term'), '');
+
+  // Check every data-term="..." in static HTML + rendered dynamic sections resolves to a known term
+  const staticHtml = html.replace(/<script>[\s\S]*<\/script>/, '');
+  const renderedBlob = staticHtml
+    + (els.get('kpiGrid')?.innerHTML || '')
+    + (els.get('lvCardTitle')?.innerHTML || '')
+    + (els.get('lvCardSub')?.innerHTML || '')
+    + (els.get('lvProfileMeta')?.innerHTML || '')
+    + (els.get('drilldownBody')?.innerHTML || '');
+  const matches = [...renderedBlob.matchAll(/data-term="([^"]+)"/g)];
+  assert.ok(matches.length >= 15, `Expected at least 15 inline term help triggers, got ${matches.length}`);
+  for (const m of matches) {
+    assert.ok(knownIds.has(m[1]), `Orphan data-term="${m[1]}" not found in GLOSSARY_TERMS`);
+  }
+
+  // Dynamic MVT override & VL goal highlighting
+  api.setVbtSettings({ goal: 'peaking', mvtOverride: { deadlift: 0.17 } });
+  const allGlossaryHtml = api.buildGlossaryHTML('all', '', 'mvt');
+  assert.ok(allGlossaryHtml.includes('data-term-id="mvt"') && allGlossaryHtml.includes('class="glossary-item highlight"'));
+  assert.ok(allGlossaryHtml.includes('0.155 m/s') && allGlossaryHtml.includes('0.17 m/s') && allGlossaryHtml.includes('asetettu'));
+  assert.ok(allGlossaryHtml.includes('Piikkaus') && allGlossaryHtml.includes('aktiivinen'));
+
+  // Category filter, search & XSS escaping
+  const vbtOnly = api.buildGlossaryHTML('vbt', '', '');
+  assert.ok(vbtOnly.includes('data-term-id="mvt"') && !vbtOnly.includes('data-term-id="tonnage"'));
+  const searchRes = api.buildGlossaryHTML('all', 'velocity loss', '');
+  assert.ok(searchRes.includes('data-term-id="vl"'));
+  const xssRes = api.buildGlossaryHTML('all', '<script>alert(1)</script>', '');
+  assert.ok(xssRes.includes('&lt;script&gt;') && !xssRes.includes('<script>'));
+
+  // Modal open/close
+  const modalEl = els.get('glossaryModal');
+  api.openGlossary('vl');
+  assert.equal(modalEl.classList.contains('hidden'), false);
+  assert.ok((els.get('glossaryBody')?.innerHTML || '').includes('data-term-id="vl"'));
+  api.closeGlossary();
+  assert.equal(modalEl.classList.contains('hidden'), true);
 });
 
 console.log(`\nAll ${passed} dashboard tests passed.`);
