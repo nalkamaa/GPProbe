@@ -194,6 +194,8 @@ function loadApp(opts = {}) {
     clearInterval: () => {},
     requestAnimationFrame: () => 0,
     localStorage: {
+      get length() { return storage.size; },
+      key: (i) => Array.from(storage.keys())[i] ?? null,
       getItem: (k) => storage.has(k) ? storage.get(k) : null,
       setItem: (k, v) => storage.set(k, String(v)),
       removeItem: (k) => storage.delete(k)
@@ -250,7 +252,7 @@ function loadApp(opts = {}) {
   vm.runInContext(scriptMatch[1] + `
     this.__api = {
       get workouts() { return workouts; },
-      set workouts(v) { workouts = v; },
+      set workouts(v) { workouts = v; bumpWorkoutsVersion(); },
       get vbtSettings() { return vbtSettings; },
       get setActive() { return setActive; },
       set setActive(v) { setActive = v; },
@@ -342,7 +344,11 @@ function loadApp(opts = {}) {
       EXTRA_REP_VOICE_DATA_URI,
       DEFAULT_REF_MAX, VBT_GOALS, LIFT_ANALYSIS, TRACE_LIFT_RULES,
       CMD_START, CMD_STOP, CMD_END,
-      getLiftKey, getLiftCfg, getAnchor1RM, workoutsSignature,
+      getLiftKey, getLiftCfg, getAnchor1RM, workoutsSignature, bumpWorkoutsVersion, invalidateVbtCaches,
+      getVbtCaches, setBatteryText, isValidIsoDate, findCanonicalExercise, addNewExercise,
+      getWeightInputKg, getTargetRepsInput, handleWeightChanged, handleTargetRepsChanged,
+      recalculateRepsPower, pathTemplateDeviation, vbtLinReg, renderHistoryList, getFilteredWorkouts,
+      saveJSON, loadJSON,
       detectMergedReps, splitCurveReps, historyMedianRom, flagSuspectReps,
       analyzeSet, ownVelocityCost, computeDailyPlan, planAltHTML,
       readinessForDate, sessionProfile, recentProfile, e1rmTrend, weeklyVolume,
@@ -360,7 +366,9 @@ function loadApp(opts = {}) {
       get syncState() { return syncState; },
       get deletedSets() { return deletedSets; },
       get settingsUpdatedAt() { return settingsUpdatedAt; },
-      KEY_CLOUD_AUTH, KEY_SYNC_STATE, KEY_DELETED_SETS,
+      KEY_WORKOUTS, KEY_VBT_SETTINGS, KEY_CLOUD_AUTH, KEY_SYNC_STATE, KEY_DELETED_SETS,
+      pruneSetTraceArrays, pruneOldTraceArrays, estimateStorageUsageChars, setHasPrunedTrace, pushWorkoutDayToCloud,
+      renderAnalysisTab, get historyPageLimit() { return historyPageLimit; },
       getFirebaseConfig, setCloudConfigOverride, getPendingSyncCount,
       encodeSetForCloud, decodeSetFromCloud, toFirestoreValue, toFirestoreFields, fromFirestoreValue, fromFirestoreFields,
       mergeWorkoutDay, cloudSignIn, cloudSignOut, ensureFreshIdToken, syncWithCloud, persistWorkoutsChange,
@@ -1996,6 +2004,7 @@ test('18. computeDailyPlan safeStopRep with drift rep & readinessForDate 65-83% 
   ];
   assert.equal(api.readinessForDate('Maastaveto', '2026-11-24'), null, 'TnG baseline must not match dead-stop today set');
   api.workouts[1].sets[0].touchAndGo = true;
+  api.invalidateVbtCaches();
   const rdTngMatch = api.readinessForDate('Maastaveto', '2026-11-24');
   assert.ok(rdTngMatch && rdTngMatch.weight === 125, 'TnG baseline must match TnG today set');
 });
@@ -4992,6 +5001,7 @@ test('34. 2026-12-14 deadlift improvements: V2 missed-concentric recovery, ancho
   assert.equal(api.workouts[2].sets[0].isAnchor, true, 'Confirm button must set isAnchor=true on set');
   assert.equal(api.computeDailyPlan('Maastaveto', '2026-12-14').stage, 'plan', 'Confirmed manual anchor must unlock plan');
   delete api.workouts[2].sets[0].isAnchor;
+  api.invalidateVbtCaches();
 
   // After Set 2 (3x130 kg): RIR >= 5 (specifically 5), no false fatigue/e1RM crash, unlocks plan cleanly with doneSets=0
   api.workouts = [dl1029, dl1124, { date: '2026-12-14', sets: [s1_120, s2_130] }];
@@ -5338,6 +5348,343 @@ test('38. CSV Import (15-col legacy + 44-col VBT, deduplicated) & JSON Backup/Re
   assert.equal(restored.importedSets, r1.importedSets + r2.importedSets);
   assert.equal(api2.workouts.length, 2);
   assert.equal(api2.workouts.find((w) => w.date === '2026-12-03').sets.length, 7);
+});
+
+test('39. Phase 1 guards: ISO date, sanitizeWorkouts, input bounds, trace HTML/SVG, vbtLinReg, 0x81 battery & case-insensitive exercise', () => {
+  const { api, els, sandbox } = loadApp();
+
+  // 1. Strict ISO date validation
+  assert.equal(api.isValidIsoDate('2026-13-45'), false);
+  assert.equal(api.isValidIsoDate('2026-02-29'), false);
+  assert.equal(api.isValidIsoDate('2024-02-29'), true);
+  assert.equal(api.isValidIsoDate('2026-12-14'), true);
+
+  // 2. sanitizeWorkouts rejects negative meanVelocity & invalid dates, clamps negatives, preserves mv===0 for inferredFromEcc
+  const sanitized = api.sanitizeWorkouts([
+    { date: '2026-13-45', sets: [{ exercise: 'Jalkakyykky', weightKg: 100, reps: [{ meanVelocity: 0.6 }] }] },
+    { date: '2026-02-29', sets: [{ exercise: 'Jalkakyykky', weightKg: 100, reps: [{ meanVelocity: 0.6 }] }] },
+    {
+      date: '2026-12-14',
+      sets: [{
+        exercise: 'Maastaveto',
+        weightKg: -25,
+        targetReps: 0,
+        reps: [
+          { meanVelocity: -0.35, rangeOfMotionCm: 50, power: 400 },
+          { meanVelocity: 0, rangeOfMotionCm: -10, power: -120, loweringVelocity: -0.4, inferredFromEcc: true },
+          { meanVelocity: 0.55, rangeOfMotionCm: 55, power: 620, loweringVelocity: 0.32 }
+        ]
+      }]
+    }
+  ]);
+  assert.equal(sanitized.length, 1, 'Invalid calendar dates must be rejected');
+  assert.equal(sanitized[0].sets[0].weightKg, 0, 'Negative weightKg must clamp to 0');
+  assert.equal(sanitized[0].sets[0].reps.length, 2, 'Negative mv rep rejected while mv===0 preserved');
+  assert.equal(sanitized[0].sets[0].reps[0].meanVelocity, 0);
+  assert.equal(sanitized[0].sets[0].reps[0].rangeOfMotionCm, 0);
+  assert.equal(sanitized[0].sets[0].reps[0].power, 0);
+  assert.equal(sanitized[0].sets[0].reps[0].loweringVelocity, null);
+  assert.equal(sanitized[0].sets[0].reps[1].loweringVelocity, 0.32);
+
+  // 3. Weight & targetReps direct input bounds (no negative power, no <=0 auto-stop)
+  els.get('weightInput').value = '-25';
+  api.currentReps = [makeRep(0.70, 65, { t: Date.now() })];
+  api.currentSetSaved = false;
+  api.handleWeightChanged({ type: 'input' });
+  assert.equal(els.get('weightInput').value, '0', 'Negative weight input must clamp to 0');
+  assert.equal(api.getWeightInputKg(), 0);
+  assert.equal(api.currentReps[0].power, 0, 'Power must never become negative');
+  els.get('weightInput').value = '';
+  api.handleWeightChanged({ type: 'input' });
+  assert.equal(els.get('weightInput').value, '', 'Backspacing empty weight input must stay editable during typing');
+  assert.equal(api.getWeightInputKg(), 0);
+
+  els.get('targetRepsInput').value = '-4';
+  api.handleTargetRepsChanged({ type: 'input' });
+  assert.equal(els.get('targetRepsInput').value, '1');
+  assert.equal(api.getTargetRepsInput(), 1);
+  els.get('targetRepsInput').value = '0';
+  api.handleTargetRepsChanged({ type: 'input' });
+  assert.equal(api.getTargetRepsInput(), 1);
+  els.get('targetRepsInput').value = '';
+  api.handleTargetRepsChanged({ type: 'input' });
+  assert.equal(els.get('targetRepsInput').value, '', 'Empty targetRepsInput must stay editable during typing');
+  assert.equal(api.getTargetRepsInput(), 5, 'Fallback targetReps when empty must be 5');
+
+  // 4. buildTraceSectionHTML with partial/undefined/empty/pruned trace never throws
+  const partialTraceSet = {
+    exercise: 'Jalkakyykky',
+    weightKg: 100,
+    targetReps: 3,
+    reps: [
+      { meanVelocity: 0.65, rangeOfMotionCm: 65, power: 600, trace: { stick: {}, dxMax: undefined, tilt: undefined, path: [], curve: [], pruned: true } },
+      { meanVelocity: 0.60, rangeOfMotionCm: 64, power: 550, trace: {} }
+    ]
+  };
+  const aPart = api.analyzeSet(partialTraceSet.reps, 'Jalkakyykky', 100, { dateStr: '2026-12-14' });
+  const traceHtml = api.buildTraceSectionHTML(partialTraceSet, aPart);
+  assert.ok(traceHtml.includes('karsittu') && !traceHtml.includes('NaN') && !traceHtml.includes('undefined'));
+
+  // 5. pathTemplateDeviation & vbtLinReg guards
+  assert.equal(api.pathTemplateDeviation([], []), null, 'Empty paths must return null, not NaN');
+  assert.equal(api.vbtLinReg([1, 2], [3]), null, 'Mismatched array lengths must return null');
+  assert.equal(api.vbtLinReg([1, NaN], [3, 4]), null, 'Non-finite input must return null');
+
+  // 6. 0x81 battery packet bounds
+  sandbox.document.getElementById('batteryText').textContent = '• 82%';
+  const mkBatDv = (v) => { const b = new ArrayBuffer(5); const dv = new DataView(b); dv.setUint8(0, 0x81); dv.setFloat32(1, v, true); return dv; };
+  api.onNotification({ target: { value: mkBatDv(NaN) } });
+  assert.equal(els.get('batteryText').textContent, '• 82%', 'NaN battery must be ignored');
+  api.onNotification({ target: { value: mkBatDv(250) } });
+  assert.equal(els.get('batteryText').textContent, '• 82%', 'Out-of-range >100 battery must be ignored');
+  api.onNotification({ target: { value: mkBatDv(-5) } });
+  assert.equal(els.get('batteryText').textContent, '• 82%', 'Negative battery must be ignored');
+  api.onNotification({ target: { value: mkBatDv(78.4) } });
+  assert.equal(els.get('batteryText').textContent, '• 78%', 'Valid battery must update');
+
+  // 7. Case-insensitive addNewExercise deduplication
+  const beforeLen = api.exercises.length;
+  assert.equal(api.addNewExercise('etukyykky'), true);
+  assert.equal(api.addNewExercise('Etukyykky'), true);
+  assert.equal(api.exercises.length, beforeLen + 1, 'Case variant must not create duplicate exercise');
+  assert.equal(api.findCanonicalExercise('ETUKYYKKY'), 'etukyykky');
+});
+
+test('40. Phase 2 cache invalidation, history pagination & 90d/180d performance stress benchmark', () => {
+  const { api, els } = loadApp();
+
+  // 1. Cycle #workoutDate change must invalidate dailyPlan/analyzeSet cache
+  api.startCycle('2026-11-02', [{ phase: 'accum', weeks: 2 }, { phase: 'real', weeks: 2 }]);
+  const sSq = { id: 'sq_1', exercise: 'Jalkakyykky', weightKg: 120, targetReps: 3, updatedAt: 1000, reps: [makeRep(0.62, 65), makeRep(0.58, 65), makeRep(0.55, 65)] };
+  api.workouts = [{ date: '2026-11-04', sets: [sSq] }];
+  els.get('workoutDate').value = '2026-11-04'; // accum -> baseStrength
+  const planAccum = api.computeDailyPlan('Jalkakyykky', '2026-11-04');
+  assert.equal(planAccum.goal.key, 'baseStrength');
+  els.get('workoutDate').value = '2026-11-18'; // real -> peaking
+  const planReal = api.computeDailyPlan('Jalkakyykky', '2026-11-04');
+  assert.equal(planReal.goal.key, 'peaking', 'Changing #workoutDate during active cycle must invalidate dailyPlan cache');
+
+  // 2. Build 90d synthetic dataset (900 sets / 4500 reps) and 180d + 80Hz traces dataset (1800 sets)
+  const buildDataset = (daysCount, withTraces) => {
+    const baseMs = Date.UTC(2026, 5, 1, 12, 0, 0);
+    const out = [];
+    const sampleCurve = Array.from({ length: 24 }, (_, k) => [k * 2.5, Math.round(400 + 350 * Math.sin(k / 7))]);
+    const samplePath = Array.from({ length: 24 }, (_, k) => [Number((k * 0.1).toFixed(1)), k * 2.5]);
+    for (let d = 0; d < daysCount; d++) {
+      const dt = new Date(baseMs + d * 86400000);
+      const iso = dt.toISOString().slice(0, 10);
+      const sets = [];
+      for (let s = 0; s < 10; s++) {
+        const ex = s < 4 ? 'Jalkakyykky' : (s < 7 ? 'Penkkipunnerrus' : 'Maastaveto');
+        const wt = ex === 'Jalkakyykky' ? 120 + (s % 3) * 10 : (ex === 'Penkkipunnerrus' ? 90 + (s % 3) * 5 : 150 + (s % 2) * 10);
+        const reps = Array.from({ length: 5 }, (_, r) => {
+          const rep = makeRep(0.68 - r * 0.04, ex === 'Penkkipunnerrus' ? 40 : 62);
+          if (withTraces) {
+            rep.trace = {
+              mvF: rep.meanVelocity, vPeak: rep.meanVelocity + 0.18,
+              stick: { h: 25, vmin: 0.35 - r * 0.03, ms: 200 },
+              midMin: { v: 0.38 }, dxMax: 2.1, tilt: 1.8, pauseMs: 120,
+              curve: sampleCurve.map((p) => [...p]),
+              path: samplePath.map((p) => [...p])
+            };
+          }
+          return rep;
+        });
+        sets.push({ id: `s_${d}_${s}`, time: `10:0${s}:00`, exercise: ex, weightKg: wt, targetReps: 5, updatedAt: 1000 + d, reps });
+      }
+      out.push({ date: iso, sets });
+    }
+    return out;
+  };
+
+  // Pagination test on 30d unfiltered history
+  const ds30 = buildDataset(30, false);
+  const appPag = loadApp();
+  appPag.api.workouts = ds30;
+  appPag.els.get('filterDateChk').checked = false;
+  appPag.api.renderHistoryList();
+  const histEl = appPag.els.get('historyContainer');
+  assert.equal(histEl.children.length, 11, '30d unfiltered history must render 10 day cards + 1 load-more card');
+  const moreBtn = histEl.children[10].querySelector('#historyLoadMoreBtn');
+  assert.ok(moreBtn, 'Load-more button must exist');
+  moreBtn.click();
+  assert.equal(histEl.children.length, 21, 'Clicking load-more must show 20 day cards + 1 load-more card');
+  const fullCsv30 = appPag.api.buildCSV();
+  assert.equal(fullCsv30.trim().split('\n').length, 1 + 30 * 10 * 5, 'Pagination must NOT truncate buildCSV() export');
+
+  // 90d & 180d performance stress benchmark
+  const app90 = loadApp();
+  app90.els.get('workoutDate').value = '2026-08-29';
+  app90.els.get('weightInput').value = '130';
+  app90.api.workouts = buildDataset(90, false);
+  app90.api.currentReps = [makeRep(0.60, 62), makeRep(0.56, 62), makeRep(0.51, 62)];
+  const t0_90 = performance.now();
+  app90.api.renderLiveSet();
+  const tLive90Cold = performance.now() - t0_90;
+  const t0_90w = performance.now();
+  app90.api.renderLiveSet();
+  const tLive90Warm = performance.now() - t0_90w;
+  const t1_90 = performance.now();
+  app90.api.computeDailyPlan('Jalkakyykky', '2026-08-29');
+  const tPlan90 = performance.now() - t1_90;
+  const t2_90 = performance.now();
+  app90.api.renderAnalysisTab();
+  const tAna90 = performance.now() - t2_90;
+  const t3_90 = performance.now();
+  const csv90 = app90.api.buildCSV();
+  const tCsv90 = performance.now() - t3_90;
+  assert.equal(csv90.trim().split('\n').length, 1 + 90 * 10 * 5);
+  assert.ok(app90.api.getVbtCaches().anchor1RM.size <= 3, 'Cache must hold at most 3 lift keys');
+
+  const app180 = loadApp();
+  app180.els.get('workoutDate').value = '2026-11-27';
+  app180.els.get('weightInput').value = '130';
+  app180.api.workouts = buildDataset(180, true);
+  app180.api.currentReps = [makeRep(0.60, 62), makeRep(0.56, 62), makeRep(0.51, 62)];
+  const t0_180 = performance.now();
+  app180.api.renderLiveSet();
+  const tLive180Cold = performance.now() - t0_180;
+  const t0_180w = performance.now();
+  app180.api.renderLiveSet();
+  const tLive180Warm = performance.now() - t0_180w;
+  const t1_180 = performance.now();
+  app180.api.computeDailyPlan('Jalkakyykky', '2026-11-27');
+  const tPlan180 = performance.now() - t1_180;
+  const t2_180 = performance.now();
+  app180.api.renderAnalysisTab();
+  const tAna180 = performance.now() - t2_180;
+  const t3_180 = performance.now();
+  const csv180 = app180.api.buildCSV();
+  const tCsv180 = performance.now() - t3_180;
+  assert.equal(csv180.trim().split('\n').length, 1 + 180 * 10 * 5);
+  console.log(`  [BENCH 90d]       renderLiveSet(cold=${tLive90Cold.toFixed(1)}ms, warm=${tLive90Warm.toFixed(1)}ms) computeDailyPlan=${tPlan90.toFixed(1)}ms renderAnalysisTab=${tAna90.toFixed(1)}ms buildCSV=${tCsv90.toFixed(1)}ms`);
+  console.log(`  [BENCH 180d+80Hz] renderLiveSet(cold=${tLive180Cold.toFixed(1)}ms, warm=${tLive180Warm.toFixed(1)}ms) computeDailyPlan=${tPlan180.toFixed(1)}ms renderAnalysisTab=${tAna180.toFixed(1)}ms buildCSV=${tCsv180.toFixed(1)}ms`);
+});
+
+test('41. Phase 3 quota pruning, scalar preservation, window.name cleanup, single-day Undo & cloud sync preservation', async () => {
+  // 1. window.name cleanup & no redundant writes on normal saveJSON
+  const appWn = loadApp();
+  appWn.sandbox.window.name = JSON.stringify({ gpath_workouts_v1: [{ date: '2026-01-01', sets: [] }], gpath_exercises_v1: ['Old'] });
+  appWn.api.saveJSON(appWn.api.KEY_WORKOUTS, []);
+  assert.ok(!String(appWn.sandbox.window.name || '').includes('gpath_workouts_v1'), 'Successful saveJSON must remove stale key from window.name');
+  assert.equal(appWn.api.saveJSON('gpath_temp_test', { ok: 1 }), true);
+  assert.ok(!String(appWn.sandbox.window.name || '').includes('gpath_temp_test'), 'Normal saveJSON must NOT write into window.name');
+  appWn.api.saveJSON('gpath_temp_test', null);
+  assert.deepEqual(appWn.api.loadJSON('gpath_temp_test', 'fallback'), 'fallback', 'Deleted key must not resurrect from window.name');
+
+  // 2. Derived scalars (splitCount, pathDev) preserve analyzeSet() output identically before vs after pruning
+  const mergedCurve = [];
+  for (let i = 0; i < 40; i++) {
+    const v = i < 16 ? Math.round(500 * Math.sin((i / 15) * Math.PI)) : (i < 22 ? 10 : Math.round(450 * Math.sin(((i - 22) / 17) * Math.PI)));
+    mergedCurve.push([i * 2.5, Math.max(0, v)]);
+  }
+  const pathBest = [[0, 0], [1, 20], [1, 40], [0, 60]];
+  const pathDrift = [[0, 0], [5, 20], [6, 40], [4, 60]];
+  const singleCurve = Array.from({ length: 16 }, (_, i) => [i * 2.5, Math.max(0, Math.round(480 * Math.sin((i / 15) * Math.PI)))]);
+  const setWithTrace = {
+    id: 's_prune_1',
+    exercise: 'Penkkipunnerrus',
+    weightKg: 90,
+    targetReps: 3,
+    updatedAt: 5000,
+    reps: [
+      { meanVelocity: 0.55, rangeOfMotionCm: 42, power: 500, trace: { mvF: 0.55, vPeak: 0.72, stick: { h: 15, vmin: 0.31, ms: 200 }, midMin: { v: 0.35 }, dxMax: 1.5, tilt: 1.2, pauseMs: 100, path: pathBest, curve: singleCurve } },
+      { meanVelocity: 0.42, rangeOfMotionCm: 43, power: 400, trace: { mvF: 0.42, vPeak: 0.60, stick: { h: 16, vmin: 0.25, ms: 250 }, midMin: { v: 0.29 }, dxMax: 2.0, tilt: 1.5, pauseMs: 120, path: pathDrift, curve: mergedCurve } },
+      { meanVelocity: 0.50, rangeOfMotionCm: 42, power: 460, trace: { mvF: 0.50, vPeak: 0.66, stick: { h: 16, vmin: 0.28, ms: 210 }, midMin: { v: 0.31 }, dxMax: 2.2, tilt: 1.4, pauseMs: 110, path: pathDrift, curve: singleCurve } }
+    ]
+  };
+  const appPrune = loadApp();
+  appPrune.api.workouts = [{ date: '2026-09-01', sets: [setWithTrace] }];
+  const beforeA = appPrune.api.analyzeSet(setWithTrace.reps, 'Penkkipunnerrus', 90, { dateStr: '2026-09-01' });
+  assert.equal(beforeA.mergedCount, 1, 'Rep 2 must be detected as merged via curve before pruning');
+  assert.ok(beforeA.perRep[2].flags.includes('tech'), 'Rep 3 path deviation must trigger tech flag before pruning');
+
+  // Simulate QuotaExceededError until old >30d curve/path arrays are pruned
+  let quotaThreshold = 1100;
+  const origSetItem = appPrune.sandbox.localStorage.setItem;
+  appPrune.sandbox.localStorage.setItem = (k, v) => {
+    if (k === appPrune.api.KEY_WORKOUTS && String(v).length > quotaThreshold) {
+      const err = new Error('Quota exceeded');
+      err.name = 'QuotaExceededError';
+      throw err;
+    }
+    return origSetItem(k, v);
+  };
+  const savedOk = appPrune.api.saveJSON(appPrune.api.KEY_WORKOUTS, appPrune.api.workouts);
+  assert.equal(savedOk, true, 'saveJSON must recover from QuotaExceededError by pruning >30d trace arrays');
+  assert.equal(appPrune.api.setHasPrunedTrace(setWithTrace), true);
+  assert.equal(setWithTrace.updatedAt, 5000, 'Pruning must NOT mutate set.updatedAt');
+  assert.equal(setWithTrace.reps[1].trace.splitCount, 2, 'splitCount scalar must be saved before deleting curve');
+  assert.ok(Number.isFinite(setWithTrace.reps[2].trace.pathDev) && setWithTrace.reps[2].trace.pathDev > 3, 'pathDev scalar must be saved before deleting path');
+  assert.ok((appPrune.els.get('pinNoticeToastText').textContent || '').includes('karsittiin'));
+
+  appPrune.api.invalidateVbtCaches();
+  const afterA = appPrune.api.analyzeSet(setWithTrace.reps, 'Penkkipunnerrus', 90, { dateStr: '2026-09-01' });
+  assert.equal(afterA.mergedCount, beforeA.mergedCount, 'analyzeSet mergedCount must match pre-prune');
+  assert.equal(afterA.score, beforeA.score, 'analyzeSet quality score must match pre-prune');
+  assert.equal(afterA.rirEnd, beforeA.rirEnd, 'analyzeSet rirEnd must match pre-prune');
+  assert.deepEqual(afterA.perRep.map((p) => p.flags), beforeA.perRep.map((p) => p.flags), 'analyzeSet rep flags must match pre-prune');
+
+  // Persistent warning when quota stays exceeded even after pruning
+  quotaThreshold = 10;
+  const savedFail = appPrune.api.saveJSON(appPrune.api.KEY_WORKOUTS, appPrune.api.workouts);
+  assert.equal(savedFail, false);
+  assert.ok((appPrune.els.get('pinNoticeToastText').textContent || '').includes('Tallennustila täynnä'));
+
+  // 3. Single-day Undo + Cloud Sync preservation (pruned >30d sets never pushed by today's Undo, nor overwritten/re-inflated on fullPull)
+  const remoteStore = new Map();
+  let patchCalls = [];
+  let getCalls = [];
+  const fullCurve = [[0, 100], [5, 500], [10, 100]];
+  const fullPath = [[0, 0], [0.5, 20], [0.8, 40]];
+  const oldSetRemote = {
+    id: 's_old_1', time: '09:00:00', exercise: 'Jalkakyykky', weightKg: 130, targetReps: 3, updatedAt: 2000,
+    reps: [{ meanVelocity: 0.60, rangeOfMotionCm: 65, power: 700, trace: { mvF: 0.60, vPeak: 0.78, stick: { h: 22, vmin: 0.42, ms: 150 }, dxMax: 1.1, tilt: 1.0, curve: fullCurve, path: fullPath } }]
+  };
+  const todaySet1 = { id: 's_today_1', time: '10:00:00', exercise: 'Jalkakyykky', weightKg: 135, targetReps: 3, updatedAt: 9000, reps: [makeRep(0.58, 65)] };
+  const todaySet2 = { id: 's_today_2', time: '10:05:00', exercise: 'Jalkakyykky', weightKg: 135, targetReps: 3, updatedAt: 9100, reps: [makeRep(0.55, 65)] };
+
+  const oldSetPrunedLocal = JSON.parse(JSON.stringify(oldSetRemote));
+  oldSetPrunedLocal.reps[0].trace = { mvF: 0.60, vPeak: 0.78, stick: { h: 22, vmin: 0.42, ms: 150 }, dxMax: 1.1, tilt: 1.0, pathDev: 0, pruned: true };
+
+  const mergeRes = appPrune.api.mergeWorkoutDay('2026-09-01', [oldSetPrunedLocal], {}, [oldSetRemote], {});
+  assert.equal(mergeRes.changedLocal, false, 'fullPull merge must NOT re-inflate pruned local sets onto quota-constrained device');
+  assert.equal(mergeRes.changedRemote, false, 'fullPull merge must NOT mark pruned local set as changedRemote');
+  assert.equal(appPrune.api.setHasPrunedTrace(mergeRes.sets[0]), true);
+
+  // Undo on today ONLY marks today dirty — never the >30d pruned day!
+  const appCloud = loadApp({
+    fetchImpl: async (url, options = {}) => {
+      const u = String(url);
+      const m = (options.method || 'GET').toUpperCase();
+      if (m === 'GET') getCalls.push(u);
+      if (m === 'PATCH') patchCalls.push({ url: u, body: JSON.parse(options.body) });
+      if (u.includes('/workouts/2026-09-01') && m === 'GET') {
+        return {
+          ok: true, status: 200,
+          json: async () => ({ fields: appPrune.api.toFirestoreFields({ date: '2026-09-01', updatedAt: 2000, sets: [appPrune.api.encodeSetForCloud(oldSetRemote)], deletedSets: {} }) })
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    }
+  });
+  appCloud.api.workouts = [
+    { date: '2026-09-01', sets: [oldSetPrunedLocal] },
+    { date: '2026-12-14', sets: [todaySet1, todaySet2] }
+  ];
+  appCloud.api.deleteSavedSet('2026-12-14', 1);
+  appCloud.api.performUndo();
+  assert.deepEqual([...appCloud.api.syncState.dirtyDates], ['2026-12-14'], 'Single-day Undo must ONLY mark today dirty, never pruned old days');
+  assert.equal(appCloud.api.workouts[0].sets[0].updatedAt, 2000, 'Undo on today must NOT bump updatedAt on other days');
+
+  // If user explicitly edits a pruned day and pushes it, pushWorkoutDayToCloud restores remote curveFlat/pathFlat before PATCH
+  appCloud.api.cloudAuth = { uid: 'uid1', idToken: 'tok1', refreshToken: 'rt1', expiresAt: Date.now() + 3600000 };
+  await appCloud.api.pushWorkoutDayToCloud({ apiKey: 'k', projectId: 'p' }, 'uid1', '2026-09-01');
+  assert.equal(patchCalls.length, 1);
+  const pushedSetFields = patchCalls[0].body.fields.sets.arrayValue.values[0].mapValue.fields;
+  const pushedTraceFields = pushedSetFields.reps.arrayValue.values[0].mapValue.fields.trace.mapValue.fields;
+  assert.ok(pushedTraceFields.curveFlat && pushedTraceFields.pathFlat, 'pushWorkoutDayToCloud must preserve remote curveFlat/pathFlat for pruned sets');
+  assert.equal(pushedTraceFields.pruned, undefined, 'pruned flag must be stripped when remote curves are restored for cloud PATCH');
 });
 
 let failed = 0;

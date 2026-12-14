@@ -91,7 +91,7 @@ function loadDashboard(opts = {}) {
     ;globalThis.__test = {
       getIsoWeekInfo, enumerateIsoWeeks, diffDaysISO,
       parseRemoteWorkoutDoc, decodeSetFromCloud,
-      analyzeSetVbt, pickE1RM, buildLVProfile, calcEpley1RM,
+      analyzeSetVbt, pickE1RM, buildLVProfile, calcEpley1RM, vbtLinReg,
       enrichWorkouts, filterWorkouts, computeWeeklyTrends, computeTrainingCycles,
       buildWeeklyVolumeSVG, buildWeeklyStrengthSVG, buildCycleChartSVG,
       buildLVProfileSVG, buildRepCurveSVG, buildTraceCurvesSVG, buildBarPathSVG,
@@ -387,6 +387,54 @@ test('Glossary & inline term help: all data-term references resolve and dynamic 
   assert.ok((els.get('glossaryBody')?.innerHTML || '').includes('data-term-id="vl"'));
   api.closeGlossary();
   assert.equal(modalEl.classList.contains('hidden'), true);
+});
+
+test('Dashboard Phase 1 & 2 guards: vbtLinReg mismatch, partial stick trace, pruned note & 180d enrich performance', () => {
+  const { api, els } = loadDashboard();
+
+  // 1. vbtLinReg guards
+  assert.equal(api.vbtLinReg([1, 2], [3]), null, 'Mismatched lengths must return null');
+  assert.equal(api.vbtLinReg([1, NaN], [3, 4]), null, 'Non-finite input must return null');
+
+  // 2. Partial stick object & pruned trace note in drilldown
+  const partialCurveSvg = api.buildTraceCurvesSVG(
+    [{ meanVelocity: 0.6, rangeOfMotionCm: 60, trace: { curve: [[0, 200], [30, 600], [60, 100]], stick: {} } }],
+    { perRep: [{ suspect: false }], vBestIdx: 0 }
+  );
+  assert.ok(partialCurveSvg.includes('<svg') && !partialCurveSvg.includes('NaN') && !partialCurveSvg.includes('undefined'));
+
+  api.setWorkouts([{
+    date: '2026-12-10',
+    sets: [{
+      exercise: 'Jalkakyykky', weightKg: 130,
+      reps: [{ meanVelocity: 0.62, rangeOfMotionCm: 64, trace: { mvF: 0.62, pruned: true } }]
+    }]
+  }]);
+  api.setFilters({ exercise: '__ALL__', range: 'all', workSetsOnly: false });
+  api.renderDashboard();
+  const drillHtml = els.get('drilldownBody')?.innerHTML || '';
+  assert.ok(drillHtml.includes('karsittu'), 'Drilldown must render pruned trace note when curve/path were pruned');
+
+  // 3. 180-day enrichWorkouts() performance check
+  const days180 = [];
+  const baseMs = Date.UTC(2026, 0, 1, 12, 0, 0);
+  for (let d = 0; d < 180; d++) {
+    const iso = new Date(baseMs + d * 86400000).toISOString().slice(0, 10);
+    days180.push({
+      date: iso,
+      sets: Array.from({ length: 10 }, (_, s) => ({
+        exercise: s < 4 ? 'Jalkakyykky' : (s < 7 ? 'Penkkipunnerrus' : 'Maastaveto'),
+        weightKg: 130,
+        reps: Array.from({ length: 5 }, (__, r) => ({ meanVelocity: 0.65 - r * 0.04, rangeOfMotionCm: 62 }))
+      }))
+    });
+  }
+  api.setWorkouts(days180);
+  const t0 = performance.now();
+  const enriched = api.enrichWorkouts();
+  const dt = performance.now() - t0;
+  assert.equal(enriched.length, 180);
+  console.log(`  [DASH BENCH 180d] enrichWorkouts=${dt.toFixed(1)}ms`);
 });
 
 console.log(`\nAll ${passed} dashboard tests passed.`);
