@@ -140,7 +140,8 @@ test('Firestore document parsing: decodes curveFlat/pathFlat and filters deleted
                         {
                           mapValue: {
                             fields: {
-                              meanVel: { doubleValue: 0.42 },
+                              meanVelocity: { doubleValue: 0.42 },
+                              propulsiveVelocity: { doubleValue: 0.44 },
                               rangeOfMotionCm: { doubleValue: 48 },
                               trace: {
                                 mapValue: {
@@ -183,33 +184,36 @@ test('Firestore document parsing: decodes curveFlat/pathFlat and filters deleted
 
 test('Work set classification & VBT + Epley e1RM for main and accessory lifts', () => {
   const { api } = loadDashboard();
-  // Main lift warmup (<65% 1RM) vs work set
+  // Main lift warmup (<65% 1RM) vs work set (using real Gpath Lite field names: meanVelocity / propulsiveVelocity)
   const dlWarmup = api.analyzeSetVbt(
-    [{ meanVel: 0.78, rangeOfMotionCm: 48 }, { meanVel: 0.76, rangeOfMotionCm: 48 }],
+    [{ meanVelocity: 0.78, propulsiveVelocity: 0.81, rangeOfMotionCm: 48 }, { meanVelocity: 0.76, propulsiveVelocity: 0.79, rangeOfMotionCm: 48 }],
     'Maastaveto',
     80
   );
   assert.equal(dlWarmup.isWarmup, true, '80 kg deadlift should be classified as warmup');
 
   const dlWork = api.analyzeSetVbt(
-    [{ meanVel: 0.44, rangeOfMotionCm: 48 }, { meanVel: 0.40, rangeOfMotionCm: 48 }, { meanVel: 0.36, rangeOfMotionCm: 47 }],
+    [{ meanVelocity: 0.44, propulsiveVelocity: 0.46, rangeOfMotionCm: 48 }, { meanVelocity: 0.40, propulsiveVelocity: 0.42, rangeOfMotionCm: 48 }, { meanVelocity: 0.36, propulsiveVelocity: 0.38, rangeOfMotionCm: 47 }],
     'Maastaveto',
     145
   );
   assert.equal(dlWork.isWarmup, false, '145 kg deadlift should be classified as work set');
+  assert.equal(dlWork.vBest, 0.44, 'vBest should read meanVelocity');
+  assert.ok(dlWork.vlFinal > 15 && dlWork.vlFinal < 22, `Expected VL ~18%, got ${dlWork.vlFinal}`);
+  assert.ok(dlWork.rirEnd !== null, 'RIR should be computed');
   assert.ok(dlWork.e1RM > 155 && dlWork.e1RM < 210, `VBT e1RM expected in realistic range, got ${dlWork.e1RM}`);
   assert.equal(api.pickE1RM(dlWork, 'hybrid').source, 'VBT');
 
   // Accessory lift without velocity profile -> Epley fallback + dayMaxWeight threshold
   const accWarm = api.analyzeSetVbt(
-    [{ meanVel: 0.9, rangeOfMotionCm: 45 }, { meanVel: 0.88, rangeOfMotionCm: 45 }],
+    [{ meanVelocity: 0.9, rangeOfMotionCm: 45 }, { meanVelocity: 0.88, rangeOfMotionCm: 45 }],
     'Ylätalja (Lat Pulldown)',
     40,
     { dayMaxWeight: 80 }
   );
   assert.equal(accWarm.isWarmup, true);
   const accWork = api.analyzeSetVbt(
-    Array.from({ length: 8 }, () => ({ meanVel: 0.55, rangeOfMotionCm: 45 })),
+    Array.from({ length: 8 }, () => ({ meanVelocity: 0.55, rangeOfMotionCm: 45 })),
     'Ylätalja (Lat Pulldown)',
     80,
     { dayMaxWeight: 80 }
@@ -226,16 +230,16 @@ test('ISO weeks & computeWeeklyTrends: tonnage, work reps, max/avg load, e1RM an
     {
       date: '2026-11-16', // W47
       sets: [
-        { id: '1', exercise: 'Maastaveto', weightKg: 80, reps: [{ meanVel: 0.78, rangeOfMotionCm: 48 }, { meanVel: 0.76, rangeOfMotionCm: 48 }] }, // warmup
-        { id: '2', exercise: 'Maastaveto', weightKg: 140, reps: [{ meanVel: 0.45, rangeOfMotionCm: 48 }, { meanVel: 0.42, rangeOfMotionCm: 48 }, { meanVel: 0.39, rangeOfMotionCm: 48 }] }, // 420 kg
-        { id: '3', exercise: 'Maastaveto', weightKg: 150, reps: [{ meanVel: 0.39, rangeOfMotionCm: 48 }, { meanVel: 0.35, rangeOfMotionCm: 48 }] } // 300 kg
+        { id: '1', exercise: 'Maastaveto', weightKg: 80, reps: [{ meanVelocity: 0.78, rangeOfMotionCm: 48 }, { meanVelocity: 0.76, rangeOfMotionCm: 48 }] }, // warmup
+        { id: '2', exercise: 'Maastaveto', weightKg: 140, reps: [{ meanVelocity: 0.45, rangeOfMotionCm: 48 }, { meanVelocity: 0.42, rangeOfMotionCm: 48 }, { meanVelocity: 0.39, rangeOfMotionCm: 48 }] }, // 420 kg
+        { id: '3', exercise: 'Maastaveto', weightKg: 150, reps: [{ meanVelocity: 0.39, rangeOfMotionCm: 48 }, { meanVelocity: 0.35, rangeOfMotionCm: 48 }] } // 300 kg
       ]
     },
     // W48 intentionally empty!
     {
       date: '2026-12-01', // W49
       sets: [
-        { id: '4', exercise: 'Maastaveto', weightKg: 155, reps: [{ meanVel: 0.38, rangeOfMotionCm: 48 }, { meanVel: 0.34, rangeOfMotionCm: 48 }, { meanVel: 0.30, rangeOfMotionCm: 48 }] } // 465 kg
+        { id: '4', exercise: 'Maastaveto', weightKg: 155, repCountOverride: 4, reps: [{ meanVelocity: 0.38, rangeOfMotionCm: 48 }, { meanVelocity: 0.34, rangeOfMotionCm: 48 }, { meanVelocity: 0.30, rangeOfMotionCm: 48 }] } // override 4 reps -> 620 kg
       ]
     }
   ]);
@@ -259,8 +263,8 @@ test('ISO weeks & computeWeeklyTrends: tonnage, work reps, max/avg load, e1RM an
   assert.equal(weekly[1].bestE1rmKg, null);
 
   assert.equal(weekly[2].key, '2026-W49');
-  assert.equal(weekly[2].tonnageKg, 155 * 3);
-  assert.equal(weekly[2].workReps, 3);
+  assert.equal(weekly[2].tonnageKg, 155 * 4);
+  assert.equal(weekly[2].workReps, 4);
   assert.equal(weekly[2].maxLoadKg, 155);
 });
 
@@ -269,20 +273,20 @@ test('computeTrainingCycles: exact day gaps between deadlift sessions & warmup e
   api.setWorkouts([
     {
       date: '2026-11-10',
-      sets: [{ id: 'a', exercise: 'Maastaveto', weightKg: 145, reps: [{ meanVel: 0.43, rangeOfMotionCm: 48 }, { meanVel: 0.40, rangeOfMotionCm: 48 }] }]
+      sets: [{ id: 'a', exercise: 'Maastaveto', weightKg: 145, reps: [{ meanVelocity: 0.43, rangeOfMotionCm: 48 }, { meanVelocity: 0.40, rangeOfMotionCm: 48 }] }]
     },
     {
       // Warmup-only day in between should be excluded by default
       date: '2026-11-13',
-      sets: [{ id: 'w', exercise: 'Maastaveto', weightKg: 70, reps: [{ meanVel: 0.80, rangeOfMotionCm: 48 }, { meanVel: 0.79, rangeOfMotionCm: 48 }] }]
+      sets: [{ id: 'w', exercise: 'Maastaveto', weightKg: 70, reps: [{ meanVelocity: 0.80, rangeOfMotionCm: 48 }, { meanVelocity: 0.79, rangeOfMotionCm: 48 }] }]
     },
     {
       date: '2026-11-17', // +7 days from Nov 10
-      sets: [{ id: 'b', exercise: 'Maastaveto', weightKg: 150, reps: [{ meanVel: 0.41, rangeOfMotionCm: 48 }, { meanVel: 0.38, rangeOfMotionCm: 48 }] }]
+      sets: [{ id: 'b', exercise: 'Maastaveto', weightKg: 150, reps: [{ meanVelocity: 0.41, rangeOfMotionCm: 48 }, { meanVelocity: 0.38, rangeOfMotionCm: 48 }] }]
     },
     {
       date: '2026-11-26', // +9 days from Nov 17
-      sets: [{ id: 'c', exercise: 'Maastaveto', weightKg: 152.5, reps: [{ meanVel: 0.40, rangeOfMotionCm: 48 }, { meanVel: 0.37, rangeOfMotionCm: 48 }] }]
+      sets: [{ id: 'c', exercise: 'Maastaveto', weightKg: 152.5, reps: [{ meanVelocity: 0.40, rangeOfMotionCm: 48 }, { meanVelocity: 0.37, rangeOfMotionCm: 48 }] }]
     }
   ]);
   const enriched = api.enrichWorkouts();
