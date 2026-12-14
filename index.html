@@ -985,6 +985,18 @@
     body.free-mode .guided-only { display: none !important; }
     body:not(.free-mode) .free-only { display: none !important; }
     .setup-vbt { font-size: 12px; line-height: 1.45; }
+    .cloud-btn { padding: 7px 9px; font-size: 13px; display: inline-flex; align-items: center; gap: 4px; position: relative; }
+    .cloud-btn.cloud-synced { border-color: rgba(34, 197, 94, 0.55); color: #86efac; }
+    .cloud-btn.cloud-syncing { border-color: rgba(56, 189, 248, 0.65); color: #7dd3fc; }
+    .cloud-btn.cloud-pending { border-color: rgba(245, 158, 11, 0.65); color: #fcd34d; }
+    .cloud-btn.cloud-error { border-color: rgba(239, 68, 68, 0.7); color: #fca5a5; }
+    .cloud-btn.cloud-off { color: var(--muted); }
+    .cloud-card { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .cloud-status-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--card); color: var(--muted); }
+    .cloud-status-pill.ok { border-color: rgba(34, 197, 94, 0.5); color: #86efac; background: rgba(34, 197, 94, 0.1); }
+    .cloud-status-pill.pending { border-color: rgba(245, 158, 11, 0.55); color: #fcd34d; background: rgba(245, 158, 11, 0.12); }
+    .cloud-status-pill.syncing { border-color: rgba(56, 189, 248, 0.55); color: #7dd3fc; background: rgba(56, 189, 248, 0.12); }
+    .cloud-status-pill.err { border-color: rgba(239, 68, 68, 0.6); color: #fca5a5; background: rgba(239, 68, 68, 0.12); }
   </style>
 </head>
 <body>
@@ -996,6 +1008,7 @@
       <span id="batteryText" style="color: var(--muted); font-weight: 500; flex-shrink: 0;"></span>
     </div>
     <div class="top-actions">
+      <button type="button" id="cloudStatusBtn" class="cloud-btn cloud-off" title="Pilvisynkronointi (Firebase)" aria-label="Pilvisynkronointi">☁️</button>
       <button type="button" id="soundBtn" title="Äänimerkit">🔊</button>
       <button type="button" id="connectBtn" class="primary">Yhdistä Pin</button>
       <button type="button" id="moreMenuBtn" title="Lisää toimintoja" aria-label="Lisää toimintoja" style="padding: 8px 11px;">⋯</button>
@@ -1340,6 +1353,17 @@
     const KEY_EXERCISES = 'gpath_exercises_v1';
     const KEY_WORKOUTS  = 'gpath_workouts_v1';
     const KEY_SELECTED_EXERCISE = 'gpath_selected_exercise_v1';
+    const KEY_CLOUD_AUTH = 'gpath_cloud_auth_v1';
+    const KEY_CLOUD_CONFIG_OVERRIDE = 'gpath_cloud_config_v1';
+    const KEY_SYNC_STATE = 'gpath_sync_state_v1';
+    const KEY_DELETED_SETS = 'gpath_deleted_sets_v1';
+    const KEY_SETTINGS_UPDATED_AT = 'gpath_settings_updated_at_v1';
+    // Julkinen Firebase Web App -konfiguraatio (tietoturva tulee Firebase Auth + Firestore Security Rules -säännöistä).
+    // Täytä apiKey ja projectId Firebase Consolesta (Web App </>), tai syötä ne Asetukset → Pilvisynkronointi -kortissa.
+    const FIREBASE_CONFIG = {
+      apiKey: 'AIzaSyAB5h1KZAniiHqTtOsxHzuKsVYJH2P6Wbg',
+      projectId: 'gpath-lite'
+    };
     const ADD_NEW_EX_VALUE = '__add_new_exercise__';
     let lastSelectedExercise = null;
 
@@ -1602,6 +1626,38 @@
         .replace(/'/g, '&#39;');
     }
 
+    function hashStr32(str) {
+      let h = 0x811c9dc5;
+      const s = String(str ?? '');
+      for (let i = 0; i < s.length; i++) {
+        h ^= s.charCodeAt(i);
+        h = Math.imul(h, 0x01000193);
+      }
+      return (h >>> 0).toString(16).padStart(8, '0');
+    }
+
+    function generateSetId() {
+      return 's_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+    }
+
+    function deterministicLegacySetId(dateStr, s, dupIdx = 0) {
+      const r0 = (s && Array.isArray(s.reps) && s.reps[0]) ? s.reps[0] : null;
+      const sig = [
+        dateStr || '',
+        (s && s.time) ? String(s.time) : '',
+        (s && s.exercise) ? String(s.exercise) : '',
+        (Number(s && s.weightKg) || 0).toFixed(1),
+        r0 ? (Number(r0.meanVelocity) || 0).toFixed(3) : '0.000',
+        r0 ? (Number(r0.rangeOfMotionCm) || 0).toFixed(1) : '0.0'
+      ].join('|');
+      return 'legacy_' + hashStr32(sig) + (dupIdx > 0 ? '_' + dupIdx : '');
+    }
+
+    function defaultLegacyUpdatedAt(dateStr) {
+      const parsed = Date.parse(String(dateStr || '') + 'T12:00:00Z');
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+    }
+
     function sanitizeWorkouts(raw) {
       if (!Array.isArray(raw)) return [];
       const fallbackEx = (Array.isArray(exercises) && exercises.length > 0) ? exercises[0] : DEFAULT_EXERCISES[0];
@@ -1609,6 +1665,8 @@
       for (const w of raw) {
         if (!w || typeof w !== 'object' || typeof w.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(w.date) || !Array.isArray(w.sets)) continue;
         const cleanSets = [];
+        const seenLegacyCounts = new Map();
+        const usedIds = new Set();
         for (const s of w.sets) {
           if (!s || typeof s !== 'object' || !Array.isArray(s.reps)) continue;
           const cleanReps = [];
@@ -1633,13 +1691,26 @@
           const wt = (s.weightKg !== null && s.weightKg !== undefined && Number.isFinite(Number(s.weightKg))) ? Number(s.weightKg) : 0;
           const trNum = Number(s.targetReps);
           const tr = (Number.isFinite(trNum) && Math.trunc(trNum) > 0) ? Math.trunc(trNum) : 5;
-          cleanSets.push({
+          const cleanSet = {
             ...s,
             exercise: ex,
             weightKg: wt,
             targetReps: tr,
             reps: cleanReps
-          });
+          };
+          let sid = (typeof cleanSet.id === 'string' && cleanSet.id.trim().length > 0) ? cleanSet.id.trim() : '';
+          if (!sid || usedIds.has(sid)) {
+            const base = deterministicLegacySetId(w.date, cleanSet, 0);
+            const cnt = seenLegacyCounts.get(base) || 0;
+            seenLegacyCounts.set(base, cnt + 1);
+            sid = deterministicLegacySetId(w.date, cleanSet, cnt);
+            while (usedIds.has(sid)) sid += '_x';
+          }
+          usedIds.add(sid);
+          cleanSet.id = sid;
+          const upd = Number(cleanSet.updatedAt);
+          cleanSet.updatedAt = (Number.isFinite(upd) && upd > 0) ? Math.trunc(upd) : defaultLegacyUpdatedAt(w.date);
+          cleanSets.push(cleanSet);
         }
         if (cleanSets.length === 0) continue;
         out.push({ ...w, sets: cleanSets });
@@ -1690,25 +1761,32 @@
         const raw = localStorage.getItem(key);
         if (raw) return JSON.parse(raw);
       } catch {}
-      try {
-        const wn = readWindowNameStore();
-        if (wn && wn[key] !== undefined) return wn[key];
-      } catch {}
+      if (key !== KEY_CLOUD_AUTH) {
+        try {
+          const wn = readWindowNameStore();
+          if (wn && wn[key] !== undefined) return wn[key];
+        } catch {}
+      }
       return memoryStore[key] !== undefined ? memoryStore[key] : fallback;
     }
 
     function saveJSON(key, val) {
       memoryStore[key] = val;
       try {
-        localStorage.setItem(key, JSON.stringify(val));
+        if (val === null || val === undefined) localStorage.removeItem(key);
+        else localStorage.setItem(key, JSON.stringify(val));
       } catch (e) {
         console.warn('localStorage write fallback:', e);
       }
-      try {
-        const wn = readWindowNameStore();
-        wn[key] = val;
-        window.name = JSON.stringify(wn);
-      } catch {}
+      // Never persist cloud auth tokens into window.name (cross-origin leak guard)
+      if (key !== KEY_CLOUD_AUTH) {
+        try {
+          const wn = readWindowNameStore();
+          if (val === null || val === undefined) delete wn[key];
+          else wn[key] = val;
+          window.name = JSON.stringify(wn);
+        } catch {}
+      }
     }
 
     // --- Pure Web Audio API Engine (Bluetooth Music Safe + Zero-Clip Cue Synthesis) ---
@@ -2621,6 +2699,7 @@
           }
           openGattSession().catch(() => {});
         }
+        if (typeof maybeSyncOnResume === 'function') maybeSyncOnResume();
       }
     });
 
@@ -3938,7 +4017,10 @@
         workout = { date: dateStr, sets: [] };
         workouts.push(workout);
       }
+      const nowTs = Date.now();
       const setCopy = {
+        id: generateSetId(),
+        updatedAt: nowTs,
         time: meta.time || new Date().toTimeString().slice(0, 8),
         exercise: meta.exercise,
         weightKg: meta.weightKg,
@@ -3956,7 +4038,7 @@
       resumeSetAfterReconnect = false;
       resumeSetDisconnectedAt = 0;
 
-      saveJSON(KEY_WORKOUTS, workouts);
+      persistWorkoutsChange([dateStr]);
       selectedHistoryDate = dateStr;
       renderCalendar();
       renderHistoryList();
@@ -4423,7 +4505,9 @@
             last.loweringVelocity = eccVel;
             if (lastSavedSetRef && lastSavedSetRef.reps && lastSavedSetRef.reps.length > 0) {
               lastSavedSetRef.reps[lastSavedSetRef.reps.length - 1].loweringVelocity = eccVel;
-              saveJSON(KEY_WORKOUTS, workouts);
+              lastSavedSetRef.updatedAt = Date.now();
+              const c = findSetCoordinates(lastSavedSetRef);
+              persistWorkoutsChange(c ? [c.date] : null);
             }
             if (eccVel > 0.60 && vbtSettings && vbtSettings.loweringWarnSound) soundLoweringWarn();
             renderLiveSet();
@@ -4619,7 +4703,9 @@
             last.loweringVelocity = eccVel;
             if (!setActive && lastSavedSetRef && lastSavedSetRef.reps && lastSavedSetRef.reps.length > 0) {
               lastSavedSetRef.reps[lastSavedSetRef.reps.length - 1].loweringVelocity = eccVel;
-              saveJSON(KEY_WORKOUTS, workouts);
+              lastSavedSetRef.updatedAt = Date.now();
+              const c = findSetCoordinates(lastSavedSetRef);
+              persistWorkoutsChange(c ? [c.date] : null);
             }
             if (eccVel > 0.60 && vbtSettings && vbtSettings.loweringWarnSound) soundLoweringWarn();
             renderLiveSet();
@@ -5616,11 +5702,23 @@
         recovered: toRecover.length,
         extraReps
       };
-      if (currentSetSaved && lastSavedSetRef && targets.includes(lastSavedSetRef.reps)) lastSavedSetRef.traceMeta = meta;
-      else if (!targets.includes(currentReps)) {
-        workouts.forEach((w) => (w.sets || []).forEach((s) => { if (targets.includes(s.reps)) s.traceMeta = meta; }));
+      const traceDates = new Set();
+      if (currentSetSaved && lastSavedSetRef && targets.includes(lastSavedSetRef.reps)) {
+        lastSavedSetRef.traceMeta = meta;
+        lastSavedSetRef.updatedAt = Date.now();
+        const c = findSetCoordinates(lastSavedSetRef);
+        if (c) traceDates.add(c.date);
+      } else if (!targets.includes(currentReps)) {
+        workouts.forEach((w) => (w.sets || []).forEach((s) => {
+          if (targets.includes(s.reps)) {
+            s.traceMeta = meta;
+            s.updatedAt = Date.now();
+            traceDates.add(w.date);
+          }
+        }));
       } else pendingTraceMeta = meta;
-      saveJSON(KEY_WORKOUTS, workouts);
+      if (traceDates.size > 0) persistWorkoutsChange([...traceDates]);
+      else saveJSON(KEY_WORKOUTS, workouts);
       if (toRecover.length > 0) {
         logBleDiag('trace-recovered', `80 Hz palautti ${toRecover.length} puuttuvaa toistoa (yht. ${targets[0].length}, hylätty kohinaa ${rejectedNoise})`);
       }
@@ -5651,16 +5749,18 @@
       return Math.sqrt(ss / path.length);
     }
 
-    async function saveCsvFile(csvText, filename) {
-      const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+    async function saveTextFile(text, filename, mimeType = 'text/csv', extLabel = 'CSV', ext = '.csv') {
+      const blob = new Blob([text], { type: `${mimeType};charset=utf-8;` });
 
       // Save to local disk. On desktop/Android no share sheet is used.
       // Prefer the native "Save as" dialog where supported (Chromium desktop).
       if (window.showSaveFilePicker) {
         try {
+          const acceptObj = {};
+          acceptObj[mimeType] = [ext];
           const handle = await window.showSaveFilePicker({
             suggestedName: filename,
-            types: [{ description: 'CSV', accept: { 'text/csv': ['.csv'] } }],
+            types: [{ description: extLabel, accept: acceptObj }],
           });
           const writable = await handle.createWritable();
           await writable.write(blob);
@@ -5677,7 +5777,7 @@
       const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
         (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
       if (isIOS) {
-        const file = new File([blob], filename, { type: 'text/csv' });
+        const file = new File([blob], filename, { type: mimeType });
         if (navigator.canShare && navigator.canShare({ files: [file] })) {
           try {
             await navigator.share({ files: [file] });
@@ -5697,6 +5797,1136 @@
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       return 'saved';
+    }
+
+    async function saveCsvFile(csvText, filename) {
+      return saveTextFile(csvText, filename, 'text/csv', 'CSV', '.csv');
+    }
+
+    // =====================================================================
+    // ===  PILVISYNKRONOINTI (Firebase Auth + Cloud Firestore REST API)  ===
+    // ===  Local-first, 0 ulkoista riippuvuutta, Bluefy WKWebView -tuki  ===
+    // =====================================================================
+    function sanitizeDeletedSetsMap(raw) {
+      const out = {};
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+      for (const [dateStr, map] of Object.entries(raw)) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || !map || typeof map !== 'object' || Array.isArray(map)) continue;
+        const clean = {};
+        for (const [sid, ts] of Object.entries(map)) {
+          const n = Number(ts);
+          if (sid && Number.isFinite(n) && n > 0) clean[sid] = Math.trunc(n);
+        }
+        if (Object.keys(clean).length > 0) out[dateStr] = clean;
+      }
+      return out;
+    }
+
+    function sanitizeSyncState(raw) {
+      const def = { dirtyDates: [], settingsDirty: false, lastPullAt: 0, lastSyncAt: 0, lastError: '' };
+      if (!raw || typeof raw !== 'object') return def;
+      const dirty = Array.isArray(raw.dirtyDates)
+        ? [...new Set(raw.dirtyDates.filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)))]
+        : [];
+      return {
+        dirtyDates: dirty,
+        settingsDirty: !!raw.settingsDirty,
+        lastPullAt: Number.isFinite(Number(raw.lastPullAt)) ? Math.max(0, Math.trunc(Number(raw.lastPullAt))) : 0,
+        lastSyncAt: Number.isFinite(Number(raw.lastSyncAt)) ? Math.max(0, Math.trunc(Number(raw.lastSyncAt))) : 0,
+        lastError: typeof raw.lastError === 'string' ? raw.lastError : ''
+      };
+    }
+
+    let cloudAuth = (() => {
+      const a = loadJSON(KEY_CLOUD_AUTH, null);
+      return (a && typeof a === 'object' && a.uid && a.refreshToken) ? a : null;
+    })();
+    let cloudConfigOverride = (() => {
+      const c = loadJSON(KEY_CLOUD_CONFIG_OVERRIDE, null);
+      return (c && typeof c === 'object') ? { apiKey: String(c.apiKey || '').trim(), projectId: String(c.projectId || '').trim() } : { apiKey: '', projectId: '' };
+    })();
+    let syncState = sanitizeSyncState(loadJSON(KEY_SYNC_STATE, null));
+    let deletedSets = sanitizeDeletedSetsMap(loadJSON(KEY_DELETED_SETS, null));
+    let settingsUpdatedAt = (() => {
+      const v = Number(loadJSON(KEY_SETTINGS_UPDATED_AT, 0));
+      return (Number.isFinite(v) && v > 0) ? Math.trunc(v) : 0;
+    })();
+    let cloudSyncInFlight = null;
+    let cloudSyncTimer = null;
+    let cloudActionFeedback = '';
+    let cloudActionFeedbackKind = '';
+
+    function getFirebaseConfig() {
+      const apiKey = (FIREBASE_CONFIG.apiKey || cloudConfigOverride.apiKey || '').trim();
+      const projectId = (FIREBASE_CONFIG.projectId || cloudConfigOverride.projectId || '').trim();
+      return { apiKey, projectId, configured: !!(apiKey && projectId), hardcoded: !!(FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.projectId) };
+    }
+
+    function setCloudConfigOverride(apiKey, projectId) {
+      cloudConfigOverride = {
+        apiKey: String(apiKey || '').trim(),
+        projectId: String(projectId || '').trim()
+      };
+      saveJSON(KEY_CLOUD_CONFIG_OVERRIDE, cloudConfigOverride);
+      updateCloudStatusUI();
+    }
+
+    function saveSyncState() {
+      saveJSON(KEY_SYNC_STATE, syncState);
+    }
+
+    function saveDeletedSets() {
+      saveJSON(KEY_DELETED_SETS, deletedSets);
+    }
+
+    function saveCloudAuth() {
+      saveJSON(KEY_CLOUD_AUTH, cloudAuth);
+    }
+
+    function getPendingSyncCount() {
+      return syncState.dirtyDates.length + (syncState.settingsDirty ? 1 : 0);
+    }
+
+    function markDatesDirty(dates) {
+      if (!Array.isArray(dates) || dates.length === 0) return;
+      const set = new Set(syncState.dirtyDates);
+      let added = false;
+      for (const d of dates) {
+        if (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && !set.has(d)) {
+          set.add(d);
+          added = true;
+        }
+      }
+      if (added) {
+        syncState.dirtyDates = [...set].sort();
+        saveSyncState();
+      }
+    }
+
+    function recordDeletedSet(dateStr, setObj, ts = Date.now()) {
+      if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || !setObj || !setObj.id) return;
+      if (!deletedSets[dateStr]) deletedSets[dateStr] = {};
+      deletedSets[dateStr][setObj.id] = Math.max(deletedSets[dateStr][setObj.id] || 0, Math.trunc(ts));
+      saveDeletedSets();
+    }
+
+    function persistWorkoutsChange(touchedDates = null, opts = {}) {
+      saveJSON(KEY_WORKOUTS, workouts);
+      if (opts.deletedSet && opts.deletedDate) {
+        recordDeletedSet(opts.deletedDate, opts.deletedSet, opts.deletedAt || Date.now());
+      }
+      if (touchedDates === 'all') {
+        const allDates = [...new Set([
+          ...workouts.map((w) => w.date),
+          ...Object.keys(deletedSets)
+        ])];
+        markDatesDirty(allDates);
+      } else if (Array.isArray(touchedDates) && touchedDates.length > 0) {
+        markDatesDirty(touchedDates);
+      }
+      updateCloudStatusUI();
+      if (!opts.skipSchedule) scheduleCloudSync(opts.delayMs ?? 1500);
+    }
+
+    function markSettingsDirty(opts = {}) {
+      settingsUpdatedAt = Date.now();
+      saveJSON(KEY_SETTINGS_UPDATED_AT, settingsUpdatedAt);
+      syncState.settingsDirty = true;
+      saveSyncState();
+      updateCloudStatusUI();
+      if (!opts.skipSchedule) scheduleCloudSync(opts.delayMs ?? 1500);
+    }
+
+    function scheduleCloudSync(delayMs = 1500) {
+      if (!cloudAuth || !getFirebaseConfig().configured) return;
+      if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
+      cloudSyncTimer = setTimeout(() => {
+        cloudSyncTimer = null;
+        if (cloudAuth && getFirebaseConfig().configured) {
+          syncWithCloud({ fullPull: false }).catch(() => {});
+        }
+      }, delayMs);
+    }
+
+    function maybeSyncOnResume() {
+      if (!cloudAuth || !getFirebaseConfig().configured) return;
+      if (cloudSyncInFlight) return;
+      const elapsed = Date.now() - (syncState.lastSyncAt || 0);
+      if (getPendingSyncCount() > 0 || elapsed > 15000) {
+        syncWithCloud({ fullPull: false }).catch(() => {});
+      }
+    }
+
+    // --- Firestore REST Value Conversion + Nested 2D-Array Encoding ---
+    function flattenPairs(arr) {
+      const flat = [];
+      for (const p of arr) {
+        if (Array.isArray(p) && p.length >= 2) {
+          const a = Number(p[0]), b = Number(p[1]);
+          flat.push(Number.isFinite(a) ? a : 0, Number.isFinite(b) ? b : 0);
+        }
+      }
+      return flat;
+    }
+
+    function unflattenPairs(flat) {
+      const pairs = [];
+      for (let i = 0; i + 1 < flat.length; i += 2) {
+        pairs.push([Number(flat[i]) || 0, Number(flat[i + 1]) || 0]);
+      }
+      return pairs;
+    }
+
+    function sanitizePlainValue(v) {
+      if (v === null || v === undefined) return null;
+      if (typeof v === 'boolean' || typeof v === 'string') return v;
+      if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+      if (Array.isArray(v)) return v.map((item) => sanitizePlainValue(item));
+      if (typeof v === 'object') {
+        const out = {};
+        for (const [k, val] of Object.entries(v)) {
+          if (val !== undefined) out[k] = sanitizePlainValue(val);
+        }
+        return out;
+      }
+      return null;
+    }
+
+    function encodeSetForCloud(s) {
+      const copy = sanitizePlainValue(s);
+      if (copy && Array.isArray(copy.reps)) {
+        copy.reps = copy.reps.map((r) => {
+          if (r && r.trace && typeof r.trace === 'object') {
+            const tr = { ...r.trace };
+            if (Array.isArray(tr.path)) {
+              tr.pathFlat = flattenPairs(tr.path);
+              delete tr.path;
+            }
+            if (Array.isArray(tr.curve)) {
+              tr.curveFlat = flattenPairs(tr.curve);
+              delete tr.curve;
+            }
+            return { ...r, trace: tr };
+          }
+          return r;
+        });
+      }
+      return copy;
+    }
+
+    function decodeSetFromCloud(s) {
+      if (!s || typeof s !== 'object') return s;
+      const copy = { ...s };
+      if (Array.isArray(copy.reps)) {
+        copy.reps = copy.reps.map((r) => {
+          if (r && r.trace && typeof r.trace === 'object') {
+            const tr = { ...r.trace };
+            if (Array.isArray(tr.pathFlat)) {
+              tr.path = unflattenPairs(tr.pathFlat);
+              delete tr.pathFlat;
+            }
+            if (Array.isArray(tr.curveFlat)) {
+              tr.curve = unflattenPairs(tr.curveFlat);
+              delete tr.curveFlat;
+            }
+            return { ...r, trace: tr };
+          }
+          return r;
+        });
+      }
+      return copy;
+    }
+
+    function toFirestoreValue(val) {
+      if (val === null || val === undefined) return { nullValue: null };
+      if (typeof val === 'boolean') return { booleanValue: val };
+      if (typeof val === 'number') {
+        if (!Number.isFinite(val)) return { nullValue: null };
+        if (Number.isInteger(val) && Math.abs(val) <= 9007199254740991) {
+          return { integerValue: String(val) };
+        }
+        return { doubleValue: val };
+      }
+      if (typeof val === 'string') return { stringValue: val };
+      if (Array.isArray(val)) {
+        // Firestore prohibits direct nested arrays; wrap any unexpected nested array safely as a map
+        const values = val.map((item) => Array.isArray(item)
+          ? { mapValue: { fields: { __arr: toFirestoreValue(item) } } }
+          : toFirestoreValue(item));
+        return { arrayValue: { values } };
+      }
+      if (typeof val === 'object') {
+        return { mapValue: { fields: toFirestoreFields(val) } };
+      }
+      return { nullValue: null };
+    }
+
+    function toFirestoreFields(obj) {
+      const fields = {};
+      if (!obj || typeof obj !== 'object') return fields;
+      for (const [k, v] of Object.entries(obj)) {
+        if (v === undefined) continue;
+        fields[k] = toFirestoreValue(v);
+      }
+      return fields;
+    }
+
+    function fromFirestoreValue(fv) {
+      if (!fv || typeof fv !== 'object') return null;
+      if ('nullValue' in fv) return null;
+      if ('booleanValue' in fv) return !!fv.booleanValue;
+      if ('integerValue' in fv) return Number(fv.integerValue);
+      if ('doubleValue' in fv) return Number(fv.doubleValue);
+      if ('stringValue' in fv) return fv.stringValue;
+      if ('timestampValue' in fv) return fv.timestampValue;
+      if ('arrayValue' in fv) {
+        const vals = (fv.arrayValue && Array.isArray(fv.arrayValue.values)) ? fv.arrayValue.values : [];
+        return vals.map((item) => {
+          const decoded = fromFirestoreValue(item);
+          if (decoded && typeof decoded === 'object' && !Array.isArray(decoded) && Object.keys(decoded).length === 1 && '__arr' in decoded) {
+            return decoded.__arr;
+          }
+          return decoded;
+        });
+      }
+      if ('mapValue' in fv) {
+        return fromFirestoreFields((fv.mapValue && fv.mapValue.fields) || {});
+      }
+      return null;
+    }
+
+    function fromFirestoreFields(fields) {
+      const out = {};
+      if (!fields || typeof fields !== 'object') return out;
+      for (const [k, fv] of Object.entries(fields)) {
+        out[k] = fromFirestoreValue(fv);
+      }
+      return out;
+    }
+
+    // --- Set-Level Conflict Merge ---
+    function setTraceRichness(s) {
+      if (!s || !Array.isArray(s.reps)) return 0;
+      let score = s.traceMeta ? 2 : 0;
+      for (const r of s.reps) {
+        if (r && r.trace) score += (Array.isArray(r.trace.curve) ? 2 : 1);
+      }
+      return score;
+    }
+
+    function mergeWorkoutDay(dateStr, localSets, localDel, remoteSets, remoteDel) {
+      const mergedDel = {};
+      for (const [id, ts] of Object.entries(localDel || {})) {
+        const n = Number(ts);
+        if (id && Number.isFinite(n) && n > 0) mergedDel[id] = Math.trunc(n);
+      }
+      for (const [id, ts] of Object.entries(remoteDel || {})) {
+        const n = Number(ts);
+        if (id && Number.isFinite(n) && n > 0) mergedDel[id] = Math.max(mergedDel[id] || 0, Math.trunc(n));
+      }
+
+      const normLocal = sanitizeWorkouts(localSets && localSets.length ? [{ date: dateStr, sets: localSets }] : []);
+      const normRemote = sanitizeWorkouts(remoteSets && remoteSets.length ? [{ date: dateStr, sets: remoteSets }] : []);
+      const lSets = normLocal[0] ? normLocal[0].sets : [];
+      const rSets = normRemote[0] ? normRemote[0].sets : [];
+
+      const byId = new Map();
+      const put = (s) => {
+        const existing = byId.get(s.id);
+        if (!existing) {
+          byId.set(s.id, s);
+          return;
+        }
+        const tNew = Number(s.updatedAt) || 0;
+        const tOld = Number(existing.updatedAt) || 0;
+        if (tNew > tOld) {
+          byId.set(s.id, s);
+        } else if (tNew === tOld) {
+          const richNew = setTraceRichness(s);
+          const richOld = setTraceRichness(existing);
+          if (richNew > richOld) byId.set(s.id, s);
+        }
+      };
+      lSets.forEach(put);
+      rSets.forEach(put);
+
+      const mergedSets = [];
+      for (const s of byId.values()) {
+        const delTs = mergedDel[s.id] || 0;
+        if (delTs >= (Number(s.updatedAt) || 0)) continue;
+        mergedSets.push(s);
+      }
+      mergedSets.sort((a, b) =>
+        String(a.time || '').localeCompare(String(b.time || '')) ||
+        String(a.id || '').localeCompare(String(b.id || ''))
+      );
+
+      const canon = (setsArr, delObj) => JSON.stringify({
+        s: setsArr,
+        d: Object.keys(delObj || {}).sort().map((k) => [k, delObj[k]])
+      });
+      const mergedCanon = canon(mergedSets, mergedDel);
+      const localCanon = canon(lSets, localDel || {});
+      const remoteCanon = canon(rSets, remoteDel || {});
+
+      return {
+        sets: mergedSets,
+        deletedSets: mergedDel,
+        changedLocal: mergedCanon !== localCanon,
+        changedRemote: mergedCanon !== remoteCanon
+      };
+    }
+
+    // --- Firebase Auth & Firestore REST Calls ---
+    function translateFirebaseError(code) {
+      const c = String(code || '').toUpperCase();
+      if (c.includes('INVALID_LOGIN_CREDENTIALS') || c.includes('INVALID_PASSWORD') || c.includes('EMAIL_NOT_FOUND')) {
+        return 'Väärä sähköposti tai salasana.';
+      }
+      if (c.includes('INVALID_EMAIL')) return 'Virheellinen sähköpostiosoite.';
+      if (c.includes('USER_DISABLED')) return 'Käyttäjätili on poistettu käytöstä.';
+      if (c.includes('TOO_MANY_ATTEMPTS')) return 'Liian monta yritystä, odota hetki.';
+      if (c.includes('PERMISSION_DENIED') || c.includes('403')) return 'Ei käyttöoikeutta (tarkista Firestore Security Rules ja oma UID).';
+      if (c.includes('API_KEY_INVALID')) return 'Virheellinen Firebase API-avain.';
+      if (c.includes('INVALID_REFRESH_TOKEN') || c.includes('TOKEN_EXPIRED')) return 'Istunto vanheni — kirjaudu uudelleen.';
+      return code || 'Tuntematon pilvivirhe';
+    }
+
+    async function cloudSignIn(email, password) {
+      const cfg = getFirebaseConfig();
+      if (!cfg.configured) throw new Error('Firebase apiKey ja projectId puuttuvat.');
+      const em = String(email || '').trim();
+      const pw = String(password || '');
+      if (!em || !pw) throw new Error('Syötä sähköposti ja salasana.');
+
+      const url = `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(cfg.apiKey)}`;
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: em, password: pw, returnSecureToken: true })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const msg = (data && data.error && data.error.message) || `HTTP ${resp.status}`;
+        throw new Error(translateFirebaseError(msg));
+      }
+      const expiresSec = Math.max(60, Number(data.expiresIn) || 3600);
+      cloudAuth = {
+        uid: data.localId,
+        email: data.email || em,
+        idToken: data.idToken,
+        refreshToken: data.refreshToken,
+        expiresAt: Date.now() + expiresSec * 1000
+      };
+      saveCloudAuth();
+      syncState.lastPullAt = 0;
+      syncState.lastError = '';
+      // Ensure all existing local workouts are evaluated & uploaded on first login
+      markDatesDirty(workouts.map((w) => w.date));
+      saveSyncState();
+      updateCloudStatusUI();
+      return syncWithCloud({ fullPull: true });
+    }
+
+    function cloudSignOut() {
+      if (cloudSyncTimer) { clearTimeout(cloudSyncTimer); cloudSyncTimer = null; }
+      cloudAuth = null;
+      saveCloudAuth();
+      syncState.lastPullAt = 0;
+      syncState.lastError = '';
+      saveSyncState();
+      cloudActionFeedback = 'Kirjauduttu ulos (paikalliset tulokset säilyivät).';
+      cloudActionFeedbackKind = 'ok';
+      updateCloudStatusUI();
+      if (!document.getElementById('tabAnalysis').classList.contains('hidden') && anaSubTab === 'asetukset') {
+        renderVbtSettingsCard();
+      }
+    }
+
+    async function ensureFreshIdToken(forceRefresh = false) {
+      const cfg = getFirebaseConfig();
+      if (!cfg.configured) throw new Error('Firebase ei ole määritetty.');
+      if (!cloudAuth || !cloudAuth.refreshToken) throw new Error('Kirjautuminen vaaditaan.');
+      if (!forceRefresh && cloudAuth.idToken && Date.now() < (Number(cloudAuth.expiresAt) || 0) - 120000) {
+        return cloudAuth.idToken;
+      }
+      const url = `https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(cfg.apiKey)}`;
+      const body = `grant_type=refresh_token&refresh_token=${encodeURIComponent(cloudAuth.refreshToken)}`;
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const errCode = (data && data.error && data.error.message) || `HTTP ${resp.status}`;
+        if (/INVALID_REFRESH_TOKEN|TOKEN_EXPIRED|USER_DISABLED|USER_NOT_FOUND/i.test(errCode)) {
+          cloudAuth = null;
+          saveCloudAuth();
+        }
+        throw new Error(translateFirebaseError(errCode));
+      }
+      const expiresSec = Math.max(60, Number(data.expires_in) || 3600);
+      cloudAuth = {
+        ...cloudAuth,
+        uid: data.user_id || cloudAuth.uid,
+        idToken: data.id_token,
+        refreshToken: data.refresh_token || cloudAuth.refreshToken,
+        expiresAt: Date.now() + expiresSec * 1000
+      };
+      saveCloudAuth();
+      return cloudAuth.idToken;
+    }
+
+    async function firestoreFetch(url, options = {}, retryAuth = true) {
+      const token = await ensureFreshIdToken(false);
+      const headers = { ...(options.headers || {}), Authorization: `Bearer ${token}` };
+      const resp = await fetch(url, { ...options, headers });
+      if (resp.status === 401 && retryAuth) {
+        const fresh = await ensureFreshIdToken(true);
+        return fetch(url, { ...options, headers: { ...(options.headers || {}), Authorization: `Bearer ${fresh}` } });
+      }
+      return resp;
+    }
+
+    function firestoreDocBase(cfg, uid) {
+      return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/(default)/documents/users/${encodeURIComponent(uid)}`;
+    }
+
+    function parseRemoteWorkoutDoc(doc) {
+      if (!doc || !doc.fields) return null;
+      const obj = fromFirestoreFields(doc.fields);
+      const nameDate = typeof doc.name === 'string' ? doc.name.split('/').pop() : '';
+      const dateStr = (typeof obj.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(obj.date)) ? obj.date : nameDate;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
+      const rawSets = Array.isArray(obj.sets) ? obj.sets.map(decodeSetFromCloud) : [];
+      const del = (obj.deletedSets && typeof obj.deletedSets === 'object' && !Array.isArray(obj.deletedSets)) ? obj.deletedSets : {};
+      return {
+        date: dateStr,
+        updatedAt: Number(obj.updatedAt) || 0,
+        sets: rawSets,
+        deletedSets: del
+      };
+    }
+
+    async function pullRemoteWorkouts(cfg, uid, fullPull) {
+      const base = firestoreDocBase(cfg, uid);
+      const docs = [];
+      if (fullPull || !syncState.lastPullAt) {
+        let pageToken = '';
+        for (let guard = 0; guard < 20; guard++) {
+          const qs = pageToken ? `?pageSize=300&pageToken=${encodeURIComponent(pageToken)}` : '?pageSize=300';
+          const resp = await firestoreFetch(`${base}/workouts${qs}`, { method: 'GET' });
+          if (resp.status === 404) break;
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) {
+            const msg = (data && data.error && data.error.message) || `HTTP ${resp.status}`;
+            throw new Error(translateFirebaseError(msg));
+          }
+          if (Array.isArray(data.documents)) {
+            for (const d of data.documents) {
+              const parsed = parseRemoteWorkoutDoc(d);
+              if (parsed) docs.push(parsed);
+            }
+          }
+          if (!data.nextPageToken) break;
+          pageToken = data.nextPageToken;
+        }
+      } else {
+        const since = Math.max(0, syncState.lastPullAt - 5000);
+        const resp = await firestoreFetch(`${base}:runQuery`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            structuredQuery: {
+              from: [{ collectionId: 'workouts' }],
+              where: {
+                fieldFilter: {
+                  field: { fieldPath: 'updatedAt' },
+                  op: 'GREATER_THAN',
+                  value: { integerValue: String(since) }
+                }
+              }
+            }
+          })
+        });
+        const data = await resp.json().catch(() => ([]));
+        if (!resp.ok) {
+          const errObj = Array.isArray(data) ? data[0] : data;
+          const msg = (errObj && errObj.error && errObj.error.message) || `HTTP ${resp.status}`;
+          throw new Error(translateFirebaseError(msg));
+        }
+        if (Array.isArray(data)) {
+          for (const row of data) {
+            if (row && row.document) {
+              const parsed = parseRemoteWorkoutDoc(row.document);
+              if (parsed) docs.push(parsed);
+            }
+          }
+        }
+      }
+      return docs;
+    }
+
+    async function pushWorkoutDayToCloud(cfg, uid, dateStr) {
+      const base = firestoreDocBase(cfg, uid);
+      const wObj = workouts.find((w) => w.date === dateStr);
+      const daySets = wObj && Array.isArray(wObj.sets) ? wObj.sets.map(encodeSetForCloud) : [];
+      const dayDel = deletedSets[dateStr] || {};
+      const payload = {
+        fields: toFirestoreFields({
+          date: dateStr,
+          updatedAt: Date.now(),
+          sets: daySets,
+          deletedSets: dayDel
+        })
+      };
+      const resp = await firestoreFetch(`${base}/workouts/${encodeURIComponent(dateStr)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        const msg = (data && data.error && data.error.message) || `HTTP ${resp.status}`;
+        throw new Error(translateFirebaseError(msg));
+      }
+    }
+
+    async function pullRemoteSettings(cfg, uid) {
+      const base = firestoreDocBase(cfg, uid);
+      const resp = await firestoreFetch(`${base}/meta/settings`, { method: 'GET' });
+      if (resp.status === 404) return null;
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const msg = (data && data.error && data.error.message) || `HTTP ${resp.status}`;
+        throw new Error(translateFirebaseError(msg));
+      }
+      return data && data.fields ? fromFirestoreFields(data.fields) : null;
+    }
+
+    async function pushRemoteSettings(cfg, uid) {
+      const base = firestoreDocBase(cfg, uid);
+      const ts = Math.max(Date.now(), settingsUpdatedAt || 0);
+      settingsUpdatedAt = ts;
+      saveJSON(KEY_SETTINGS_UPDATED_AT, settingsUpdatedAt);
+      const payload = {
+        fields: toFirestoreFields({
+          updatedAt: ts,
+          vbtSettings: sanitizePlainValue(vbtSettings),
+          exercises: Array.isArray(exercises) ? exercises.slice() : [...DEFAULT_EXERCISES]
+        })
+      };
+      const resp = await firestoreFetch(`${base}/meta/settings`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        const msg = (data && data.error && data.error.message) || `HTTP ${resp.status}`;
+        throw new Error(translateFirebaseError(msg));
+      }
+    }
+
+    function applyRemoteSettingsObj(remote) {
+      if (!remote || typeof remote !== 'object') return false;
+      let changed = false;
+      if (remote.vbtSettings && typeof remote.vbtSettings === 'object' && !Array.isArray(remote.vbtSettings)) {
+        const merged = Object.assign({}, vbtSettings, remote.vbtSettings);
+        if (!VBT_GOALS[merged.goal]) merged.goal = 'maxStrength';
+        if (merged.audioMode !== 'loud' && merged.audioMode !== 'ambient') merged.audioMode = 'loud';
+        if (!merged.mvtOverride || typeof merged.mvtOverride !== 'object' || Array.isArray(merged.mvtOverride)) merged.mvtOverride = {};
+        if (!merged.refMax || typeof merged.refMax !== 'object' || Array.isArray(merged.refMax)) merged.refMax = {};
+        Object.keys(DEFAULT_REF_MAX).forEach((k) => {
+          if (!(k in merged.refMax)) merged.refMax[k] = { ...DEFAULT_REF_MAX[k] };
+        });
+        if (JSON.stringify(merged) !== JSON.stringify(vbtSettings)) {
+          vbtSettings = merged;
+          saveJSON(KEY_VBT_SETTINGS, vbtSettings);
+          changed = true;
+        }
+      }
+      if (Array.isArray(remote.exercises)) {
+        const cleanEx = remote.exercises.filter((e) => typeof e === 'string' && e.trim().length > 0);
+        if (cleanEx.length > 0 && JSON.stringify(cleanEx) !== JSON.stringify(exercises)) {
+          exercises = cleanEx;
+          saveJSON(KEY_EXERCISES, exercises);
+          changed = true;
+        }
+      }
+      const rTs = Number(remote.updatedAt) || 0;
+      if (rTs > settingsUpdatedAt) {
+        settingsUpdatedAt = Math.trunc(rTs);
+        saveJSON(KEY_SETTINGS_UPDATED_AT, settingsUpdatedAt);
+      }
+      return changed;
+    }
+
+    async function syncWithCloud(opts = {}) {
+      if (cloudSyncInFlight) return cloudSyncInFlight;
+      const cfg = getFirebaseConfig();
+      if (!cfg.configured || !cloudAuth) return { ok: false, skipped: true };
+
+      const run = (async () => {
+        const fullPull = !!opts.fullPull || !syncState.lastPullAt;
+        const pullStartMs = Date.now();
+        syncState.lastError = '';
+        updateCloudStatusUI(true);
+
+        try {
+          const uid = cloudAuth.uid;
+          const remoteDocs = await pullRemoteWorkouts(cfg, uid, fullPull);
+          const remoteByDate = new Map();
+          for (const rd of remoteDocs) remoteByDate.set(rd.date, rd);
+
+          const datesToEvaluate = new Set(remoteByDate.keys());
+          if (fullPull) {
+            workouts.forEach((w) => datesToEvaluate.add(w.date));
+            Object.keys(deletedSets).forEach((d) => datesToEvaluate.add(d));
+          } else {
+            syncState.dirtyDates.forEach((d) => datesToEvaluate.add(d));
+          }
+
+          let localChanged = false;
+          const datesToPush = new Set(syncState.dirtyDates);
+
+          for (const dateStr of datesToEvaluate) {
+            const wIdx = workouts.findIndex((w) => w.date === dateStr);
+            const localSets = wIdx >= 0 ? workouts[wIdx].sets : [];
+            const localDel = deletedSets[dateStr] || {};
+            const remote = remoteByDate.get(dateStr);
+
+            if (remote) {
+              const res = mergeWorkoutDay(dateStr, localSets, localDel, remote.sets, remote.deletedSets);
+              if (res.changedLocal) {
+                if (res.sets.length > 0) {
+                  if (wIdx >= 0) workouts[wIdx].sets = res.sets;
+                  else workouts.push({ date: dateStr, sets: res.sets });
+                } else if (wIdx >= 0) {
+                  workouts.splice(wIdx, 1);
+                }
+                if (Object.keys(res.deletedSets).length > 0) deletedSets[dateStr] = res.deletedSets;
+                else delete deletedSets[dateStr];
+                localChanged = true;
+              }
+              if (res.changedRemote) datesToPush.add(dateStr);
+              else datesToPush.delete(dateStr);
+            } else if (fullPull && (localSets.length > 0 || Object.keys(localDel).length > 0)) {
+              // Local workout day does not exist in Firestore yet -> upload on initial/full sync
+              datesToPush.add(dateStr);
+            }
+          }
+
+          if (localChanged) {
+            workouts.sort((a, b) => a.date.localeCompare(b.date));
+            saveJSON(KEY_WORKOUTS, workouts);
+            saveDeletedSets();
+          }
+
+          // Settings & exercises sync
+          const remoteSettings = await pullRemoteSettings(cfg, uid);
+          let settingsChangedLocal = false;
+          if (!remoteSettings) {
+            syncState.settingsDirty = true;
+          } else {
+            const rTs = Number(remoteSettings.updatedAt) || 0;
+            if (rTs > settingsUpdatedAt || (!syncState.settingsDirty && settingsUpdatedAt === 0)) {
+              settingsChangedLocal = applyRemoteSettingsObj(remoteSettings);
+              syncState.settingsDirty = false;
+            } else if (settingsUpdatedAt > rTs) {
+              syncState.settingsDirty = true;
+            }
+          }
+
+          // Push dirty workout days
+          const remainingDirty = [];
+          for (const dateStr of [...datesToPush].sort()) {
+            try {
+              await pushWorkoutDayToCloud(cfg, uid, dateStr);
+            } catch (err) {
+              remainingDirty.push(dateStr);
+              throw err;
+            }
+          }
+          syncState.dirtyDates = remainingDirty;
+
+          // Push settings if dirty
+          if (syncState.settingsDirty) {
+            await pushRemoteSettings(cfg, uid);
+            syncState.settingsDirty = false;
+          }
+
+          syncState.lastPullAt = Math.max(syncState.lastPullAt, pullStartMs);
+          syncState.lastSyncAt = Date.now();
+          syncState.lastError = '';
+          saveSyncState();
+
+          if (localChanged || settingsChangedLocal) {
+            _ownCostCache = { sig: '', map: new Map() };
+            _mvtCache = { sig: '', map: {} };
+            try { renderExerciseSelect(); } catch {}
+            try { renderLiveSet(); } catch {}
+            try { renderCalendar(); } catch {}
+            try { renderHistoryList(); } catch {}
+            try {
+              if (!document.getElementById('tabAnalysis').classList.contains('hidden')) renderAnalysisTab();
+            } catch {}
+          }
+
+          return { ok: true, pulledDays: remoteDocs.length, pushedDays: datesToPush.size, localChanged };
+        } catch (err) {
+          const msg = (err && err.message) ? err.message : String(err);
+          syncState.lastError = msg;
+          saveSyncState();
+          return { ok: false, error: msg };
+        } finally {
+          cloudSyncInFlight = null;
+          updateCloudStatusUI(false);
+          try {
+            if (!document.getElementById('tabAnalysis').classList.contains('hidden') && anaSubTab === 'asetukset') {
+              renderCloudSyncSection();
+            }
+          } catch {}
+        }
+      })();
+
+      cloudSyncInFlight = run;
+      return run;
+    }
+
+    // --- CSV Import (15-col legacy + 44-col VBT) & JSON Backup/Restore ---
+    function parseCsvRows(text) {
+      const src = String(text || '').replace(/^\uFEFF/, '');
+      const rows = [];
+      let row = [];
+      let field = '';
+      let inQuotes = false;
+      for (let i = 0; i < src.length; i++) {
+        const ch = src[i];
+        if (inQuotes) {
+          if (ch === '"') {
+            if (src[i + 1] === '"') { field += '"'; i++; }
+            else inQuotes = false;
+          } else {
+            field += ch;
+          }
+        } else {
+          if (ch === '"') {
+            inQuotes = true;
+          } else if (ch === ',') {
+            row.push(field);
+            field = '';
+          } else if (ch === '\r') {
+            if (src[i + 1] === '\n') i++;
+            row.push(field);
+            if (row.some((c) => c.trim() !== '')) rows.push(row);
+            row = [];
+            field = '';
+          } else if (ch === '\n') {
+            row.push(field);
+            if (row.some((c) => c.trim() !== '')) rows.push(row);
+            row = [];
+            field = '';
+          } else {
+            field += ch;
+          }
+        }
+      }
+      if (field.length > 0 || row.length > 0) {
+        row.push(field);
+        if (row.some((c) => c.trim() !== '')) rows.push(row);
+      }
+      return rows;
+    }
+
+    function importWorkoutsFromCSV(csvText) {
+      const rows = parseCsvRows(csvText);
+      if (rows.length < 2) throw new Error('CSV-tiedosto on tyhjä tai siitä puuttuvat tietorivit.');
+      const header = rows[0].map((h) => h.trim().toLowerCase());
+      const col = (name) => header.indexOf(name);
+      const iDate = col('date');
+      const iTime = col('time');
+      const iEx = col('exercise');
+      const iSetNum = col('set_number');
+      const iWeight = col('weight_kg');
+      const iTarget = col('target_reps');
+      const iMv = col('movement_power_m_s');
+      const iPower = col('movement_power_w');
+      const iLow = col('controlled_lowering_m_s');
+      const iRom = col('rom_cm');
+      const iPropV = col('propulsive_velocity_m_s');
+      const iPropA = col('propulsive_accel_m_s2');
+      const iPause = col('pause_before_ms');
+      const iTng = col('set_touch_and_go');
+      const iGoal = col('goal');
+      const iTrMv = col('trace_mv_filtered_m_s');
+      const iTrPeak = col('trace_v_peak_m_s');
+      const iStickH = col('stick_height_cm');
+      const iStickV = col('stick_vmin_m_s');
+      const iStickMs = col('stick_duration_ms');
+      const iMidV = col('mid_vmin_m_s');
+      const iDxMax = col('bar_dx_max_cm');
+      const iTilt = col('bar_tilt_deg');
+
+      if (iDate < 0 || iEx < 0 || iWeight < 0 || iMv < 0) {
+        throw new Error('CSV-otsikkorivi ei vastaa GPProbe-muotoa (vaatii date, exercise, weight_kg, movement_power_m_s).');
+      }
+
+      const numOrNull = (r, idx) => {
+        if (idx < 0 || idx >= r.length) return null;
+        const s = String(r[idx] ?? '').trim();
+        if (!s) return null;
+        const n = Number(s.replace(',', '.'));
+        return Number.isFinite(n) ? n : null;
+      };
+
+      const grouped = new Map();
+      const groupOrder = [];
+      for (let i = 1; i < rows.length; i++) {
+        const r = rows[i];
+        const dateStr = String(r[iDate] ?? '').trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) continue;
+        const mv = numOrNull(r, iMv);
+        if (mv === null) continue;
+        const ex = String(r[iEx] ?? '').trim();
+        if (!ex) continue;
+        const timeStr = iTime >= 0 ? String(r[iTime] ?? '').trim() : '';
+        const setNumStr = iSetNum >= 0 ? String(r[iSetNum] ?? '').trim() : '';
+        const wt = numOrNull(r, iWeight) ?? 0;
+        const tr = numOrNull(r, iTarget);
+        const key = `${dateStr}|${setNumStr}|${timeStr}|${ex}|${wt.toFixed(1)}`;
+        if (!grouped.has(key)) {
+          const tngVal = iTng >= 0 ? String(r[iTng] ?? '').trim() : '';
+          const goalVal = iGoal >= 0 ? String(r[iGoal] ?? '').trim() : '';
+          const setObj = {
+            date: dateStr,
+            time: timeStr,
+            exercise: ex,
+            weightKg: wt,
+            targetReps: (tr !== null && tr > 0) ? Math.round(tr) : 5,
+            reps: []
+          };
+          if (tngVal === '1' || tngVal.toLowerCase() === 'true') setObj.touchAndGo = true;
+          if (goalVal && VBT_GOALS[goalVal]) setObj.goal = goalVal;
+          grouped.set(key, setObj);
+          groupOrder.push(key);
+        }
+        const repObj = {
+          meanVelocity: mv,
+          power: numOrNull(r, iPower) ?? 0,
+          loweringVelocity: numOrNull(r, iLow),
+          rangeOfMotionCm: numOrNull(r, iRom) ?? 0
+        };
+        const pv = numOrNull(r, iPropV);
+        const pa = numOrNull(r, iPropA);
+        const pm = numOrNull(r, iPause);
+        if (pv !== null) repObj.propulsiveVelocity = pv;
+        if (pa !== null) repObj.propulsiveAcceleration = pa;
+        if (pm !== null) repObj.pauseMs = Math.round(pm);
+
+        const trMv = numOrNull(r, iTrMv);
+        const trPeak = numOrNull(r, iTrPeak);
+        const stickH = numOrNull(r, iStickH);
+        const stickV = numOrNull(r, iStickV);
+        const stickMs = numOrNull(r, iStickMs);
+        const midV = numOrNull(r, iMidV);
+        const dxMax = numOrNull(r, iDxMax);
+        const tilt = numOrNull(r, iTilt);
+        if (trMv !== null || trPeak !== null || stickV !== null || midV !== null || dxMax !== null || tilt !== null) {
+          repObj.trace = {
+            mvF: trMv,
+            vPeak: trPeak,
+            stick: stickV !== null ? { h: stickH ?? 0, vmin: stickV, ms: stickMs ?? 0 } : null,
+            midMin: midV !== null ? { v: midV } : null,
+            dxMax,
+            tilt
+          };
+        }
+        grouped.get(key).reps.push(repObj);
+      }
+
+      if (groupOrder.length === 0) {
+        throw new Error('CSV-tiedostosta ei löytynyt yhtään kelvollista sarjaa.');
+      }
+
+      const byDate = new Map();
+      for (const k of groupOrder) {
+        const s = grouped.get(k);
+        if (!byDate.has(s.date)) byDate.set(s.date, []);
+        const { date, ...setBody } = s;
+        byDate.get(date).push(setBody);
+      }
+
+      let importedSets = 0;
+      let skippedDuplicates = 0;
+      const affectedDates = [];
+      let exercisesAdded = false;
+      const nowTs = Date.now();
+
+      for (const [dateStr, rawSets] of byDate.entries()) {
+        const sanitizedDay = sanitizeWorkouts([{ date: dateStr, sets: rawSets }])[0];
+        if (!sanitizedDay) continue;
+        let w = workouts.find((x) => x.date === dateStr);
+        if (!w) {
+          w = { date: dateStr, sets: [] };
+          workouts.push(w);
+        }
+        const existingIds = new Set(w.sets.map((x) => x.id));
+        let dayAdded = 0;
+        for (const s of sanitizedDay.sets) {
+          if (existingIds.has(s.id)) {
+            skippedDuplicates++;
+            continue;
+          }
+          s.updatedAt = nowTs;
+          w.sets.push(s);
+          existingIds.add(s.id);
+          importedSets++;
+          dayAdded++;
+          if (!exercises.includes(s.exercise)) {
+            exercises.push(s.exercise);
+            exercisesAdded = true;
+          }
+        }
+        if (dayAdded > 0) {
+          w.sets.sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')));
+          affectedDates.push(dateStr);
+        }
+      }
+
+      workouts.sort((a, b) => a.date.localeCompare(b.date));
+      if (exercisesAdded) {
+        saveJSON(KEY_EXERCISES, exercises);
+        markSettingsDirty({ skipSchedule: true });
+        try { renderExerciseSelect(); } catch {}
+      }
+      if (affectedDates.length > 0) {
+        _ownCostCache = { sig: '', map: new Map() };
+        _mvtCache = { sig: '', map: {} };
+        persistWorkoutsChange(affectedDates);
+        try { renderLiveSet(); } catch {}
+        try { renderCalendar(); } catch {}
+        try { renderHistoryList(); } catch {}
+        try { if (!document.getElementById('tabAnalysis').classList.contains('hidden')) renderAnalysisTab(); } catch {}
+      }
+      return { importedSets, skippedDuplicates, dates: affectedDates };
+    }
+
+    function buildBackupJSON() {
+      return JSON.stringify({
+        schema: 'gpath-backup-v1',
+        exportedAt: new Date().toISOString(),
+        workouts,
+        vbtSettings,
+        exercises,
+        deletedSets
+      }, null, 2);
+    }
+
+    async function exportBackupJSON() {
+      const json = buildBackupJSON();
+      const filename = `gpath_backup_${todayISO()}.json`;
+      return saveTextFile(json, filename, 'application/json', 'JSON', '.json');
+    }
+
+    function importBackupJSON(jsonText) {
+      let data;
+      try {
+        data = JSON.parse(String(jsonText || ''));
+      } catch {
+        throw new Error('Virheellinen JSON-tiedosto.');
+      }
+      if (!data || typeof data !== 'object' || !Array.isArray(data.workouts)) {
+        throw new Error('JSON-tiedostosta puuttuu workouts-taulukko.');
+      }
+      const incomingWorkouts = sanitizeWorkouts(data.workouts);
+      const incomingDeleted = sanitizeDeletedSetsMap(data.deletedSets);
+      const affectedDates = new Set();
+      let importedSets = 0;
+
+      for (const iw of incomingWorkouts) {
+        const wIdx = workouts.findIndex((w) => w.date === iw.date);
+        const localSets = wIdx >= 0 ? workouts[wIdx].sets : [];
+        const localDel = deletedSets[iw.date] || {};
+        const beforeIds = new Set(localSets.map((s) => s.id));
+        const merged = mergeWorkoutDay(iw.date, localSets, localDel, iw.sets, incomingDeleted[iw.date] || {});
+        if (merged.changedLocal) {
+          if (merged.sets.length > 0) {
+            if (wIdx >= 0) workouts[wIdx].sets = merged.sets;
+            else workouts.push({ date: iw.date, sets: merged.sets });
+          } else if (wIdx >= 0) {
+            workouts.splice(wIdx, 1);
+          }
+          if (Object.keys(merged.deletedSets).length > 0) deletedSets[iw.date] = merged.deletedSets;
+          else delete deletedSets[iw.date];
+          merged.sets.forEach((s) => { if (!beforeIds.has(s.id)) importedSets++; });
+          affectedDates.add(iw.date);
+        }
+      }
+
+      let settingsUpdated = false;
+      if (Array.isArray(data.exercises)) {
+        const cleanEx = data.exercises.filter((e) => typeof e === 'string' && e.trim().length > 0);
+        const mergedEx = [...exercises];
+        cleanEx.forEach((e) => { if (!mergedEx.includes(e)) mergedEx.push(e); });
+        if (mergedEx.length !== exercises.length) {
+          exercises = mergedEx;
+          saveJSON(KEY_EXERCISES, exercises);
+          settingsUpdated = true;
+        }
+      }
+      if (data.vbtSettings && typeof data.vbtSettings === 'object' && !Array.isArray(data.vbtSettings)) {
+        if (applyRemoteSettingsObj({ vbtSettings: data.vbtSettings, updatedAt: Date.now() })) {
+          settingsUpdated = true;
+        }
+      }
+
+      workouts.sort((a, b) => a.date.localeCompare(b.date));
+      if (settingsUpdated) markSettingsDirty({ skipSchedule: true });
+      if (affectedDates.size > 0 || settingsUpdated) {
+        saveDeletedSets();
+        _ownCostCache = { sig: '', map: new Map() };
+        _mvtCache = { sig: '', map: {} };
+        persistWorkoutsChange([...affectedDates]);
+        try { renderExerciseSelect(); } catch {}
+        try { renderLiveSet(); } catch {}
+        try { renderCalendar(); } catch {}
+        try { renderHistoryList(); } catch {}
+        try { if (!document.getElementById('tabAnalysis').classList.contains('hidden')) renderAnalysisTab(); } catch {}
+      }
+      return { importedSets, dates: [...affectedDates], settingsUpdated };
+    }
+
+    function updateCloudStatusUI(syncing = false) {
+      const btn = document.getElementById('cloudStatusBtn');
+      if (!btn) return;
+      const cfg = getFirebaseConfig();
+      const pending = getPendingSyncCount();
+      btn.classList.remove('cloud-synced', 'cloud-syncing', 'cloud-pending', 'cloud-error', 'cloud-off');
+      if (!cfg.configured || !cloudAuth) {
+        btn.classList.add('cloud-off');
+        btn.textContent = '☁️';
+        btn.title = cfg.configured ? 'Pilvisynkronointi: ei kirjautunut' : 'Pilvisynkronointi: ei määritetty';
+      } else if (syncing || cloudSyncInFlight) {
+        btn.classList.add('cloud-syncing');
+        btn.textContent = '🔄';
+        btn.title = 'Synkronoidaan pilveen...';
+      } else if (syncState.lastError) {
+        btn.classList.add('cloud-error');
+        btn.textContent = pending > 0 ? `☁️ !${pending}` : '☁️ !';
+        btn.title = 'Pilvisynkan virhe: ' + syncState.lastError;
+      } else if (pending > 0) {
+        btn.classList.add('cloud-pending');
+        btn.textContent = `☁️ ${pending}`;
+        btn.title = `${pending} muutosta jonossa pilvisynkkaan`;
+      } else {
+        btn.classList.add('cloud-synced');
+        btn.textContent = '☁️';
+        btn.title = syncState.lastSyncAt
+          ? `Synkronoitu (${new Date(syncState.lastSyncAt).toLocaleTimeString('fi-FI', { hour: '2-digit', minute: '2-digit' })})`
+          : 'Synkronoitu pilveen';
+      }
     }
 
     async function exportRawTracesCSV() {
@@ -5902,7 +7132,10 @@
         vbtSettings.refMax[k] = { ...DEFAULT_REF_MAX[k] };
       }
     });
-    function saveVbtSettings() { saveJSON(KEY_VBT_SETTINGS, vbtSettings); }
+    function saveVbtSettings() {
+      saveJSON(KEY_VBT_SETTINGS, vbtSettings);
+      markSettingsDirty();
+    }
 
     // Epley + Brzycki blend for reference series (e.g. 5x140 kg -> 160.4 kg, 5x105 kg -> 120.3 kg)
     function calcRef1RM(weightKg, reps) {
@@ -7669,6 +8902,8 @@
         </tr>`;
       }).join('');
       el.innerHTML = `
+        <strong style="font-size:14px;">☁️ Pilvisynkronointi &amp; varmuuskopiot</strong>
+        <div id="cloudSyncSection" class="cloud-card" style="margin-top:8px; margin-bottom:14px;"></div>
         <strong style="font-size:14px;">⚙️ VBT-asetukset</strong>
         <div class="setup-grid" style="margin-top:8px;">
           <div class="row"><label class="small" for="anaGoalSelect">Harjoitustavoite</label>
@@ -7822,6 +9057,209 @@
           saveRefMaxRow(k);
         });
       });
+      renderCloudSyncSection();
+    }
+
+    function renderCloudSyncSection() {
+      const box = document.getElementById('cloudSyncSection') || (document.getElementById('anaSettingsCard') && document.getElementById('anaSettingsCard').querySelector('#cloudSyncSection'));
+      if (!box) return;
+      const cfg = getFirebaseConfig();
+      const pending = getPendingSyncCount();
+      const syncing = !!cloudSyncInFlight;
+      let pillCls = '';
+      let pillText = 'Ei kirjautunut';
+      if (!cfg.configured) {
+        pillText = 'Firebase-avaimet puuttuvat';
+      } else if (!cloudAuth) {
+        pillText = 'Ei kirjautunut';
+      } else if (syncing) {
+        pillCls = 'syncing';
+        pillText = '🔄 Synkronoidaan...';
+      } else if (syncState.lastError) {
+        pillCls = 'err';
+        pillText = '⚠️ Synkkavirhe';
+      } else if (pending > 0) {
+        pillCls = 'pending';
+        pillText = `📴 Jonossa (${pending})`;
+      } else {
+        pillCls = 'ok';
+        pillText = '✓ Synkronoitu';
+      }
+      const lastSyncTxt = syncState.lastSyncAt
+        ? new Date(syncState.lastSyncAt).toLocaleString('fi-FI', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+        : 'Ei vielä synkronoitu';
+
+      const configBlock = !cfg.hardcoded ? `
+        <details class="details-toggle" style="margin-top:0;" ${!cfg.configured ? 'open' : ''}>
+          <summary>▸ Firebase-projektin asetukset (${cfg.configured ? 'määritetty' : 'vaaditaan'})</summary>
+          <div style="display:flex; flex-direction:column; gap:6px; margin-top:6px;">
+            <input type="text" id="cloudProjectIdInput" placeholder="Firebase Project ID (esim. gpath-lite-sync)" value="${escHtml(cfg.projectId)}" autocomplete="off" style="font-size:12px;" />
+            <input type="text" id="cloudApiKeyInput" placeholder="Firebase Web API Key (AIza...)" value="${escHtml(cfg.apiKey)}" autocomplete="off" style="font-size:12px;" />
+            <div style="display:flex; gap:6px; align-items:center;">
+              <button type="button" id="cloudSaveCfgBtn" style="padding:5px 10px; font-size:12px;">Tallenna projektiasetukset</button>
+              <span style="font-size:11px; color:var(--muted);">Tallennetaan laitteelle (Spark Free, EU).</span>
+            </div>
+          </div>
+        </details>` : '';
+
+      const authBlock = cloudAuth ? `
+        <div style="font-size:12px; color:var(--muted); line-height:1.45;">
+          Kirjautunut: <strong style="color:var(--text);">${escHtml(cloudAuth.email || cloudAuth.uid)}</strong><br>
+          Viimeisin synkronointi: <strong>${escHtml(lastSyncTxt)}</strong>${pending > 0 ? ` · Jonossa <strong>${pending}</strong>` : ''}
+        </div>
+        ${syncState.lastError ? `<div style="font-size:11px; color:var(--red);">${escHtml(syncState.lastError)}</div>` : ''}
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button type="button" id="cloudSyncNowBtn" class="primary" style="padding:6px 10px; font-size:12px;" ${syncing ? 'disabled' : ''}>🔄 Synkronoi nyt</button>
+          <button type="button" id="cloudFullSyncBtn" style="padding:6px 10px; font-size:12px;" ${syncing ? 'disabled' : ''}>Täysi synkka</button>
+          <button type="button" id="cloudSignOutBtn" style="padding:6px 10px; font-size:12px;">Kirjaudu ulos</button>
+        </div>` : `
+        <form id="cloudSignInForm" style="display:flex; flex-direction:column; gap:6px;">
+          <input type="email" id="cloudEmailInput" placeholder="Sähköposti" autocomplete="username" style="font-size:13px;" ${!cfg.configured ? 'disabled' : ''} />
+          <input type="password" id="cloudPasswordInput" placeholder="Salasana" autocomplete="current-password" style="font-size:13px;" ${!cfg.configured ? 'disabled' : ''} />
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+            <button type="submit" id="cloudSignInBtn" class="primary" style="padding:6px 12px; font-size:12px;" ${!cfg.configured ? 'disabled' : ''}>Kirjaudu ja synkronoi</button>
+            <span style="font-size:11px; color:var(--muted);">Pysyvä istunto · ei manuaalista virkistystä.</span>
+          </div>
+        </form>
+        ${syncState.lastError ? `<div style="font-size:11px; color:var(--red);">${escHtml(syncState.lastError)}</div>` : ''}`;
+
+      const feedbackColor = cloudActionFeedbackKind === 'err' ? 'var(--red)' : 'var(--green)';
+      box.innerHTML = `
+        <div class="row" style="gap:8px; flex-wrap:wrap;">
+          <span class="small" style="font-weight:700; color:var(--text);">Firebase Firestore (Spark Free)</span>
+          <span class="cloud-status-pill ${pillCls}">${pillText}</span>
+        </div>
+        ${configBlock}
+        ${authBlock}
+        <div style="border-top:1px solid var(--border); padding-top:8px; display:flex; flex-direction:column; gap:6px;">
+          <span class="small">Datan tuonti ja paikallinen varmuuskopio</span>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button type="button" id="cloudImportCsvBtn" style="padding:6px 10px; font-size:12px;">📥 Tuo CSV</button>
+            <button type="button" id="cloudExportJsonBtn" style="padding:6px 10px; font-size:12px;">💾 Vie JSON</button>
+            <button type="button" id="cloudImportJsonBtn" style="padding:6px 10px; font-size:12px;">📤 Tuo JSON</button>
+            <input type="file" id="cloudCsvFileInput" accept=".csv,text/csv" style="display:none;" />
+            <input type="file" id="cloudJsonFileInput" accept=".json,application/json" style="display:none;" />
+          </div>
+          <div id="cloudActionMsg" style="font-size:11px; color:${feedbackColor}; min-height:14px;">${escHtml(cloudActionFeedback)}</div>
+        </div>`;
+
+      const setFeedback = (msg, kind = 'ok') => {
+        cloudActionFeedback = msg;
+        cloudActionFeedbackKind = kind;
+        const m = box.querySelector('#cloudActionMsg');
+        if (m) {
+          m.style.color = kind === 'err' ? 'var(--red)' : 'var(--green)';
+          m.textContent = msg;
+        }
+      };
+
+      const saveCfgBtn = box.querySelector('#cloudSaveCfgBtn');
+      if (saveCfgBtn) {
+        saveCfgBtn.addEventListener('click', () => {
+          const pid = box.querySelector('#cloudProjectIdInput');
+          const key = box.querySelector('#cloudApiKeyInput');
+          setCloudConfigOverride(key ? key.value : '', pid ? pid.value : '');
+          setFeedback(getFirebaseConfig().configured ? 'Firebase-asetukset tallennettu.' : 'Anna sekä Project ID että API Key.', getFirebaseConfig().configured ? 'ok' : 'err');
+          renderCloudSyncSection();
+        });
+      }
+
+      const signInForm = box.querySelector('#cloudSignInForm');
+      if (signInForm) {
+        signInForm.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const em = box.querySelector('#cloudEmailInput');
+          const pw = box.querySelector('#cloudPasswordInput');
+          const btn = box.querySelector('#cloudSignInBtn');
+          if (btn) btn.disabled = true;
+          setFeedback('Kirjaudutaan ja synkronoidaan...', 'ok');
+          try {
+            const res = await cloudSignIn(em ? em.value : '', pw ? pw.value : '');
+            if (res && res.ok) {
+              setFeedback(`Synkronoitu ✓ (haettu ${res.pulledDays} pv, lähetetty ${res.pushedDays} pv).`, 'ok');
+            } else {
+              setFeedback((res && res.error) || 'Synkronointi epäonnistui.', 'err');
+            }
+          } catch (err) {
+            setFeedback((err && err.message) ? err.message : String(err), 'err');
+          } finally {
+            renderCloudSyncSection();
+          }
+        });
+      }
+
+      const syncNowBtn = box.querySelector('#cloudSyncNowBtn');
+      if (syncNowBtn) {
+        syncNowBtn.addEventListener('click', async () => {
+          setFeedback('Synkronoidaan...', 'ok');
+          const res = await syncWithCloud({ fullPull: false });
+          if (res && res.ok) setFeedback(`Synkronoitu ✓ (haettu ${res.pulledDays} pv, lähetetty ${res.pushedDays} pv).`, 'ok');
+          else setFeedback((res && res.error) || 'Synkronointi epäonnistui.', 'err');
+          renderCloudSyncSection();
+        });
+      }
+
+      const fullSyncBtn = box.querySelector('#cloudFullSyncBtn');
+      if (fullSyncBtn) {
+        fullSyncBtn.addEventListener('click', async () => {
+          setFeedback('Haetaan koko historia...', 'ok');
+          const res = await syncWithCloud({ fullPull: true });
+          if (res && res.ok) setFeedback(`Täysi synkka valmis ✓ (haettu ${res.pulledDays} pv, lähetetty ${res.pushedDays} pv).`, 'ok');
+          else setFeedback((res && res.error) || 'Täysi synkka epäonnistui.', 'err');
+          renderCloudSyncSection();
+        });
+      }
+
+      const signOutBtn = box.querySelector('#cloudSignOutBtn');
+      if (signOutBtn) {
+        signOutBtn.addEventListener('click', () => cloudSignOut());
+      }
+
+      const csvBtn = box.querySelector('#cloudImportCsvBtn');
+      const csvInput = box.querySelector('#cloudCsvFileInput');
+      if (csvBtn && csvInput) {
+        csvBtn.addEventListener('click', () => { csvInput.value = ''; csvInput.click(); });
+        csvInput.addEventListener('change', async () => {
+          const f = csvInput.files && csvInput.files[0];
+          if (!f) return;
+          try {
+            const text = await f.text();
+            const res = importWorkoutsFromCSV(text);
+            setFeedback(`Tuotu ${res.importedSets} uutta sarjaa (${res.dates.length} pv), ohitettu ${res.skippedDuplicates} duplikaattia.`, 'ok');
+          } catch (err) {
+            setFeedback('CSV-tuonti epäonnistui: ' + ((err && err.message) ? err.message : err), 'err');
+          }
+        });
+      }
+
+      const expJsonBtn = box.querySelector('#cloudExportJsonBtn');
+      if (expJsonBtn) {
+        expJsonBtn.addEventListener('click', async () => {
+          try {
+            const r = await exportBackupJSON();
+            if (r !== 'cancelled') setFeedback('JSON-varmuuskopio tallennettu ✓', 'ok');
+          } catch (err) {
+            setFeedback('JSON-vienti epäonnistui: ' + ((err && err.message) ? err.message : err), 'err');
+          }
+        });
+      }
+
+      const impJsonBtn = box.querySelector('#cloudImportJsonBtn');
+      const jsonInput = box.querySelector('#cloudJsonFileInput');
+      if (impJsonBtn && jsonInput) {
+        impJsonBtn.addEventListener('click', () => { jsonInput.value = ''; jsonInput.click(); });
+        jsonInput.addEventListener('change', async () => {
+          const f = jsonInput.files && jsonInput.files[0];
+          if (!f) return;
+          try {
+            const text = await f.text();
+            const res = importBackupJSON(text);
+            setFeedback(`JSON palautettu ✓ (${res.importedSets} uutta sarjaa, ${res.dates.length} päivitettyä päivää).`, 'ok');
+          } catch (err) {
+            setFeedback('JSON-tuonti epäonnistui: ' + ((err && err.message) ? err.message : err), 'err');
+          }
+        });
+      }
     }
 
 
@@ -8982,7 +10420,24 @@
       if (!undoState) return;
       const snap = undoState;
       hideUndoToast();
+      const prevDates = new Set(workouts.map((w) => w.date));
       workouts = snap.workouts;
+      const nowTs = Date.now();
+      const touchedDates = new Set(prevDates);
+      workouts.forEach((w) => {
+        touchedDates.add(w.date);
+        const delMap = deletedSets[w.date];
+        (w.sets || []).forEach((s) => {
+          if (delMap && delMap[s.id]) {
+            s.updatedAt = Math.max(nowTs, (Number(delMap[s.id]) || 0) + 1);
+            delete delMap[s.id];
+          } else {
+            s.updatedAt = Math.max(nowTs, (Number(s.updatedAt) || 0) + 1);
+          }
+        });
+        if (delMap && Object.keys(delMap).length === 0) delete deletedSets[w.date];
+      });
+      saveDeletedSets();
       currentReps = snap.currentReps;
       currentSetSaved = snap.currentSetSaved;
       lastSetStoppedAt = snap.lastSetStoppedAt;
@@ -8995,7 +10450,7 @@
           lastSavedSetRef = w.sets[snap.lastSavedCoords.sIdx];
         }
       }
-      saveJSON(KEY_WORKOUTS, workouts);
+      persistWorkoutsChange([...touchedDates]);
       if (getLiftUiState() === 'rest' && currentSetSaved && lastSetStoppedAt > 0) {
         startRestTimer();
       } else {
@@ -9033,7 +10488,7 @@
           activeSheetSetRef.setIdx--;
         }
       }
-      saveJSON(KEY_WORKOUTS, workouts);
+      persistWorkoutsChange([dateStr], { deletedSet: removed, deletedDate: dateStr });
       showUndoToast(`✓ Sarja #${setNum} poistettu (${remaining} jäljellä)`, snap);
       try { renderLiveSet(); } catch {}
       try { renderCalendar(); } catch {}
@@ -9051,10 +10506,13 @@
 
       const snap = captureUndoSnapshot('Toisto poistettu');
       s.reps.splice(repIdx, 1);
+      s.updatedAt = Date.now();
+      let deletedWholeSet = null;
       if (lastSavedSetRef === s) {
         currentReps = s.reps.map((r) => ({ ...r }));
       }
       if (s.reps.length === 0) {
+        deletedWholeSet = s;
         w.sets.splice(setIdx, 1);
         if (w.sets.length === 0) workouts.splice(wIdx, 1);
         if (lastSavedSetRef === s) {
@@ -9067,7 +10525,7 @@
           closeSetAnalysisSheet();
         }
       }
-      saveJSON(KEY_WORKOUTS, workouts);
+      persistWorkoutsChange([dateStr], deletedWholeSet ? { deletedSet: deletedWholeSet, deletedDate: dateStr } : {});
       showUndoToast('Toisto poistettu', snap);
       renderLiveSet();
       renderCalendar();
@@ -9090,10 +10548,11 @@
       const hasSuspect = flagged.some((f, i) => f && !(mInfo[i] && mInfo[i].drift) && !(s.reps[i] && s.reps[i].partial && !(Number(s.reps[i].rangeOfMotionCm) > 0)));
       if (n === null || (n === (s.reps || []).length && !hasSuspect)) delete s.repCountOverride;
       else s.repCountOverride = n;
+      s.updatedAt = Date.now();
       if (s === lastSavedSetRef && s.traceMeta && setRepCount(s) >= (s.traceMeta.segments || 0) && lastTraceFailed) {
         lastTraceFailed = false;
       }
-      saveJSON(KEY_WORKOUTS, workouts);
+      persistWorkoutsChange([dateStr]);
       showUndoToast(n === null ? 'Toistomäärän korjaus poistettu' : `Toistomäärä korjattu: ${n}`, snap);
       renderLiveSet();
       renderCalendar();
@@ -9109,6 +10568,7 @@
       const s = w.sets[setIdx];
       if (enabled) s.touchAndGo = true;
       else delete s.touchAndGo;
+      s.updatedAt = Date.now();
       if (lastSavedSetRef === s) {
         if (activeSetMeta) activeSetMeta.touchAndGo = !!enabled;
         const tngEl = document.getElementById('tngToggle');
@@ -9116,7 +10576,7 @@
       }
       _ownCostCache = { sig: '', map: new Map() };
       _mvtCache = { sig: '', map: {} };
-      saveJSON(KEY_WORKOUTS, workouts);
+      persistWorkoutsChange([dateStr]);
       renderLiveSet();
       renderCalendar();
       renderHistoryList();
@@ -9130,9 +10590,13 @@
       const snap = captureUndoSnapshot('Toisto poistettu');
       currentReps.splice(idx, 1);
       if (lastSavedSetRef && Array.isArray(lastSavedSetRef.reps)) {
+        const coords = findSetCoordinates(lastSavedSetRef);
+        const removedSet = lastSavedSetRef;
         lastSavedSetRef.reps.splice(idx, 1);
+        lastSavedSetRef.updatedAt = Date.now();
+        let deletedWholeSet = null;
         if (lastSavedSetRef.reps.length === 0) {
-          const coords = findSetCoordinates(lastSavedSetRef);
+          deletedWholeSet = removedSet;
           if (coords) {
             const wIdx = workouts.findIndex((w) => w.date === coords.date);
             if (wIdx !== -1) {
@@ -9144,7 +10608,10 @@
           currentSetSaved = false;
           stopRestTimer();
         }
-        saveJSON(KEY_WORKOUTS, workouts);
+        persistWorkoutsChange(
+          coords ? [coords.date] : null,
+          (deletedWholeSet && coords) ? { deletedSet: deletedWholeSet, deletedDate: coords.date } : {}
+        );
         renderCalendar();
         renderHistoryList();
       }
@@ -9832,6 +11299,7 @@
       if (!exercises.includes(val)) {
         exercises.unshift(val);
         saveJSON(KEY_EXERCISES, exercises);
+        markSettingsDirty();
       }
       renderExerciseSelect(val);
       saveJSON(KEY_SELECTED_EXERCISE, val);
@@ -9863,6 +11331,7 @@
           exercises.splice(i, 1);
           if (exercises.length === 0) exercises.push(...DEFAULT_EXERCISES);
           saveJSON(KEY_EXERCISES, exercises);
+          markSettingsDirty();
           renderExerciseSelect();
           saveJSON(KEY_SELECTED_EXERCISE, document.getElementById('exerciseSelect').value);
           renderLiveSet();
@@ -10361,7 +11830,8 @@
         const wObj = workouts.find((w) => w.date === dStr);
         if (wObj && wObj.sets && wObj.sets[sIdx]) {
           wObj.sets[sIdx].isAnchor = true;
-          saveJSON(KEY_WORKOUTS, workouts);
+          wObj.sets[sIdx].updatedAt = Date.now();
+          persistWorkoutsChange([dStr]);
           renderDailyPlanCard();
           if (!document.getElementById('tabAnalysis').classList.contains('hidden')) renderAnalysisTab();
         }
@@ -10382,6 +11852,25 @@
     }
     document.getElementById('modeGuidedBtn').addEventListener('click', () => setTrainingMode('guided'));
     document.getElementById('modeFreeBtn').addEventListener('click', () => setTrainingMode('free'));
+    const cloudStatusBtnEl = document.getElementById('cloudStatusBtn');
+    if (cloudStatusBtnEl) {
+      cloudStatusBtnEl.addEventListener('click', () => {
+        showTab('analysis', 'asetukset');
+        const sec = document.getElementById('cloudSyncSection');
+        if (sec && typeof sec.scrollIntoView === 'function') sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
+    if (typeof window !== 'undefined' && window.addEventListener) {
+      window.addEventListener('online', () => {
+        if (cloudAuth && getFirebaseConfig().configured) {
+          syncWithCloud({ fullPull: false }).catch(() => {});
+        }
+      });
+    }
+    updateCloudStatusUI();
+    if (cloudAuth && getFirebaseConfig().configured) {
+      setTimeout(() => { syncWithCloud({ fullPull: false }).catch(() => {}); }, 800);
+    }
   </script>
 </body>
 </html>

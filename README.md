@@ -86,6 +86,33 @@ Blokkiperiodisaatio: **Kerääminen** (perusvoima 70–80 %) → **Muuntaminen**
 
 Treeni-välilehden yläosan valinnalla. Pin kirjaa toistot normaalisti, mutta tavoitetoistoja, automaattista lopetusta, VL-hälytyksiä ja päivän suositusta ei käytetä. Sarja tallennetaan merkinnällä *vapaa*, ja se on analysoitavissa jälkikäteen kuten muutkin.
 
+### Pilvisynkronointi (Firebase Firestore) & CSV/JSON-varmuuskopiot
+
+Sovellus tukee pysyvästi ilmaista, lepotilatonta pilvisynkronointia **iPhone Bluefy ↔ PC** -laitteiden välillä (**Firebase Auth + Cloud Firestore Spark Free**, suoraan selaimen REST API:lla ilman ulkoisia skriptiriippuvuuksia):
+
+- **Local-first & offline-salituki:** Sarjat tallentuvat aina ensin välittömästi `localStorage`:en (BLE-mittaus ei koskaan odota verkkoa) ja synkronoituvat automaattisesti taustalla pilveen (avattaessa, näkymään palatessa ja ~1,5 s sarjan/muokkauksen jälkeen). Verkon pätkiessä muutokset jäävät paikalliseen jonoon ja lähtevät automaattisesti yhteyden palatessa.
+- **Pysyvä istunto ilman manuaalista virkistystä:** Sähköposti + salasana -kirjautuminen toimii suoraan iPhonen Bluefy-selaimessa (`WKWebView`), ja `refreshToken` uusii istunnon hiljaisesti taustalla.
+- **Konfliktinhallinta:** Yksi Firestore-dokumentti per treenipäivä (`users/{uid}/workouts/{YYYY-MM-DD}`) + asetukset (`users/{uid}/meta/settings`). Sarjat yhdistetään pysyvällä `set.id`-tunnisteella ja poistolokilla (`deletedSets`).
+- **CSV-tuonti & JSON-varmuuskopiointi:** Polussa **Analyysi → ⚙ Asetukset → Pilvisynkronointi & varmuuskopiot** voi tuoda aiempia GPProbe `.csv`-tiedostoja (duplikaatit suodatetaan automaattisesti) sekä viedä/palauttaa täyden `.json`-varmuuskopion.
+
+**Käyttöönotto (kertaluonteinen, ~5 min):**
+1. Luo ilmainen **Spark (Free)** -projekti osoitteessa `console.firebase.google.com`.
+2. Ota käyttöön **Authentication → Email/Password**, lisää oma käyttäjätunnuksesi (*Users*), kopioi oma **User UID**, ja kytke *Settings → User actions → Enable create (sign up)* **pois päältä**.
+3. Luo **Firestore Database** sijaintiin **`eur3` (Europe)** (Production mode) ja aseta Security Rules lukituksi omaan UID:hen:
+   ```javascript
+   rules_version = '2';
+   service cloud.firestore {
+     match /databases/{database}/documents {
+       match /users/{userId}/{document=**} {
+         allow read, write: if request.auth != null
+           && request.auth.uid == userId
+           && request.auth.uid == '<OMA_USER_UID>';
+       }
+     }
+   }
+   ```
+4. Rekisteröi Web App (`</>`), kopioi `apiKey` ja `projectId` joko `index.html`:n `FIREBASE_CONFIG`-vakioon tai suoraan sovelluksen **Analyysi → ⚙ Asetukset → Firebase-projektin asetukset** -kohtaan.
+
 ### Poistetut näkymät (korvattu uusilla)
 
 Epley-1RM asetuksissa, liikkeen voiman osa-alue -laatikko ja -merkinnät, live-palkkikaavion väriselite, "1. → viimeinen" -pudotusbanneri sekä tallennetun sarjan palkkikaavio ja osa-alueanalyysi. Tilalla: päivän VBT-e1RM ja %1RM, toistokäyrä VL-raja- ja MVT-viivoineen, RQI ja raakadata-analyysi.

@@ -223,6 +223,7 @@ function loadApp(opts = {}) {
       createGain() { return { gain: { value: 0, setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {}, disconnect() {} }; }
     },
     SpeechSynthesisUtterance: FakeUtterance,
+    fetch: opts.fetchImpl || (async () => { throw new Error('Unexpected fetch in test'); }),
     speechSynthesis: {
       cancel: () => {},
       speak: (u) => { spokenTexts.push(u.text); },
@@ -352,7 +353,19 @@ function loadApp(opts = {}) {
       startSetOnPin, stopSetOnPin, disconnectPin, connectPin, onNotification, onDisconnected, openGattSession, rezeroPin, finishCalibrationAndActivate,
       updateSetButton, finishWorkout,
       handleTraceNotification, finalizeTrace, analyzeTrace, attachTraceToRecentSet, matchTraceReps,
-      saveCsvFile, exportCSV, exportRawTracesCSV,
+      saveCsvFile, saveTextFile, exportCSV, exportRawTracesCSV,
+      set exercises(v) { exercises = v; },
+      get cloudAuth() { return cloudAuth; },
+      set cloudAuth(v) { cloudAuth = v; },
+      get syncState() { return syncState; },
+      get deletedSets() { return deletedSets; },
+      get settingsUpdatedAt() { return settingsUpdatedAt; },
+      KEY_CLOUD_AUTH, KEY_SYNC_STATE, KEY_DELETED_SETS,
+      getFirebaseConfig, setCloudConfigOverride, getPendingSyncCount,
+      encodeSetForCloud, decodeSetFromCloud, toFirestoreValue, toFirestoreFields, fromFirestoreValue, fromFirestoreFields,
+      mergeWorkoutDay, cloudSignIn, cloudSignOut, ensureFreshIdToken, syncWithCloud, persistWorkoutsChange,
+      parseCsvRows, importWorkoutsFromCSV, buildBackupJSON, exportBackupJSON, importBackupJSON,
+      updateCloudStatusUI, renderCloudSyncSection,
       buildSetAnalysisHTML, buildTraceSectionHTML, buildVerdict, buildShortRestFinding, buildCSV,
       playExtraRepVoiceCue, speakRepVelocity, startAudioKeepWarm, playWebAudioCue,
       sanitizeWorkouts, isValidCycle, getCycle, getCycleState, advanceToNextBlock, insertDeloadThisWeek, startCycle,
@@ -5034,6 +5047,297 @@ test('34. 2026-12-14 deadlift improvements: V2 missed-concentric recovery, ancho
   assert.ok(pVeryHeavy.readiness <= -5, `Expected readiness <= -5%, got ${pVeryHeavy.readiness}`);
   assert.equal(pVeryHeavy.progression, null, 'Very heavy day must not force weekly progression');
   assert.ok(pVeryHeavy.load <= 130, `Very heavy day load must not exceed 130 kg, got ${pVeryHeavy.load}`);
+});
+
+test('35. Cloud Sync: Firestore Value serialization, nested 2D trace arrays & window.name token isolation', () => {
+  const { api, sandbox } = loadApp();
+
+  const sampleSet = {
+    id: 's_test_1',
+    updatedAt: 1765740000000,
+    time: '19:10:00',
+    exercise: 'Jalkakyykky',
+    weightKg: 135,
+    targetReps: 5,
+    goal: 'baseStrength',
+    isAnchor: true,
+    reps: [
+      {
+        meanVelocity: 0.612,
+        power: 810.5,
+        loweringVelocity: 0.48,
+        rangeOfMotionCm: 64.2,
+        pauseMs: 1200,
+        trace: {
+          romCm: 64.2,
+          mvF: 0.610,
+          vPeak: 0.920,
+          stick: { h: 22.1, vmin: 0.34, v1: 0.45, v2: 0.62, ms: 180, pct: 34 },
+          midMin: { v: 0.34, h: 22.1 },
+          dxMax: -2.4,
+          dxNet: -1.1,
+          tilt: 1.8,
+          path: [[0, 0], [-1.2, 30.5], [-2.4, 64.2]],
+          curve: [[0.5, 120], [15.0, 480], [32.0, 340], [64.2, 180]],
+          pauseMs: 1200
+        }
+      }
+    ]
+  };
+
+  const plain = (v) => JSON.parse(JSON.stringify(v));
+  const encoded = api.encodeSetForCloud(sampleSet);
+  assert.equal(encoded.reps[0].trace.path, undefined, '2D path must be flattened before Firestore');
+  assert.equal(encoded.reps[0].trace.curve, undefined, '2D curve must be flattened before Firestore');
+  assert.deepEqual(plain(encoded.reps[0].trace.pathFlat), [0, 0, -1.2, 30.5, -2.4, 64.2]);
+  assert.deepEqual(plain(encoded.reps[0].trace.curveFlat), [0.5, 120, 15.0, 480, 32.0, 340, 64.2, 180]);
+
+  const fsFields = api.toFirestoreFields({ date: '2026-12-14', updatedAt: 1765740000000, sets: [encoded], deletedSets: {} });
+
+  // Verify NO direct arrayValue inside arrayValue anywhere in Firestore payload
+  function assertNoNestedArrays(node, insideArray = false) {
+    if (!node || typeof node !== 'object') return;
+    if ('arrayValue' in node) {
+      assert.equal(insideArray, false, 'Firestore rejects nested arrayValue inside arrayValue');
+      const vals = (node.arrayValue && node.arrayValue.values) || [];
+      for (const v of vals) assertNoNestedArrays(v, true);
+      return;
+    }
+    if ('mapValue' in node) {
+      const f = (node.mapValue && node.mapValue.fields) || {};
+      for (const v of Object.values(f)) assertNoNestedArrays(v, false);
+      return;
+    }
+    for (const v of Object.values(node)) assertNoNestedArrays(v, false);
+  }
+  assertNoNestedArrays(fsFields, false);
+
+  const roundTripped = api.fromFirestoreFields(fsFields);
+  const decoded = api.decodeSetFromCloud(roundTripped.sets[0]);
+  assert.deepEqual(plain(decoded.reps[0].trace.path), sampleSet.reps[0].trace.path);
+  assert.deepEqual(plain(decoded.reps[0].trace.curve), sampleSet.reps[0].trace.curve);
+  assert.deepEqual(plain(decoded.reps[0].trace.stick), sampleSet.reps[0].trace.stick);
+  assert.equal(decoded.isAnchor, true);
+  assert.equal(decoded.id, 's_test_1');
+
+  // Verify auth tokens are NEVER written into window.name
+  api.setCloudConfigOverride('AIzaTestKey', 'gpath-test-proj');
+  sandbox.localStorage.setItem(api.KEY_CLOUD_AUTH, JSON.stringify({ uid: 'u1', refreshToken: 'secret_rt' }));
+  // Trigger saveJSON via cloudSignOut/load check
+  api.cloudSignOut();
+  assert.ok(!String(sandbox.window.name || '').includes('secret_rt'), 'refreshToken must never leak into window.name');
+});
+
+test('36. Cloud Sync: Auth sign-in, silent token refresh, initial localStorage migration, incremental pull & offline queue', async () => {
+  const remoteDocs = new Map();
+  let remoteSettings = null;
+  let tokenRefreshCalls = 0;
+  let failNetwork = false;
+  let currentIdToken = 'id_tok_1';
+
+  const makeResp = (status, body) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    async json() { return body; }
+  });
+
+  const fetchMock = async (url, opts = {}) => {
+    if (failNetwork) throw new Error('Network offline');
+    const u = String(url);
+    const method = (opts.method || 'GET').toUpperCase();
+
+    if (u.includes('accounts:signInWithPassword')) {
+      return makeResp(200, {
+        localId: 'uid_owner_1',
+        email: 'user@example.com',
+        idToken: currentIdToken,
+        refreshToken: 'perm_refresh_tok_1',
+        expiresIn: '3600'
+      });
+    }
+    if (u.includes('securetoken.googleapis.com/v1/token')) {
+      tokenRefreshCalls++;
+      currentIdToken = `id_tok_refreshed_${tokenRefreshCalls}`;
+      return makeResp(200, {
+        user_id: 'uid_owner_1',
+        id_token: currentIdToken,
+        refresh_token: 'perm_refresh_tok_1',
+        expires_in: '3600'
+      });
+    }
+    if (u.includes('firestore.googleapis.com')) {
+      const authHdr = (opts.headers && opts.headers.Authorization) || '';
+      if (authHdr !== `Bearer ${currentIdToken}`) {
+        return makeResp(401, { error: { message: 'UNAUTHENTICATED' } });
+      }
+      if (u.endsWith('/meta/settings')) {
+        if (method === 'GET') {
+          if (!remoteSettings) return makeResp(404, { error: { message: 'NOT_FOUND' } });
+          return makeResp(200, { name: '.../meta/settings', fields: remoteSettings });
+        }
+        if (method === 'PATCH') {
+          remoteSettings = JSON.parse(opts.body).fields;
+          return makeResp(200, { name: '.../meta/settings', fields: remoteSettings });
+        }
+      }
+      if (u.includes(':runQuery')) {
+        const body = JSON.parse(opts.body);
+        const since = Number(body.structuredQuery.where.fieldFilter.value.integerValue);
+        const rows = [];
+        for (const [dateStr, fields] of remoteDocs.entries()) {
+          const upd = Number(fields.updatedAt && fields.updatedAt.integerValue || 0);
+          if (upd > since) rows.push({ document: { name: `.../workouts/${dateStr}`, fields } });
+        }
+        return makeResp(200, rows.length ? rows : [{ readTime: '2026-12-14T20:00:00Z' }]);
+      }
+      if (u.includes('/workouts?')) {
+        const documents = [];
+        for (const [dateStr, fields] of remoteDocs.entries()) {
+          documents.push({ name: `.../workouts/${dateStr}`, fields });
+        }
+        return makeResp(200, { documents });
+      }
+      const m = u.match(/\/workouts\/(\d{4}-\d{2}-\d{2})$/);
+      if (m && method === 'PATCH') {
+        remoteDocs.set(m[1], JSON.parse(opts.body).fields);
+        return makeResp(200, { name: `.../workouts/${m[1]}`, fields: remoteDocs.get(m[1]) });
+      }
+    }
+    return makeResp(404, { error: { message: 'UNKNOWN_URL ' + u } });
+  };
+
+  // Pre-existing localStorage workout (from iPhone Bluefy before cloud sync)
+  const initialWorkouts = [{
+    date: '2026-12-10',
+    sets: [{
+      time: '18:00:00',
+      exercise: 'Jalkakyykky',
+      weightKg: 120,
+      targetReps: 5,
+      reps: [{ meanVelocity: 0.62, power: 750, loweringVelocity: 0.45, rangeOfMotionCm: 65 }]
+    }]
+  }];
+
+  const { api, storage, sandbox, setNow } = loadApp({
+    fetchImpl: fetchMock,
+    initialStorage: {
+      gpath_workouts_v1: JSON.stringify(initialWorkouts)
+    }
+  });
+  setNow(1765740000000);
+  api.setCloudConfigOverride('AIzaTestKey', 'gpath-test-proj');
+
+  // 1) Sign in -> automatically uploads existing localStorage workout + settings
+  const r1 = await api.cloudSignIn('user@example.com', 'pass123');
+  assert.equal(r1.ok, true, 'Initial sign-in sync must succeed');
+  assert.ok(remoteDocs.has('2026-12-10'), 'Existing local workout must migrate to Firestore');
+  assert.ok(remoteSettings !== null, 'Settings must migrate to Firestore');
+  assert.equal(api.getPendingSyncCount(), 0);
+  assert.ok(!String(sandbox.window.name || '').includes('perm_refresh_tok_1'), 'Auth must stay out of window.name');
+
+  // 2) Simulate gym offline: record a new set while offline -> stays in dirty queue
+  failNetwork = true;
+  setNow(1765740100000);
+  api.workouts.push({
+    date: '2026-12-14',
+    sets: [{
+      id: 's_offline_1',
+      updatedAt: 1765740100000,
+      time: '19:00:00',
+      exercise: 'Maastaveto',
+      weightKg: 140,
+      targetReps: 3,
+      reps: [{ meanVelocity: 0.41, power: 560, loweringVelocity: 0.35, rangeOfMotionCm: 52 }]
+    }]
+  });
+  api.persistWorkoutsChange(['2026-12-14'], { skipSchedule: true });
+  assert.equal(api.getPendingSyncCount(), 1, 'Offline edit must stay queued');
+
+  const rOffline = await api.syncWithCloud({ fullPull: false });
+  assert.equal(rOffline.ok, false);
+  assert.equal(api.getPendingSyncCount(), 1, 'Failed sync must preserve dirty queue');
+  assert.ok(api.cloudAuth !== null, 'Offline failure must NOT sign user out');
+
+  // 3) Advance clock past 1h token expiry + restore network -> silent refresh + queue flush
+  failNetwork = false;
+  setNow(1765740100000 + 3700 * 1000);
+  const rOnline = await api.syncWithCloud({ fullPull: false });
+  assert.equal(rOnline.ok, true, 'Online recovery must silently refresh token and flush queue');
+  assert.equal(tokenRefreshCalls, 1, 'Expired idToken must refresh automatically via refreshToken');
+  assert.equal(api.getPendingSyncCount(), 0);
+  assert.ok(remoteDocs.has('2026-12-14'), 'Queued offline day must be pushed to Firestore');
+  assert.ok(storage.get(api.KEY_CLOUD_AUTH).includes('id_tok_refreshed_1'));
+});
+
+test('37. Cloud Sync: Multi-device mergeWorkoutDay, deletion tombstones & Undo resurrection', () => {
+  const { api, setNow } = loadApp();
+  setNow(1765750000000);
+
+  const sA_old = { id: 's_a', updatedAt: 1000, time: '18:00:00', exercise: 'Jalkakyykky', weightKg: 120, targetReps: 5, reps: [{ meanVelocity: 0.60, power: 700, loweringVelocity: 0.4, rangeOfMotionCm: 62 }] };
+  const sA_new = { ...sA_old, updatedAt: 2000, repCountOverride: 6 };
+  const sB = { id: 's_b', updatedAt: 1500, time: '18:05:00', exercise: 'Jalkakyykky', weightKg: 130, targetReps: 5, reps: [{ meanVelocity: 0.52, power: 680, loweringVelocity: 0.4, rangeOfMotionCm: 61 }] };
+  const sC = { id: 's_c', updatedAt: 1200, time: '18:10:00', exercise: 'Jalkakyykky', weightKg: 135, targetReps: 3, reps: [{ meanVelocity: 0.46, power: 610, loweringVelocity: 0.4, rangeOfMotionCm: 60 }] };
+
+  // Device 1 edited s_a (t=2000) and added s_b; Device 2 still has old s_a (t=1000) and deleted s_c at t=1800
+  const merged = api.mergeWorkoutDay('2026-12-14', [sA_new, sB, sC], {}, [sA_old, sC], { s_c: 1800 });
+  assert.equal(merged.sets.length, 2, 'Deleted s_c must be removed while s_a and s_b survive');
+  assert.equal(merged.sets[0].id, 's_a');
+  assert.equal(merged.sets[0].repCountOverride, 6, 'Newer updatedAt for s_a must win');
+  assert.equal(merged.sets[1].id, 's_b');
+  assert.equal(merged.deletedSets.s_c, 1800);
+  assert.equal(merged.changedLocal, true);
+  assert.equal(merged.changedRemote, true);
+
+  // Undo resurrection: delete a set locally, then performUndo -> updatedAt > tombstone so merge keeps it alive!
+  api.workouts = [{ date: '2026-12-14', sets: [sA_new, sB] }];
+  api.deleteSavedSet('2026-12-14', 1); // deletes s_b
+  assert.equal(api.workouts[0].sets.length, 1);
+  const delTs = api.deletedSets['2026-12-14'].s_b;
+  assert.ok(delTs > 0, 'Deleting a set must record a tombstone');
+
+  setNow(delTs + 500);
+  api.performUndo();
+  assert.equal(api.workouts[0].sets.length, 2, 'Undo must restore s_b locally');
+  const restoredB = api.workouts[0].sets.find((s) => s.id === 's_b');
+  assert.ok(restoredB.updatedAt > delTs, 'Undo must bump updatedAt above tombstone');
+  // Even if remote still had the deletion tombstone from before undo, restored set wins!
+  const mergedAfterUndo = api.mergeWorkoutDay('2026-12-14', api.workouts[0].sets, api.deletedSets['2026-12-14'] || {}, [sA_new], { s_b: delTs });
+  assert.equal(mergedAfterUndo.sets.length, 2, 'Restored set after undo must beat remote tombstone');
+});
+
+test('38. CSV Import (15-col legacy + 44-col VBT, deduplicated) & JSON Backup/Restore round-trip', () => {
+  const { api } = loadApp();
+  const csv1029 = fs.readFileSync(path.join(REPO_ROOT, 'local-data', 'gpath_2026-10-29.csv'), 'utf8');
+  const csv1203 = fs.readFileSync(path.join(REPO_ROOT, 'local-data', 'gpath_2026-12-03.csv'), 'utf8');
+
+  const r1 = api.importWorkoutsFromCSV(csv1029);
+  assert.ok(r1.importedSets >= 10, `Expected >= 10 sets from 2026-10-29 CSV, got ${r1.importedSets}`);
+  assert.equal(r1.skippedDuplicates, 0);
+  assert.deepEqual([...r1.dates], ['2026-10-29']);
+
+  // Re-importing the exact same CSV must skip 100% as duplicates
+  const r1Dup = api.importWorkoutsFromCSV(csv1029);
+  assert.equal(r1Dup.importedSets, 0, 'Re-importing same CSV must add 0 duplicates');
+  assert.equal(r1Dup.skippedDuplicates, r1.importedSets);
+
+  // Import 44-column VBT CSV (2026-12-03)
+  const r2 = api.importWorkoutsFromCSV(csv1203);
+  assert.equal(r2.importedSets, 7, `Expected 7 sets from 2026-12-03 CSV, got ${r2.importedSets}`);
+  assert.deepEqual([...r2.dates], ['2026-12-03']);
+  const d1203 = api.workouts.find((w) => w.date === '2026-12-03');
+  assert.equal(d1203.sets[0].exercise, 'Maastaveto');
+  assert.equal(d1203.sets[0].goal, 'baseStrength');
+  assert.equal(d1203.sets[0].reps[2].pauseMs, 825);
+  assert.equal(d1203.sets[6].weightKg, 150);
+
+  // JSON Backup & Restore into a fresh app instance
+  const backupJson = api.buildBackupJSON();
+  const { api: api2 } = loadApp();
+  assert.equal(api2.workouts.length, 0);
+  const restored = api2.importBackupJSON(backupJson);
+  assert.equal(restored.importedSets, r1.importedSets + r2.importedSets);
+  assert.equal(api2.workouts.length, 2);
+  assert.equal(api2.workouts.find((w) => w.date === '2026-12-03').sets.length, 7);
 });
 
 let failed = 0;
