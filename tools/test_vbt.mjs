@@ -132,7 +132,18 @@ function loadApp(opts = {}) {
       appendChild(c) { if (c) { c.parentNode = el; el.children.push(c); } return c; },
       remove() { if (el.parentNode && el.parentNode.removeChild) el.parentNode.removeChild(el); },
       removeChild(c) { if (c && c.parentNode === el) c.parentNode = null; return c; },
-      closest() { return null; },
+      closest(sel) {
+        if (!sel) return null;
+        const m = String(sel).trim().match(/^\[([^\]=]+)\]$/);
+        if (m) {
+          let cur = el;
+          while (cur) {
+            if (cur.getAttribute && cur.getAttribute(m[1]) !== null) return cur;
+            cur = cur.parentNode;
+          }
+        }
+        return null;
+      },
       getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
       setAttribute(k, v) { attrs.set(k, String(v)); },
       select() {},
@@ -296,7 +307,7 @@ function loadApp(opts = {}) {
       v2Crc32, v2EncodeStartSet, v2EncodeStopSet, v2EncodeEndSet, v2EncodeAckResult, v2DiagSummary,
       v2IsSessionWarm, v2EnsureSessionRunning, v2StopSetCommand, v2WaitForTerminalEb, v2FormatProblemBits, v2StartSetCommand,
       v2ParseCapabilities, v2ParsePowerStatus, v2ParseSessionStatus, v2ParseCalibrationStatus, v2ParseSetStatus, v2ParseSessionEb,
-      v2AssembleFragment, v2ParseResultRecord, onV2Notification, formatBleDiagLogText, copyBleDiagLog,
+      v2AssembleFragment, v2ParseResultRecord, handleV2ResultRecord, onV2Notification, formatBleDiagLogText, copyBleDiagLog,
       get bleDevice() { return bleDevice; },
       set bleDevice(v) { bleDevice = v; },
       get currentReps() { return currentReps; },
@@ -978,10 +989,10 @@ test('9. Deadlift drift vs merged: excluded from velocity/e1RM, counted in reps/
   assert.equal(a5.vBest, 0.490);
   assert.ok(Math.abs(a5.vlFinal - 13.673) < 0.2, `Expected ~13.7% VL (r1->r2), got ${a5.vlFinal}`);
 
-  // epleyRir laskee completedCount (3) + rirEnd (3, lopun drift-toisto vähennetty -> 6 toistoa)
-  assert.equal(a5.rirEnd, 3);
-  const expectedEpley3 = 0.5 * (130 * (1 + 6 / 30) + 130 * (36 / (37 - 6)));
-  assert.ok(Math.abs(a5.epleyRir - expectedEpley3) < 0.15, `Expected epleyRir for 6 reps (~153.5), got ${a5.epleyRir}`);
+  // epleyRir laskee completedCount (3) + rirEnd (5, lopun drift-toisto vähennetty -> 8 toistoa)
+  assert.equal(a5.rirEnd, 5);
+  const expectedEpley5 = 0.5 * (130 * (1 + 8 / 30) + 130 * (36 / (37 - 8)));
+  assert.ok(Math.abs(a5.epleyRir - expectedEpley5) < 0.15, `Expected epleyRir for 8 reps (~163.0), got ${a5.epleyRir}`);
 
   // planRepsOf & weeklyVolume laskevat drift-toistot mukaan (Set #1 lämmittely pois, Set #3=3 ja Set #5=3 -> 6)
   assert.equal(api.planRepsOf({ set: s5, a: a5 }), 3);
@@ -1068,16 +1079,20 @@ test('10. Deadlift constants (VL 20%, redVl 25%, dxMax null, refMax 170 kg) & re
   const sq = api.analyzeSet([makeRep(0.55, 65, { dxMax: 8.0, path: makePath(0) })], 'Jalkakyykky', 120, { dateStr: '2026-11-24' });
   assert.ok(sq.perRep[0].flags.includes('dx'));
 
-  // Set #3 (120 kg, VL=17.8% < redVl*0.85=21.25%): RIR ei leikkaudu 3:een, score=100
+  // Set #3 (120 kg, RIR=8): RIR ei leikkaudu VL:stä, score=100
   const a3 = api.analyzeSet(dl1124.sets[2].reps, 'Maastaveto', 120, { profile: prof, dateStr: '2026-11-24' });
-  assert.equal(a3.rirEnd, 6);
+  assert.equal(a3.rirEnd, 8);
   assert.equal(a3.score, 100);
 
-  // Set #4 (130 kg, VL=22.7% välillä [21.25%, 25%)): RIR=2 (ei 1), laatu != bad, score=82
+  // Set #4 (130 kg, 0.358 m/s = RIR >= 4, VL=22.7%): maastavedossa VL ei pakota RIR:iä 2:een kun nopeus on korkea
   const a4 = api.analyzeSet(dl1124.sets[3].reps, 'Maastaveto', 130, { profile: prof, dateStr: '2026-11-24' });
-  assert.equal(a4.rirEnd, 2);
+  assert.ok(a4.rirEnd >= 4, `Expected deadlift RIR >= 4 at 0.358 m/s, got ${a4.rirEnd}`);
   assert.notEqual(a4.perRep[2].quality, 'bad');
-  assert.equal(a4.score, 82);
+
+  // Aito väsymyssarja maastavedossa (130 kg: 0.46 -> 0.36 -> 0.23 m/s, VL=50% ja RIR<=3): VL/MVT rajoittaa RIR<=1 ja laatu='bad'
+  const aHard = api.analyzeSet([makeRep(0.46, 42), makeRep(0.36, 42), makeRep(0.23, 42)], 'Maastaveto', 130, { profile: prof, dateStr: '2026-11-24' });
+  assert.ok(aHard.rirEnd <= 1, `Expected deadlift RIR <= 1 on hard 50% VL grind, got ${aHard.rirEnd}`);
+  assert.equal(aHard.perRep[2].quality, 'bad');
 
   // Peaking (cutoffPct=5%): VL=12.3% on alle redVl*0.85 (21.25%), joten RIR ei leikkaudu vanhan cutoff*0.70=3.5% mukaan 3:een
   api.vbtSettings.goal = 'peaking';
@@ -1134,16 +1149,16 @@ test('12. Full 2026-10-29 + 2026-11-24 deadlift replay & computeDailyPlan checkp
   const a5 = api.analyzeSet(dl1124.sets[4].reps, 'Maastaveto', 130, { profile: prof, dateStr: '2026-11-24' });
 
   assert.equal(a3.score, 100);
-  assert.equal(a3.rirEnd, 6);
-  assert.ok(a3.e1RM > 165 && a3.e1RM < 170);
+  assert.equal(a3.rirEnd, 8);
+  assert.ok(a3.e1RM > 165 && a3.e1RM < 175);
 
-  assert.equal(a4.score, 82);
-  assert.equal(a4.rirEnd, 2);
+  assert.equal(a4.score, 97);
+  assert.ok(a4.rirEnd >= 4);
   assert.ok(a4.perRep[2].flags.includes('tech') && !a4.perRep[2].flags.includes('dx'));
 
   assert.equal(a5.score, 100);
-  assert.equal(a5.rirEnd, 3);
-  assert.ok(a5.e1RM > 166 && a5.e1RM < 171);
+  assert.equal(a5.rirEnd, 5);
+  assert.ok(a5.e1RM > 166 && a5.e1RM < 175);
 
   const planAt = (nSets, override78 = false) => {
     const w = JSON.parse(JSON.stringify(dl1124));
@@ -1157,36 +1172,26 @@ test('12. Full 2026-10-29 + 2026-11-24 deadlift replay & computeDailyPlan checkp
   };
 
   const p2 = planAt(2);
-  assert.equal(p2.stage, 'needRef', '110 kg (~65% < 70% REF_PCT_MIN) must remain needRef until 120 kg anchor');
+  assert.equal(p2.stage, 'needRef', '115 kg must remain needRef before deadlift anchor');
 
   const p3 = planAt(3);
-  assert.equal(p3.stage, 'plan');
-  assert.equal(p3.load, 125);
-  assert.equal(p3.reps, 3);
-  assert.equal(p3.sets, 4);
-  assert.equal(p3.adjust, null);
+  assert.equal(p3.stage, 'needRef', '120 kg (< 127.5 - 2.5 = 125 kg) must remain needRef until anchor set');
+  assert.equal(p3.canConfirmLastAnchor && p3.canConfirmLastAnchor.weightKg, 120);
 
   const p4 = planAt(4);
-  assert.equal(p4.load, 130);
-  // Set #4 ylitti VL 20 % rajan (22.7 %, stopAfterCompleted=2) -> dynaaminen suunnitelma skaalaa aktiivisen toistotavoitteen 2:een
-  assert.equal(p4.reps, 2);
-  assert.equal(p4.adjust && p4.adjust.repDropOption && p4.adjust.repDropOption.reps, 2);
-  assert.equal(p4.sets, p4.doneSets + p4.remainingSets);
-  assert.equal(p4.doneSets, 1);
-  assert.equal(p4.doneReps, 3);
+  assert.equal(p4.stage, 'plan', '130 kg (>= 125 kg) unlocks deadlift plan');
+  assert.equal(p4.ref.set.weightKg, 130);
+  assert.equal(p4.rirMin, 2);
+  assert.equal(p4.doneSets, 0);
+  assert.equal(p4.adjust, null);
 
   const pFullRaw = planAt(8, false);
-  assert.equal(pFullRaw.doneSets, 5);
-  assert.equal(pFullRaw.doneReps, 9);
-  // 140 kg (~83 % 1RM) + baseStrength rirMin=3 -> 4×2 = 8 toistoa, joten 9 tehdyn toiston jälkeen volyymi on jo täynnä
-  assert.equal(pFullRaw.remainingSets, 0);
-  assert.equal(pFullRaw.remainingReps, 0);
+  assert.equal(pFullRaw.doneSets, 4);
+  assert.equal(pFullRaw.doneReps, 6);
 
   const pFullOvr = planAt(8, true);
-  assert.equal(pFullOvr.doneSets, 5);
-  assert.equal(pFullOvr.doneReps, 13);
-  assert.equal(pFullOvr.remainingSets, 0);
-  assert.equal(pFullOvr.remainingReps, 0);
+  assert.equal(pFullOvr.doneSets, 4);
+  assert.equal(pFullOvr.doneReps, 10);
   assert.equal(pFullOvr.adjust, null);
 });
 
@@ -1923,14 +1928,14 @@ test('18. computeDailyPlan safeStopRep with drift rep & readinessForDate 65-83% 
     {
       date: '2026-11-24',
       sets: [
-        { exercise: 'Maastaveto', weightKg: 110, targetReps: 3, reps: [makeRep(0.60, 42), makeRep(0.58, 42), makeRep(0.56, 42)] },
+        { exercise: 'Maastaveto', weightKg: 125, targetReps: 3, reps: [makeRep(0.50, 42), makeRep(0.48, 42), makeRep(0.46, 42)] },
         {
           exercise: 'Maastaveto', weightKg: 130, targetReps: 4,
           reps: [
             makeRep(0.49, 42),
             makeRep(0.45, 42),
             makeRep(0.52, 85), // drift rep #3
-            makeRep(0.35, 42)  // valid rep #4, VL = 28.6% > 20% cutoff (stopAfterRep=3, stopAfterCompleted=3)
+            makeRep(0.25, 42)  // valid rep #4, VL = 49% > 20% cutoff & RIR <= 3 (stopAfterRep=3, stopAfterCompleted=3)
           ]
         }
       ]
@@ -4871,6 +4876,164 @@ test('33. 2026-12-08 Jalkakyykky baseStrength replay: 70% anchor guard, RIR 3-4 
   const pAfter7 = api.computeDailyPlan('Jalkakyykky', '2026-12-08');
   assert.equal(pAfter7.remainingReps, 0);
   assert.equal(pAfter7.remainingSets, 0);
+});
+
+test('34. 2026-12-14 deadlift improvements: V2 missed-concentric recovery, anchor gating, RIR 2-3 & progression', async () => {
+  // 34a: BLE V2 missed concentric rep recovery (deadlift only)
+  const { api, els, setNow } = loadApp();
+  setNow(1700010000000);
+  api.vbtSettings.goal = 'baseStrength';
+  api.vbtSettings.cutoffSound = false;
+  els.get('exerciseSelect').value = 'Maastaveto';
+  els.get('weightInput').value = '120';
+  els.get('targetRepsInput').value = '4';
+
+  const makeRec = ({ kind, phase, validBit = true, windowId = 1, recSeq = 1, meanVel = 0.45, romCm = 42, startUs = 1000000, endUs = 2000000 } = {}) => ({
+    sessionId: 1, recSeq, windowId, kind, phase, validBit,
+    meanVel, peakVel: meanVel * 1.4, romCm, propVel: meanVel, propAcc: 0.1,
+    startUs, endUs, flags: validBit ? 3 : 2, reasonCode: validBit ? 2 : 4, subKind: phase, problemBits: 0, hasTerminalLoss: false
+  });
+
+  api.setActive = true;
+  api.setStartedAt = Date.now() - 5000;
+  api.activeSetMeta = { exercise: 'Maastaveto', weightKg: 120, targetReps: 4, touchAndGo: false };
+  api.currentReps = [];
+
+  // Exact 2026-12-14 rep 1 pattern: win=7 kind=1 ph=1 -> kind=3 -> win=8 kind=2 ph=2 valid=1 mv=0.47 rom=73.4
+  api.handleV2ResultRecord(makeRec({ kind: 1, phase: 1, validBit: false, windowId: 7, recSeq: 19, startUs: 1000000 }));
+  api.handleV2ResultRecord(makeRec({ kind: 3, phase: 0, validBit: false, windowId: 0, recSeq: 20 }));
+  api.handleV2ResultRecord(makeRec({ kind: 2, phase: 2, validBit: true, windowId: 8, recSeq: 23, meanVel: 0.47, romCm: 73.4, endUs: 3000000 }));
+
+  assert.equal(api.currentReps.length, 1, 'Deadlift must recover missed concentric rep from valid >=25cm lowering');
+  assert.equal(api.currentReps[0].partial, true);
+  assert.equal(api.currentReps[0].inferredFromEcc, true);
+  assert.equal(api.currentReps[0].loweringVelocity, 0.47);
+  assert.equal(api.currentReps[0].eccRomCm, 73.4);
+  assert.ok(api.bleDiagLog.some((e) => e.kind === 'v2-dl-ecc-recover'), 'Must log v2-dl-ecc-recover');
+
+  // Tiny valid=0 fidget (win=9) must NOT trigger recovery on subsequent lowering
+  api.handleV2ResultRecord(makeRec({ kind: 1, phase: 1, validBit: false, windowId: 9, recSeq: 24, startUs: 4000000 }));
+  api.handleV2ResultRecord(makeRec({ kind: 2, phase: 1, validBit: false, windowId: 9, recSeq: 26, meanVel: 0.06, romCm: 0.4 }));
+  api.handleV2ResultRecord(makeRec({ kind: 2, phase: 2, validBit: false, windowId: 10, recSeq: 29, meanVel: 0.04, romCm: 0.2 }));
+  assert.equal(api.currentReps.length, 1, 'Small valid=0 fidget must not add a rep');
+
+  // Normal reps #2 and #3 -> total 3 reps; analyzeSet counts 3 completed reps and ignores rep #1 in vBest/e1RM
+  api.handleV2ResultRecord(makeRec({ kind: 1, phase: 1, validBit: false, windowId: 11, recSeq: 30, startUs: 5000000 }));
+  api.handleV2ResultRecord(makeRec({ kind: 2, phase: 1, validBit: true, windowId: 11, recSeq: 32, meanVel: 0.433, romCm: 42.7, startUs: 5000000, endUs: 6000000 }));
+  api.handleV2ResultRecord(makeRec({ kind: 2, phase: 2, validBit: true, windowId: 12, recSeq: 34, meanVel: 0.264, romCm: 42.0, endUs: 7000000 }));
+  api.handleV2ResultRecord(makeRec({ kind: 1, phase: 1, validBit: false, windowId: 14, recSeq: 39, startUs: 8000000 }));
+  api.handleV2ResultRecord(makeRec({ kind: 2, phase: 1, validBit: true, windowId: 14, recSeq: 41, meanVel: 0.468, romCm: 38.6, startUs: 8000000, endUs: 9000000 }));
+  api.handleV2ResultRecord(makeRec({ kind: 2, phase: 2, validBit: true, windowId: 15, recSeq: 43, meanVel: 0.296, romCm: 38.0, endUs: 10000000 }));
+
+  assert.equal(api.currentReps.length, 3, 'Total rep count after recovered + 2 normal reps must be 3');
+  const aRec = api.analyzeSet(api.currentReps, 'Maastaveto', 120, { dateStr: '2026-12-14' });
+  assert.equal(aRec.completedCount, 3);
+  assert.equal(aRec.partialCount, 1);
+  assert.equal(aRec.vBest, 0.468, 'vBest must exclude inferred rep #1');
+  const csvWithRecovered = api.buildCSV();
+  assert.ok(csvWithRecovered !== null);
+  api.setActive = false;
+
+  // Negative check: squat must NOT recover from missing concentric
+  api.activeSetMeta = { exercise: 'Jalkakyykky', weightKg: 120, targetReps: 4 };
+  api.currentReps = [];
+  api.setActive = true;
+  api.handleV2ResultRecord(makeRec({ kind: 1, phase: 1, validBit: false, windowId: 20, recSeq: 50, startUs: 11000000 }));
+  api.handleV2ResultRecord(makeRec({ kind: 2, phase: 2, validBit: true, windowId: 21, recSeq: 51, meanVel: 0.45, romCm: 65.0, endUs: 12000000 }));
+  assert.equal(api.currentReps.length, 0, 'Squat must NOT recover missed concentric from lowering');
+  api.setActive = false;
+
+  // 34b: 2026-12-14 full deadlift workout replay
+  const { dl1029, dl1124 } = buildDeadliftFixtures();
+  const s1_120 = {
+    exercise: 'Maastaveto', weightKg: 120, targetReps: 3,
+    reps: [makeRep(0.225, 46.4), makeRep(0.433, 42.7), makeRep(0.468, 38.6)]
+  };
+  const s2_130 = {
+    exercise: 'Maastaveto', weightKg: 130, targetReps: 3,
+    reps: [makeRep(0.479, 46.1), makeRep(0.373, 37.7), makeRep(0.336, 31.5)]
+  };
+  const s3_150 = {
+    exercise: 'Maastaveto', weightKg: 150, targetReps: 3,
+    reps: [makeRep(0.271, 30.9), makeRep(0.274, 37.3), makeRep(0.256, 39.4)]
+  };
+  const s4_150 = {
+    exercise: 'Maastaveto', weightKg: 150, targetReps: 2,
+    reps: [makeRep(0.301, 38.1), makeRep(0.285, 70.9)]
+  };
+
+  // After Set 1 (3x120 kg): plan stays needRef (anchor was 127.5 kg -> threshold 125 kg) + offers confirm-anchor button
+  api.workouts = [dl1029, dl1124, { date: '2026-12-14', sets: [s1_120] }];
+  const pAfter120 = api.computeDailyPlan('Maastaveto', '2026-12-14');
+  assert.equal(pAfter120.stage, 'needRef', '3x120 kg must NOT end anchor search when refLoad is 127.5 kg');
+  assert.equal(pAfter120.refLoad, 127.5);
+  assert.equal(pAfter120.canConfirmLastAnchor && pAfter120.canConfirmLastAnchor.weightKg, 120);
+
+  // Confirm-anchor button click unlocks plan if user explicitly overrides
+  const planHtmlNeedRef = api.buildDailyPlanHTML(pAfter120, { withButtons: true, dateStr: '2026-12-14' });
+  assert.ok(planHtmlNeedRef.includes('data-plan-confirm-anchor="0"'), 'NeedRef card must include manual anchor confirm button');
+  els.get('dailyPlanCard').innerHTML = planHtmlNeedRef;
+  els.get('workoutDate').value = '2026-12-14';
+  const confirmBtn = els.get('dailyPlanCard').querySelector('[data-plan-confirm-anchor]');
+  await els.get('dailyPlanCard').dispatch('click', { target: confirmBtn });
+  assert.equal(api.workouts[2].sets[0].isAnchor, true, 'Confirm button must set isAnchor=true on set');
+  assert.equal(api.computeDailyPlan('Maastaveto', '2026-12-14').stage, 'plan', 'Confirmed manual anchor must unlock plan');
+  delete api.workouts[2].sets[0].isAnchor;
+
+  // After Set 2 (3x130 kg): RIR >= 5 (specifically 5), no false fatigue/e1RM crash, unlocks plan cleanly with doneSets=0
+  api.workouts = [dl1029, dl1124, { date: '2026-12-14', sets: [s1_120, s2_130] }];
+  const prof14 = api.recentProfile('Maastaveto', '2026-12-14');
+  const a130 = api.analyzeSet(s2_130.reps, 'Maastaveto', 130, { profile: prof14, dateStr: '2026-12-14' });
+  assert.ok(a130.rirEnd >= 5, `3x130 kg (0.336 m/s) must have RIR >= 5, got ${a130.rirEnd}`);
+  assert.ok(a130.e1RM > 165, `3x130 kg e1RM must not collapse to 154 kg, got ${a130.e1RM}`);
+  assert.equal(a130.perRep[2].quality, 'good');
+
+  const pAfter130 = api.computeDailyPlan('Maastaveto', '2026-12-14');
+  assert.equal(pAfter130.stage, 'plan', '3x130 kg must unlock daily working sets');
+  assert.equal(pAfter130.ref.set.weightKg, 130);
+  assert.equal(pAfter130.doneSets, 0, '3x130 kg (RIR 5) anchor must not count as consumed working set');
+  assert.equal(pAfter130.rirMin, 2, 'Deadlift working sets must target RIR 2-3');
+
+  // Sets 3 & 4 (150 kg x 3 & 150 kg x 2): RIR = 2 on both
+  const a150_3 = api.analyzeSet(s3_150.reps, 'Maastaveto', 150, { profile: prof14, dateStr: '2026-12-14' });
+  const a150_2 = api.analyzeSet(s4_150.reps, 'Maastaveto', 150, { profile: prof14, dateStr: '2026-12-14' });
+  assert.equal(a150_3.rirEnd, 2, '3x150 kg (0.256 m/s) must remain RIR 2');
+  assert.equal(a150_2.driftCount, 1, '2x150 kg rep 2 (70.9 cm) must be flagged as drift');
+  assert.equal(a150_2.rirEnd, 2, '2x150 kg (0.301 + drift) must remain RIR 2');
+
+  // 34c: Deadlift weekly progression (prev: 3x4x130 kg, RIR 2-3 target)
+  const prev3x4x130 = {
+    date: '2026-12-07',
+    sets: [
+      { exercise: 'Maastaveto', weightKg: 130, targetReps: 4, reps: [makeRep(0.46, 42), makeRep(0.42, 42), makeRep(0.38, 42), makeRep(0.34, 42)] },
+      { exercise: 'Maastaveto', weightKg: 130, targetReps: 4, reps: [makeRep(0.45, 42), makeRep(0.41, 42), makeRep(0.37, 42), makeRep(0.33, 42)] },
+      { exercise: 'Maastaveto', weightKg: 130, targetReps: 4, reps: [makeRep(0.44, 42), makeRep(0.40, 42), makeRep(0.36, 42), makeRep(0.32, 42)] }
+    ]
+  };
+
+  // Normal / heavy day (anchor 130 @ 0.44 -> readiness ~ -0.5%): +1 set -> 4x4x130, alt: 3x4x135
+  api.workouts = [prev3x4x130, { date: '2026-12-14', sets: [{ exercise: 'Maastaveto', weightKg: 130, targetReps: 3, reps: [makeRep(0.44, 42), makeRep(0.41, 42), makeRep(0.37, 42)] }] }];
+  const pNorm = api.computeDailyPlan('Maastaveto', '2026-12-14');
+  assert.equal(pNorm.sets, 4, 'Normal/heavy day must prescribe +1 set (4x4x130)');
+  assert.equal(pNorm.reps, 4);
+  assert.equal(pNorm.load, 130);
+  assert.deepEqual({ ...pNorm.alt }, { kind: 'load', load: 135, reps: 4, sets: 3 });
+
+  // Good day (anchor 130 @ 0.51 -> readiness +3.1%): +5 kg load -> 3x4x135, alt: 4x4x130
+  api.workouts = [prev3x4x130, { date: '2026-12-14', sets: [{ exercise: 'Maastaveto', weightKg: 130, targetReps: 3, reps: [makeRep(0.51, 42), makeRep(0.47, 42), makeRep(0.43, 42)] }] }];
+  const pGood = api.computeDailyPlan('Maastaveto', '2026-12-14');
+  assert.equal(pGood.sets, 3, 'Good day must prescribe load progression (3x4x135)');
+  assert.equal(pGood.reps, 4);
+  assert.equal(pGood.load, 135);
+  assert.deepEqual({ ...pGood.alt }, { kind: 'sets', load: 130, reps: 4, sets: 4 });
+  assert.ok(api.planAltHTML(pGood).includes('sarjaprogressio'), 'Alt HTML must label set progression');
+
+  // Very heavy day (anchor 130 @ 0.28 -> readiness <= -5%): must NOT force 4x4x130 or 3x4x135
+  api.workouts = [prev3x4x130, { date: '2026-12-14', sets: [{ exercise: 'Maastaveto', weightKg: 130, targetReps: 3, reps: [makeRep(0.28, 42), makeRep(0.25, 42)] }] }];
+  const pVeryHeavy = api.computeDailyPlan('Maastaveto', '2026-12-14');
+  assert.ok(pVeryHeavy.readiness <= -5, `Expected readiness <= -5%, got ${pVeryHeavy.readiness}`);
+  assert.equal(pVeryHeavy.progression, null, 'Very heavy day must not force weekly progression');
+  assert.ok(pVeryHeavy.load <= 130, `Very heavy day load must not exceed 130 kg, got ${pVeryHeavy.load}`);
 });
 
 let failed = 0;
