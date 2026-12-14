@@ -1110,8 +1110,8 @@
     }
     function repVel(rep) {
       if (!rep) return 0;
-      const mv = Number(rep.meanVel) || 0;
-      const mpv = Number(rep.mpv) || 0;
+      const mv = Number(rep.meanVelocity ?? rep.meanVel) || 0;
+      const mpv = Number(rep.propulsiveVelocity ?? rep.mpv) || 0;
       return (vbtSettings.velocityMetric === 'mpv' && mpv > 0) ? mpv : mv;
     }
     function vbtMedian(arr) {
@@ -1319,7 +1319,9 @@
       const vlMax = valid.reduce((m, p) => (p.vl !== null && p.vl > m ? p.vl : m), 0);
       const vCutoff = vBest ? vBest * (1 - cutoffPct / 100) : null;
       const rirEnd = lastValid ? lastValid.rir : null;
-      const completedCount = valid.length || n;
+      const completedCount = (Number(opts.repCountOverride) > 0)
+        ? Math.round(Number(opts.repCountOverride))
+        : (valid.length || n);
 
       const epley1RM = calcEpley1RM(wt, completedCount);
       const epleyRir = (wt > 0 && valid.length > 0) ? calcRef1RM(wt, completedCount + (rirEnd || 0)) : null;
@@ -1462,8 +1464,13 @@
           const ex = String(s.exercise || '').trim();
           const wt = Number(s.weightKg) || 0;
           const reps = Array.isArray(s.reps) ? s.reps : [];
-          const analysis = analyzeSetVbt(reps, ex, wt, { dayMaxWeight: maxByEx.get(ex) || 0 });
-          const repCount = analysis.valid.length || reps.length;
+          const analysis = analyzeSetVbt(reps, ex, wt, {
+            dayMaxWeight: maxByEx.get(ex) || 0,
+            repCountOverride: s.repCountOverride
+          });
+          const repCount = (Number(s.repCountOverride) > 0)
+            ? Math.round(Number(s.repCountOverride))
+            : (analysis.valid.length || reps.length);
           return {
             ...s,
             exercise: ex,
@@ -2390,10 +2397,14 @@
     function generateDemoWorkouts() {
       const today = parseIsoDateUTC(todayISO());
       const shift = (daysAgo) => toIsoDateUTC(new Date(today.getTime() - daysAgo * 86400000));
-      const makeReps = (v0, drop, n, rom) => Array.from({ length: n }, (_, i) => ({
-        meanVel: Number(Math.max(0.14, v0 - i * drop).toFixed(3)),
-        rangeOfMotionCm: rom
-      }));
+      const makeReps = (v0, drop, n, rom) => Array.from({ length: n }, (_, i) => {
+        const mv = Number(Math.max(0.14, v0 - i * drop).toFixed(3));
+        return {
+          meanVelocity: mv,
+          propulsiveVelocity: Number((mv * 1.04).toFixed(3)),
+          rangeOfMotionCm: rom
+        };
+      });
       const out = [];
       const dlDays = [63, 56, 48, 41, 35, 27, 20, 13, 6];
       dlDays.forEach((d, idx) => {
