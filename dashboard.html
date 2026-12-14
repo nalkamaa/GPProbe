@@ -1,0 +1,2685 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <meta http-equiv="Expires" content="0" />
+  <title>Gpath Dashboard – Treenianalytiikka &amp; trendit</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --bg-elev: #162033;
+      --card: #1e293b;
+      --card-alt: #283548;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --subtle: #64748b;
+      --accent: #3b82f6;
+      --accent-soft: rgba(59, 130, 246, 0.16);
+      --accent-hover: #2563eb;
+      --green: #22c55e;
+      --green-soft: rgba(34, 197, 94, 0.15);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.15);
+      --red: #ef4444;
+      --red-soft: rgba(239, 68, 68, 0.15);
+      --pink: #ec4899;
+      --purple: #a855f7;
+      --cyan: #06b6d4;
+      --border: #334155;
+      --radius: 14px;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Rounded", "Segoe UI", Roboto, sans-serif;
+      min-height: 100vh;
+    }
+    a { color: inherit; text-decoration: none; }
+    button, input, select { font: inherit; color: inherit; }
+
+    /* Header */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(15, 23, 42, 0.92);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 12px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .brand-mark {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, var(--accent), var(--pink));
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 16px;
+      color: #fff;
+      flex-shrink: 0;
+    }
+    .brand-title {
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .brand-sub {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--card);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--subtle);
+    }
+    .status-dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .status-dot.busy { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+    .status-dot.err { background: var(--red); box-shadow: 0 0 8px var(--red); }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, transform 0.08s;
+      white-space: nowrap;
+    }
+    .btn:hover { background: var(--card-alt); border-color: #475569; }
+    .btn:active { transform: translateY(1px); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .btn.primary:hover { background: var(--accent-hover); }
+    .btn.ghost { background: transparent; }
+    .btn.small { padding: 5px 9px; font-size: 12px; border-radius: 8px; }
+
+    /* Main container */
+    .container {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 18px 20px 60px;
+    }
+    .hidden { display: none !important; }
+
+    /* Auth screen */
+    .auth-wrap {
+      max-width: 440px;
+      margin: 48px auto;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 26px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+    }
+    .auth-wrap h1 { margin: 0 0 6px; font-size: 20px; }
+    .auth-wrap p { margin: 0 0 18px; font-size: 13px; color: var(--muted); line-height: 1.5; }
+    .field { margin-bottom: 12px; }
+    .field label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 5px; }
+    .field input, .filter-bar select, .filter-bar input[type="date"], .filter-bar input[type="search"] {
+      width: 100%;
+      padding: 9px 11px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13px;
+    }
+    .field input:focus, .filter-bar select:focus, .filter-bar input:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+    .msg-box {
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 12px;
+      margin-bottom: 12px;
+      line-height: 1.45;
+    }
+    .msg-box.err { background: var(--red-soft); border: 1px solid rgba(239, 68, 68, 0.35); color: #fecaca; }
+    .msg-box.info { background: var(--accent-soft); border: 1px solid rgba(59, 130, 246, 0.35); color: #bfdbfe; }
+    .msg-box.ok { background: var(--green-soft); border: 1px solid rgba(34, 197, 94, 0.35); color: #bbf7d0; }
+
+    /* Filter bar */
+    .filter-bar {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      margin-bottom: 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      gap: 12px;
+    }
+    .filter-group {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      min-width: 150px;
+    }
+    .filter-group.grow { flex: 1 1 200px; }
+    .filter-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+    .range-pills {
+      display: inline-flex;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 3px;
+      gap: 2px;
+      flex-wrap: wrap;
+    }
+    .range-pill {
+      padding: 5px 10px;
+      border-radius: 7px;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .range-pill.active {
+      background: var(--accent);
+      color: #fff;
+    }
+    .toggle-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 8px 11px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      user-select: none;
+    }
+    .toggle-chip input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
+
+    /* KPI Row */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .kpi-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+    .kpi-label { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi-value { font-size: 26px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.15; }
+    .kpi-sub { font-size: 12px; color: var(--muted); line-height: 1.35; }
+    .delta-up { color: var(--green); font-weight: 700; }
+    .delta-down { color: var(--red); font-weight: 700; }
+    .delta-flat { color: var(--amber); font-weight: 700; }
+
+    /* Cards & Grid */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+    .grid-12 {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+    .col-7 { grid-column: span 7; }
+    .col-5 { grid-column: span 5; }
+    .col-8 { grid-column: span 8; }
+    .col-4 { grid-column: span 4; }
+    .col-12 { grid-column: span 12; }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px 18px;
+      min-width: 0;
+    }
+    .card-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .card-title { font-size: 15px; font-weight: 700; margin: 0; }
+    .card-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .legend {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .legend-item { display: inline-flex; align-items: center; gap: 5px; }
+    .swatch { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+    .swatch.line { height: 3px; width: 14px; border-radius: 2px; }
+    .swatch.dot { border-radius: 50%; }
+
+    /* Cycle cards */
+    .cycle-cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .cycle-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 13px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .cycle-card:hover { border-color: var(--accent); background: #1c2a42; }
+    .cycle-card.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+    .cycle-card-name { font-size: 13px; font-weight: 700; margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cycle-card-main { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+    .cycle-big { font-size: 22px; font-weight: 800; }
+    .cycle-meta { font-size: 11px; color: var(--muted); margin-top: 4px; display: flex; justify-content: space-between; gap: 6px; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .badge.green { background: var(--green-soft); color: #86efac; }
+    .badge.amber { background: var(--amber-soft); color: #fcd34d; }
+    .badge.red { background: var(--red-soft); color: #fca5a5; }
+    .badge.blue { background: var(--accent-soft); color: #93c5fd; }
+    .badge.muted { background: rgba(148, 163, 184, 0.15); color: var(--muted); }
+
+    /* Workout table & drilldown */
+    .table-wrap { overflow-x: auto; max-height: 520px; overflow-y: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td {
+      padding: 9px 10px;
+      text-align: left;
+      border-bottom: 1px solid rgba(51, 65, 85, 0.65);
+      white-space: nowrap;
+    }
+    th {
+      position: sticky;
+      top: 0;
+      background: var(--card);
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      z-index: 2;
+    }
+    tr.clickable { cursor: pointer; transition: background 0.12s; }
+    tr.clickable:hover { background: rgba(59, 130, 246, 0.10); }
+    tr.selected { background: rgba(59, 130, 246, 0.20) !important; }
+    .num { text-align: right; font-variant-numeric: tabular-nums; }
+
+    /* Drilldown sets */
+    .set-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 13px 14px;
+      margin-bottom: 12px;
+    }
+    .set-card.warmup { opacity: 0.8; border-style: dashed; }
+    .set-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .set-title { font-size: 14px; font-weight: 700; }
+    .vbt-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .vbt-kpi {
+      background: var(--bg);
+      border: 1px solid rgba(51, 65, 85, 0.7);
+      border-radius: 9px;
+      padding: 7px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .vbt-kpi-l { font-size: 10px; color: var(--muted); }
+    .vbt-kpi-v { font-size: 15px; font-weight: 800; }
+    .vbt-kpi-s { font-size: 10px; color: var(--muted); }
+    .green { color: var(--green); }
+    .amber { color: var(--amber); }
+    .red { color: var(--red); }
+
+    .svg-box { width: 100%; position: relative; }
+    .svg-box svg { display: block; width: 100%; height: auto; }
+    .svg-hit { cursor: pointer; }
+    .empty-state {
+      padding: 28px 16px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+      background: rgba(15, 23, 42, 0.45);
+      border: 1px dashed var(--border);
+      border-radius: 12px;
+    }
+
+    /* Floating tooltip */
+    #chartTooltip {
+      position: fixed;
+      z-index: 100;
+      pointer-events: none;
+      background: rgba(15, 23, 42, 0.96);
+      border: 1px solid #475569;
+      border-radius: 10px;
+      padding: 9px 11px;
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--text);
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+      max-width: 280px;
+      display: none;
+    }
+    #chartTooltip .tt-title { font-weight: 700; margin-bottom: 4px; color: #fff; }
+    #chartTooltip .tt-row { display: flex; justify-content: space-between; gap: 14px; }
+    #chartTooltip .tt-k { color: var(--muted); }
+    #chartTooltip .tt-v { font-weight: 700; font-variant-numeric: tabular-nums; }
+
+    .trace-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 8px;
+    }
+
+    .ana-table { width: 100%; border-collapse: collapse; font-size: 11px; margin-top: 6px; }
+    .ana-table th, .ana-table td { padding: 5px 6px; text-align: center; border-bottom: 1px solid rgba(51, 65, 85, 0.6); }
+
+    /* Responsive */
+    @media (max-width: 1160px) {
+      .kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .grid-2 { grid-template-columns: 1fr; }
+      .col-7, .col-5, .col-8, .col-4 { grid-column: span 12; }
+    }
+    @media (max-width: 720px) {
+      .container { padding: 12px 12px 48px; }
+      .topbar-inner { padding: 10px 12px; }
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .vbt-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .trace-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark">G</div>
+        <div>
+          <div class="brand-title">Gpath Dashboard</div>
+          <div class="brand-sub" id="brandSub">Viikkotrendit · Laskennallinen 1RM · Treenisykli · VBT</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <div class="status-pill" id="dataStatusPill">
+          <span class="status-dot" id="dataStatusDot"></span>
+          <span id="dataStatusText">Ei ladattu</span>
+        </div>
+        <button type="button" class="btn small" id="refreshBtn" title="Hae uusimmat tiedot Firestoresta">↻ Päivitä</button>
+        <button type="button" class="btn small" id="exportCsvBtn" title="Vie suodatettu data CSV-tiedostoksi">⬇ Vie CSV</button>
+        <button type="button" class="btn small ghost hidden" id="signOutBtn">Kirjaudu ulos</button>
+        <a class="btn small primary" href="index.html" title="Palaa Gpath Lite -mittaussovellukseen">← Gpath Lite</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- AUTH VIEW -->
+    <section id="authSection" class="auth-wrap hidden">
+      <h1>Kirjaudu Gpath-tietokantaan</h1>
+      <p>Dashboard lukee treenit suoraan Firebase Firestore -tietokannastasi (vain-luku). Jos olet jo kirjautunut Gpath Litessä samalla selaimella, istunto tunnistetaan automaattisesti.</p>
+      <div id="authMsg" class="msg-box hidden"></div>
+      <form id="loginForm">
+        <div class="field">
+          <label for="loginEmail">Sähköposti</label>
+          <input type="email" id="loginEmail" autocomplete="username" required placeholder="oma@sahkoposti.fi" />
+        </div>
+        <div class="field">
+          <label for="loginPassword">Salasana</label>
+          <input type="password" id="loginPassword" autocomplete="current-password" required placeholder="••••••••" />
+        </div>
+        <button type="submit" class="btn primary" id="loginSubmitBtn" style="width:100%; justify-content:center; padding:10px;">Kirjaudu ja hae treenit</button>
+      </form>
+      <div style="display:flex; gap:8px; margin-top:12px; flex-wrap:wrap;">
+        <button type="button" class="btn small hidden" id="loadLocalBtn" style="flex:1; justify-content:center;">Avaa paikallinen data</button>
+        <button type="button" class="btn small ghost" id="loadDemoBtn" style="flex:1; justify-content:center;">Kokeile esimerkkidatalla</button>
+      </div>
+      <details style="margin-top:14px; font-size:12px; color:var(--muted);">
+        <summary style="cursor:pointer; font-weight:600;">Firebase-projektiasetukset (valinnainen yliajo)</summary>
+        <div style="margin-top:10px;">
+          <div class="field">
+            <label for="cfgProjectId">Project ID</label>
+            <input type="text" id="cfgProjectId" placeholder="gpath-lite" />
+          </div>
+          <div class="field">
+            <label for="cfgApiKey">Web API Key</label>
+            <input type="text" id="cfgApiKey" placeholder="AIza..." />
+          </div>
+          <button type="button" class="btn small" id="saveCfgBtn">Tallenna projekti</button>
+        </div>
+      </details>
+    </section>
+
+    <!-- DASHBOARD CONTENT -->
+    <section id="dashboardSection" class="hidden">
+      <div id="bannerMsg" class="msg-box hidden"></div>
+
+      <!-- FILTER BAR -->
+      <div class="filter-bar">
+        <div class="filter-group" style="min-width:210px;">
+          <span class="filter-label">Liike</span>
+          <select id="exerciseFilter" aria-label="Suodata liike"></select>
+        </div>
+        <div class="filter-group">
+          <span class="filter-label">Aikajänne</span>
+          <div class="range-pills" id="rangePills">
+            <button type="button" class="range-pill" data-range="4w">4 vk</button>
+            <button type="button" class="range-pill" data-range="8w">8 vk</button>
+            <button type="button" class="range-pill active" data-range="12w">12 vk</button>
+            <button type="button" class="range-pill" data-range="6m">6 kk</button>
+            <button type="button" class="range-pill" data-range="1y">1 v</button>
+            <button type="button" class="range-pill" data-range="all">Kaikki</button>
+          </div>
+        </div>
+        <div class="filter-group" style="min-width:130px;">
+          <span class="filter-label">Alkupäivä</span>
+          <input type="date" id="dateFromInput" />
+        </div>
+        <div class="filter-group" style="min-width:130px;">
+          <span class="filter-label">Loppupäivä</span>
+          <input type="date" id="dateToInput" />
+        </div>
+        <div class="filter-group" style="min-width:150px;">
+          <span class="filter-label">1RM-laskenta</span>
+          <select id="e1rmModeSelect" aria-label="1RM-laskentatapa">
+            <option value="hybrid">VBT + Epley (oletus)</option>
+            <option value="vbt">Vain VBT-e1RM</option>
+            <option value="epley">Vain Epley-1RM</option>
+          </select>
+        </div>
+        <div class="filter-group" style="min-width:auto;">
+          <span class="filter-label">Sarjasuodatus</span>
+          <label class="toggle-chip">
+            <input type="checkbox" id="workSetsOnlyChk" checked />
+            <span>Vain työsarjat</span>
+          </label>
+        </div>
+        <div class="filter-group grow">
+          <span class="filter-label">Haku (liike tai päivä)</span>
+          <input type="search" id="searchInput" placeholder="esim. Maastaveto tai 2026-12..." />
+        </div>
+      </div>
+
+      <!-- KPI ROW -->
+      <div class="kpi-grid" id="kpiGrid"></div>
+
+      <!-- WEEKLY TRENDS ROW -->
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Viikkotason volyymi: tonnaasi &amp; toistot</h2>
+              <div class="card-sub" id="weeklyVolSub">Työsarjoissa nostettu kokonaiskuorma (kg) ja toistomäärä ISO-viikoittain · klikkaa viikkoa</div>
+            </div>
+            <div class="legend">
+              <span class="legend-item"><span class="swatch" style="background:var(--accent)"></span>Tonnaasi (kg)</span>
+              <span class="legend-item"><span class="swatch line" style="background:var(--green)"></span>Toistot (kpl)</span>
+            </div>
+          </div>
+          <div class="svg-box" id="weeklyVolumeChart"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Viikkotason voima: laskennallinen 1RM &amp; kuormat</h2>
+              <div class="card-sub" id="weeklyStrengthSub">Laskennallinen max 1, raskain työsarja ja keskimääräinen työsarjakuorma (kg)</div>
+            </div>
+            <div class="legend">
+              <span class="legend-item"><span class="swatch line" style="background:var(--pink)"></span>e1RM (kg)</span>
+              <span class="legend-item"><span class="swatch line" style="background:var(--accent)"></span>Raskain kuorma</span>
+              <span class="legend-item"><span class="swatch line" style="background:var(--amber)"></span>Keskikuorma</span>
+            </div>
+          </div>
+          <div class="svg-box" id="weeklyStrengthChart"></div>
+        </div>
+      </div>
+
+      <!-- TRAINING CYCLE & LV PROFILE ROW -->
+      <div class="grid-12">
+        <div class="card col-7">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Treenisykli (päiviä treenien välissä)</h2>
+              <div class="card-sub" id="cycleSub">Kahden perättäisen saman liikkeen treenin välinen päivämääräero · klikkaa korttia tai pylvästä</div>
+            </div>
+            <label class="toggle-chip" style="padding:5px 9px; font-size:11px;">
+              <input type="checkbox" id="cycleIncludeWarmupChk" />
+              <span>Sisällytä lämmittelypäivät</span>
+            </label>
+          </div>
+          <div class="cycle-cards" id="cycleCards"></div>
+          <div class="svg-box" id="cycleChart"></div>
+        </div>
+
+        <div class="card col-5">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title" id="lvCardTitle">Kuorma–nopeusprofiili (L–V)</h2>
+              <div class="card-sub" id="lvCardSub">Valitse yksittäinen liike nähdäksesi VBT kuorma–nopeusregression</div>
+            </div>
+          </div>
+          <div class="svg-box" id="lvProfileChart"></div>
+          <div id="lvProfileMeta" style="margin-top:10px; font-size:12px; color:var(--muted);"></div>
+        </div>
+      </div>
+
+      <!-- WORKOUTS LIST + DRILLDOWN -->
+      <div class="grid-12">
+        <div class="card col-5">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Treenipäivät</h2>
+              <div class="card-sub" id="workoutsTableSub">Klikkaa treenipäivää avataksesi sarjakohtaiset VBT-graafit</div>
+            </div>
+            <button type="button" class="btn small ghost hidden" id="clearWeekFilterBtn">Poista viikkosuodatin ✕</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Päivä</th>
+                  <th>Vko</th>
+                  <th>Liikkeet</th>
+                  <th class="num">Sarjat</th>
+                  <th class="num">Toistot</th>
+                  <th class="num">Tonnaasi</th>
+                  <th class="num">e1RM</th>
+                </tr>
+              </thead>
+              <tbody id="workoutsTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card col-7">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title" id="drilldownTitle">Treenipäivän erittely</h2>
+              <div class="card-sub" id="drilldownSub">Valitse treenipäivä vasemmalta nähdäksesi sarjat, toistokäyrät ja raakadatan</div>
+            </div>
+          </div>
+          <div id="drilldownBody">
+            <div class="empty-state">Valitse treenipäivä listasta tai klikkaa kaavion pistettä.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="chartTooltip"></div>
+
+  <script>
+    // =========================================================================
+    // Gpath Dashboard (Read-only Firebase Firestore + VBT/Epley Analytics)
+    // =========================================================================
+    const KEY_CLOUD_AUTH = 'gpath_cloud_auth_v1';
+    const KEY_CLOUD_CONFIG_OVERRIDE = 'gpath_cloud_config_v1';
+    const KEY_WORKOUTS_LOCAL = 'gpath_workouts_v1';
+    const KEY_VBT_SETTINGS_LOCAL = 'gpath_vbt_settings_v1';
+
+    const FIREBASE_CONFIG = {
+      apiKey: 'AIzaSyAB5h1KZAniiHqTtOsxHzuKsVYJH2P6Wbg',
+      projectId: 'gpath-lite'
+    };
+
+    const VBT_GOALS = {
+      peaking: { key: 'peaking', short: 'Piikkaus', pctRange: [85, 95], vl: { squat: 10, bench: 10, deadlift: 5, generic: 10 } },
+      maxStrength: { key: 'maxStrength', short: 'Maksimivoima', pctRange: [78, 86], vl: { squat: 15, bench: 18, deadlift: 15, generic: 15 } },
+      baseStrength: { key: 'baseStrength', short: 'Perusvoima', pctRange: [70, 80], vl: { squat: 20, bench: 20, deadlift: 20, generic: 20 } }
+    };
+
+    const LIFT_ANALYSIS = {
+      squat: {
+        id: 'squat', name: 'Jalkakyykky', mvt: 0.25, mvtFloor: 0.15, repCost: 0.055, minRomCm: 35, redVl: 25,
+        lv: [[50, 0.825], [60, 0.745], [70, 0.665], [75, 0.625], [80, 0.560], [85, 0.490], [90, 0.395], [95, 0.320], [100, 0.250]]
+      },
+      bench: {
+        id: 'bench', name: 'Penkkipunnerrus', mvt: 0.20, mvtFloor: 0.14, repCost: 0.060, minRomCm: 20, redVl: 28,
+        lv: [[50, 0.680], [60, 0.580], [70, 0.500], [75, 0.470], [80, 0.430], [85, 0.380], [90, 0.310], [95, 0.250], [100, 0.200]]
+      },
+      deadlift: {
+        id: 'deadlift', name: 'Maastaveto', mvt: 0.155, mvtFloor: 0.08, repCost: 0.038, minRomCm: 25, redVl: 25,
+        lv: [[60, 0.660], [70, 0.535], [75, 0.465], [80, 0.405], [85, 0.335], [90, 0.275], [95, 0.220], [100, 0.155]]
+      }
+    };
+    const DEFAULT_REF_MAX = {
+      squat: { weight: 140, reps: 5 },
+      bench: { weight: 105, reps: 5 },
+      deadlift: { weight: 170, reps: 1 }
+    };
+    const TRACE_LIFT_RULES = {
+      squat: { dxMax: 6.0, templMax: 3.0 },
+      bench: { dxMax: null, templMax: 3.0 },
+      deadlift: { dxMax: 3.5, templMax: 3.0 }
+    };
+    const TILT_WARN_DEG = 4.0;
+    const Q_COLORS = { good: '#22c55e', warn: '#f59e0b', bad: '#ef4444', suspect: '#64748b' };
+
+    // --- State ---
+    let cloudAuth = null;
+    let cloudConfigOverride = { apiKey: '', projectId: '' };
+    let workouts = [];
+    let vbtSettings = { goal: 'maxStrength', velocityMetric: 'mv', mvtOverride: {}, refMax: { ...DEFAULT_REF_MAX } };
+    let dataSource = 'none'; // 'firestore' | 'local' | 'demo' | 'none'
+
+    const filters = {
+      exercise: '__ALL__',
+      range: '12w',
+      dateFrom: '',
+      dateTo: '',
+      workSetsOnly: true,
+      e1rmMode: 'hybrid', // 'hybrid' | 'vbt' | 'epley'
+      search: '',
+      cycleIncludeWarmup: false,
+      selectedWeek: null,
+      selectedDate: null
+    };
+
+    // --- Storage Helpers ---
+    function loadJSON(key, fallback) {
+      try {
+        const raw = localStorage.getItem(key);
+        return raw ? JSON.parse(raw) : fallback;
+      } catch (_) {
+        return fallback;
+      }
+    }
+    function saveJSON(key, val) {
+      try {
+        if (val === null || val === undefined) localStorage.removeItem(key);
+        else localStorage.setItem(key, JSON.stringify(val));
+      } catch (_) {}
+    }
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+    function fmtNum(n, dec = 0) {
+      if (n === null || n === undefined || !Number.isFinite(n)) return '--';
+      return n.toLocaleString('fi-FI', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+    }
+    function fmtV(v) {
+      return (v === null || v === undefined || !Number.isFinite(v)) ? '--' : v.toFixed(2);
+    }
+    function fmtDateFi(dateStr) {
+      if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return String(dateStr || '');
+      const [y, m, d] = dateStr.split('-');
+      return `${Number(d)}.${Number(m)}.${y}`;
+    }
+    function fmtDateShort(dateStr) {
+      if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return String(dateStr || '');
+      const [, m, d] = dateStr.split('-');
+      return `${Number(d)}.${Number(m)}.`;
+    }
+    function parseIsoDateUTC(dateStr) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr || ''))) return null;
+      const [y, m, d] = dateStr.split('-').map(Number);
+      return new Date(Date.UTC(y, m - 1, d));
+    }
+    function toIsoDateUTC(dt) {
+      const y = dt.getUTCFullYear();
+      const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+      const d = String(dt.getUTCDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+    function diffDaysISO(d1, d2) {
+      const t1 = parseIsoDateUTC(d1);
+      const t2 = parseIsoDateUTC(d2);
+      if (!t1 || !t2) return null;
+      return Math.round((t2.getTime() - t1.getTime()) / 86400000);
+    }
+    function todayISO() {
+      const now = new Date();
+      const y = now.getFullYear();
+      const m = String(now.getMonth() + 1).padStart(2, '0');
+      const d = String(now.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+
+    // ISO 8601 week key: YYYY-Www + Monday/Sunday dates
+    function getIsoWeekInfo(dateStr) {
+      const dt = parseIsoDateUTC(dateStr);
+      if (!dt) return null;
+      const dayNum = dt.getUTCDay() || 7; // Mon=1..Sun=7
+      const thursday = new Date(dt.getTime());
+      thursday.setUTCDate(dt.getUTCDate() + 4 - dayNum);
+      const yearStart = new Date(Date.UTC(thursday.getUTCFullYear(), 0, 1));
+      const weekNo = Math.ceil((((thursday - yearStart) / 86400000) + 1) / 7);
+      const monday = new Date(dt.getTime());
+      monday.setUTCDate(dt.getUTCDate() - (dayNum - 1));
+      const sunday = new Date(monday.getTime());
+      sunday.setUTCDate(monday.getUTCDate() + 6);
+      const isoYear = thursday.getUTCFullYear();
+      const key = `${isoYear}-W${String(weekNo).padStart(2, '0')}`;
+      return {
+        key,
+        year: isoYear,
+        week: weekNo,
+        label: `V${weekNo}`,
+        monday: toIsoDateUTC(monday),
+        sunday: toIsoDateUTC(sunday)
+      };
+    }
+
+    function enumerateIsoWeeks(startDateStr, endDateStr) {
+      const startInfo = getIsoWeekInfo(startDateStr);
+      const endInfo = getIsoWeekInfo(endDateStr);
+      if (!startInfo || !endInfo) return [];
+      const cur = parseIsoDateUTC(startInfo.monday);
+      const end = parseIsoDateUTC(endInfo.monday);
+      const out = [];
+      let guard = 0;
+      while (cur <= end && guard < 260) {
+        out.push(getIsoWeekInfo(toIsoDateUTC(cur)));
+        cur.setUTCDate(cur.getUTCDate() + 7);
+        guard++;
+      }
+      return out;
+    }
+
+    // =========================================================================
+    // Firebase Auth & Read-only Firestore REST Client
+    // =========================================================================
+    function getFirebaseConfig() {
+      const apiKey = (cloudConfigOverride.apiKey || FIREBASE_CONFIG.apiKey || '').trim();
+      const projectId = (cloudConfigOverride.projectId || FIREBASE_CONFIG.projectId || '').trim();
+      return { apiKey, projectId, configured: !!(apiKey && projectId) };
+    }
+
+    function translateFirebaseError(code) {
+      const c = String(code || '').toUpperCase();
+      if (c.includes('INVALID_LOGIN_CREDENTIALS') || c.includes('INVALID_PASSWORD') || c.includes('EMAIL_NOT_FOUND')) {
+        return 'Väärä sähköposti tai salasana.';
+      }
+      if (c.includes('INVALID_EMAIL')) return 'Virheellinen sähköpostiosoite.';
+      if (c.includes('USER_DISABLED')) return 'Käyttäjätili on poistettu käytöstä.';
+      if (c.includes('TOO_MANY_ATTEMPTS')) return 'Liian monta yritystä, odota hetki.';
+      if (c.includes('PERMISSION_DENIED') || c.includes('403')) return 'Ei käyttöoikeutta (tarkista Firestore Security Rules).';
+      if (c.includes('API_KEY_INVALID')) return 'Virheellinen Firebase API-avain.';
+      if (c.includes('INVALID_REFRESH_TOKEN') || c.includes('TOKEN_EXPIRED')) return 'Istunto vanheni — kirjaudu uudelleen.';
+      return code || 'Tuntematon pilvivirhe';
+    }
+
+    function unflattenPairs(flat) {
+      if (!Array.isArray(flat)) return [];
+      const out = [];
+      for (let i = 0; i + 1 < flat.length; i += 2) {
+        out.push([Number(flat[i]), Number(flat[i + 1])]);
+      }
+      return out;
+    }
+
+    function decodeSetFromCloud(s) {
+      if (!s || typeof s !== 'object') return s;
+      const copy = { ...s };
+      if (Array.isArray(copy.reps)) {
+        copy.reps = copy.reps.map((r) => {
+          if (r && r.trace && typeof r.trace === 'object') {
+            const tr = { ...r.trace };
+            if (Array.isArray(tr.pathFlat)) {
+              tr.path = unflattenPairs(tr.pathFlat);
+              delete tr.pathFlat;
+            }
+            if (Array.isArray(tr.curveFlat)) {
+              tr.curve = unflattenPairs(tr.curveFlat);
+              delete tr.curveFlat;
+            }
+            return { ...r, trace: tr };
+          }
+          return r;
+        });
+      }
+      return copy;
+    }
+
+    function fromFirestoreValue(fv) {
+      if (!fv || typeof fv !== 'object') return null;
+      if ('nullValue' in fv) return null;
+      if ('booleanValue' in fv) return !!fv.booleanValue;
+      if ('integerValue' in fv) return Number(fv.integerValue);
+      if ('doubleValue' in fv) return Number(fv.doubleValue);
+      if ('stringValue' in fv) return String(fv.stringValue);
+      if ('arrayValue' in fv) {
+        const vals = (fv.arrayValue && Array.isArray(fv.arrayValue.values)) ? fv.arrayValue.values : [];
+        return vals.map((item) => {
+          const decoded = fromFirestoreValue(item);
+          if (decoded && typeof decoded === 'object' && !Array.isArray(decoded) && '__arr' in decoded && Object.keys(decoded).length === 1) {
+            return decoded.__arr;
+          }
+          return decoded;
+        });
+      }
+      if ('mapValue' in fv) {
+        return fromFirestoreFields((fv.mapValue && fv.mapValue.fields) || {});
+      }
+      return null;
+    }
+
+    function fromFirestoreFields(fields) {
+      const out = {};
+      if (!fields || typeof fields !== 'object') return out;
+      for (const [k, fv] of Object.entries(fields)) {
+        out[k] = fromFirestoreValue(fv);
+      }
+      return out;
+    }
+
+    function parseRemoteWorkoutDoc(doc) {
+      if (!doc || !doc.fields) return null;
+      const obj = fromFirestoreFields(doc.fields);
+      const nameDate = typeof doc.name === 'string' ? doc.name.split('/').pop() : '';
+      const dateStr = (typeof obj.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(obj.date)) ? obj.date : nameDate;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
+      const del = (obj.deletedSets && typeof obj.deletedSets === 'object' && !Array.isArray(obj.deletedSets)) ? obj.deletedSets : {};
+      const rawSets = Array.isArray(obj.sets) ? obj.sets.map(decodeSetFromCloud) : [];
+      const activeSets = rawSets.filter((s) => s && !(s.id && del[s.id]));
+      return {
+        date: dateStr,
+        updatedAt: Number(obj.updatedAt) || 0,
+        sets: activeSets
+      };
+    }
+
+    async function cloudSignIn(email, password) {
+      const cfg = getFirebaseConfig();
+      if (!cfg.configured) throw new Error('Firebase apiKey ja projectId puuttuvat.');
+      const em = String(email || '').trim();
+      const pw = String(password || '');
+      if (!em || !pw) throw new Error('Syötä sähköposti ja salasana.');
+      const url = `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(cfg.apiKey)}`;
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: em, password: pw, returnSecureToken: true })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const msg = (data && data.error && data.error.message) || `HTTP ${resp.status}`;
+        throw new Error(translateFirebaseError(msg));
+      }
+      const expiresSec = Math.max(60, Number(data.expiresIn) || 3600);
+      cloudAuth = {
+        uid: data.localId,
+        email: data.email || em,
+        idToken: data.idToken,
+        refreshToken: data.refreshToken,
+        expiresAt: Date.now() + expiresSec * 1000
+      };
+      saveJSON(KEY_CLOUD_AUTH, cloudAuth);
+      return cloudAuth;
+    }
+
+    async function ensureFreshIdToken(forceRefresh = false) {
+      const cfg = getFirebaseConfig();
+      if (!cfg.configured) throw new Error('Firebase ei ole määritetty.');
+      if (!cloudAuth || !cloudAuth.refreshToken) throw new Error('Kirjautuminen vaaditaan.');
+      if (!forceRefresh && cloudAuth.idToken && Date.now() < (Number(cloudAuth.expiresAt) || 0) - 120000) {
+        return cloudAuth.idToken;
+      }
+      const url = `https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(cfg.apiKey)}`;
+      const body = `grant_type=refresh_token&refresh_token=${encodeURIComponent(cloudAuth.refreshToken)}`;
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const errCode = (data && data.error && data.error.message) || `HTTP ${resp.status}`;
+        if (/INVALID_REFRESH_TOKEN|TOKEN_EXPIRED|USER_DISABLED|USER_NOT_FOUND/i.test(errCode)) {
+          cloudAuth = null;
+          saveJSON(KEY_CLOUD_AUTH, null);
+        }
+        throw new Error(translateFirebaseError(errCode));
+      }
+      const expiresSec = Math.max(60, Number(data.expires_in) || 3600);
+      cloudAuth = {
+        ...cloudAuth,
+        uid: data.user_id || cloudAuth.uid,
+        idToken: data.id_token,
+        refreshToken: data.refresh_token || cloudAuth.refreshToken,
+        expiresAt: Date.now() + expiresSec * 1000
+      };
+      saveJSON(KEY_CLOUD_AUTH, cloudAuth);
+      return cloudAuth.idToken;
+    }
+
+    async function firestoreRead(url, retryAuth = true) {
+      const token = await ensureFreshIdToken(false);
+      const resp = await fetch(url, { method: 'GET', headers: { Authorization: `Bearer ${token}` } });
+      if (resp.status === 401 && retryAuth) {
+        const fresh = await ensureFreshIdToken(true);
+        return fetch(url, { method: 'GET', headers: { Authorization: `Bearer ${fresh}` } });
+      }
+      return resp;
+    }
+
+    function firestoreDocBase(cfg, uid) {
+      return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/(default)/documents/users/${encodeURIComponent(uid)}`;
+    }
+
+    async function fetchAllFromFirestore() {
+      const cfg = getFirebaseConfig();
+      if (!cloudAuth || !cloudAuth.uid) throw new Error('Kirjautuminen vaaditaan.');
+      const base = firestoreDocBase(cfg, cloudAuth.uid);
+      const docs = [];
+      let pageToken = '';
+      for (let guard = 0; guard < 25; guard++) {
+        const qs = pageToken ? `?pageSize=300&pageToken=${encodeURIComponent(pageToken)}` : '?pageSize=300';
+        const resp = await firestoreRead(`${base}/workouts${qs}`);
+        if (resp.status === 404) break;
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          const msg = (data && data.error && data.error.message) || `HTTP ${resp.status}`;
+          throw new Error(translateFirebaseError(msg));
+        }
+        if (Array.isArray(data.documents)) {
+          for (const d of data.documents) {
+            const parsed = parseRemoteWorkoutDoc(d);
+            if (parsed && parsed.sets.length > 0) docs.push(parsed);
+          }
+        }
+        if (!data.nextPageToken) break;
+        pageToken = data.nextPageToken;
+      }
+      docs.sort((a, b) => a.date.localeCompare(b.date));
+
+      let remoteSettings = null;
+      const setResp = await firestoreRead(`${base}/meta/settings`);
+      if (setResp.ok) {
+        const sData = await setResp.json().catch(() => ({}));
+        if (sData && sData.fields) remoteSettings = fromFirestoreFields(sData.fields);
+      }
+      return { workouts: docs, settings: remoteSettings };
+    }
+
+    // =========================================================================
+    // VBT + Epley Analytics Engine (aligned with Gpath Lite index.html)
+    // =========================================================================
+    function getLiftKey(exerciseName) {
+      const s = String(exerciseName || '').toLowerCase();
+      if (s.includes('kyykky') || s.includes('squat')) return 'squat';
+      if (s.includes('penkki') || s.includes('bench')) return 'bench';
+      if (s.includes('maastaveto') || s.includes('deadlift') || s.includes('mave')) return 'deadlift';
+      return null;
+    }
+    function getLiftCfg(exerciseName) {
+      const k = getLiftKey(exerciseName);
+      return k ? LIFT_ANALYSIS[k] : null;
+    }
+    function getGoal() {
+      return VBT_GOALS[vbtSettings.goal] || VBT_GOALS.maxStrength;
+    }
+    function getCutoffPct(exerciseName) {
+      const k = getLiftKey(exerciseName) || 'generic';
+      return getGoal().vl[k] ?? 15;
+    }
+    function repVel(rep) {
+      if (!rep) return 0;
+      const mv = Number(rep.meanVel) || 0;
+      const mpv = Number(rep.mpv) || 0;
+      return (vbtSettings.velocityMetric === 'mpv' && mpv > 0) ? mpv : mv;
+    }
+    function vbtMedian(arr) {
+      const a = arr.filter((x) => Number.isFinite(x)).sort((x, y) => x - y);
+      if (!a.length) return null;
+      const m = Math.floor(a.length / 2);
+      return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+    }
+    function vbtLinReg(xs, ys) {
+      const n = xs.length;
+      if (n < 2) return null;
+      const mx = xs.reduce((a, b) => a + b, 0) / n;
+      const my = ys.reduce((a, b) => a + b, 0) / n;
+      let num = 0, den = 0;
+      for (let i = 0; i < n; i++) { num += (xs[i] - mx) * (ys[i] - my); den += (xs[i] - mx) ** 2; }
+      if (den < 1e-9) return null;
+      const slope = num / den;
+      const intercept = my - slope * mx;
+      let ssTot = 0, ssRes = 0;
+      for (let i = 0; i < n; i++) {
+        ssTot += (ys[i] - my) ** 2;
+        ssRes += (ys[i] - (intercept + slope * xs[i])) ** 2;
+      }
+      const r2 = ssTot > 1e-9 ? Math.max(0, 1 - ssRes / ssTot) : 0;
+      return { slope, intercept, r2 };
+    }
+    function calcEpley1RM(weightKg, reps) {
+      const w = Number(weightKg), r = Number(reps);
+      if (!(w > 0) || !(r >= 1)) return null;
+      if (r === 1) return w;
+      return w * (1 + r / 30);
+    }
+    function calcRef1RM(weightKg, reps) {
+      const w = Number(weightKg), r = Number(reps);
+      if (!(w > 0) || !(r >= 1)) return null;
+      if (r === 1) return w;
+      const ep = w * (1 + r / 30);
+      const br = w * (36 / (37 - Math.min(12, r)));
+      return (ep + br) / 2;
+    }
+    function pctFromVelocityTable(cfg, v) {
+      const lv = cfg.lv;
+      if (v >= lv[0][1]) {
+        const s = (lv[1][1] - lv[0][1]) / (lv[1][0] - lv[0][0]);
+        return Math.max(20, lv[0][0] + (v - lv[0][1]) / s);
+      }
+      if (v <= lv[lv.length - 1][1]) {
+        const n = lv.length;
+        const s = (lv[n - 1][1] - lv[n - 2][1]) / (lv[n - 1][0] - lv[n - 2][0]);
+        return Math.min(105, lv[n - 1][0] + (v - lv[n - 1][1]) / s);
+      }
+      for (let i = 0; i < lv.length - 1; i++) {
+        const [p1, v1] = lv[i], [p2, v2] = lv[i + 1];
+        if (v <= v1 && v >= v2) return p1 + (v - v1) / (v2 - v1) * (p2 - p1);
+      }
+      return null;
+    }
+    function taperedMvtShift(cfg, mvt, v) {
+      if (!cfg || mvt === null || !Number.isFinite(v)) return 0;
+      const delta = mvt - cfg.mvt;
+      if (Math.abs(delta) < 1e-6) return 0;
+      const vTop = cfg.lv[0][1];
+      const frac = Math.max(0, Math.min(1, (vTop - v) / Math.max(0.1, vTop - cfg.mvt)));
+      return delta * frac;
+    }
+
+    function getRefMax(exerciseName) {
+      const k = getLiftKey(exerciseName);
+      if (!k) return null;
+      const rm = (vbtSettings.refMax && vbtSettings.refMax[k]) || DEFAULT_REF_MAX[k];
+      if (!rm) return null;
+      const w = parseFloat(rm.weight), r = parseInt(rm.reps, 10) || 1;
+      if (!(w > 0) || !(r >= 1)) return null;
+      return { weight: w, reps: r, e1RM: calcRef1RM(w, r) };
+    }
+
+    function getAnchor1RM(exerciseName) {
+      const rm = getRefMax(exerciseName);
+      const baseAnchor = rm ? rm.e1RM : null;
+      const cfg = getLiftCfg(exerciseName);
+      if (!cfg) return baseAnchor;
+      const minHeavyKg = baseAnchor ? baseAnchor * 0.78 : (cfg.id === 'bench' ? 75 : 100);
+      let bestProven = 0;
+      workouts.forEach((w) => {
+        (w.sets || []).forEach((s) => {
+          if (getLiftKey(s.exercise) !== cfg.id) return;
+          const wt = Number(s.weightKg) || 0;
+          const reps = Array.isArray(s.reps) ? s.reps : [];
+          if (wt < minHeavyKg || reps.length < 1 || reps.length > 8) return;
+          const est = calcRef1RM(wt, reps.length);
+          if (est && est > bestProven) bestProven = est;
+        });
+      });
+      if (!baseAnchor) return bestProven || null;
+      return Math.max(baseAnchor, bestProven);
+    }
+
+    function getLearnedMvt(exerciseName) {
+      const cfg = getLiftCfg(exerciseName);
+      const key = cfg ? cfg.id : exerciseName;
+      if (vbtSettings.mvtOverride && Number(vbtSettings.mvtOverride[key]) > 0) {
+        return { value: Number(vbtSettings.mvtOverride[key]), source: 'manual', label: 'asetettu' };
+      }
+      if (!cfg) return { value: null, source: 'none', label: '' };
+      return { value: cfg.mvt, source: 'default', label: 'oletus' };
+    }
+
+    function analyzeSetVbt(reps, exerciseName, weightKg, opts = {}) {
+      const cfg = getLiftCfg(exerciseName);
+      const n = Array.isArray(reps) ? reps.length : 0;
+      const cutoffPct = getCutoffPct(exerciseName);
+      const redVl = cfg ? cfg.redVl : 30;
+      const mvtInfo = getLearnedMvt(exerciseName);
+      const mvt = mvtInfo.value;
+      const anchor1RM = getAnchor1RM(exerciseName);
+
+      if (n === 0) {
+        return {
+          cfg, n: 0, perRep: [], valid: [], vBest: null, vBestIdx: -1,
+          vlFinal: null, vlMax: 0, cutoffPct, redVl, vCutoff: null, mvt, mvtInfo,
+          rirEnd: null, cost: null, pct1RM: null, e1RM: null, epley1RM: null,
+          isWarmup: false, isWorkSet: false, score: null, grade: '', gradeClass: ''
+        };
+      }
+
+      const romsAll = reps.map((r) => Number(r.rangeOfMotionCm) || 0).filter((x) => x > 0);
+      const medRom = vbtMedian(romsAll);
+      const minRom = cfg ? cfg.minRomCm : 15;
+
+      let bestSoFar = 0, vBest = null, vBestIdx = -1;
+      const perRep = reps.map((r, i) => {
+        const v = repVel(r);
+        const rom = Number(r.rangeOfMotionCm) || 0;
+        const lowRom = rom > 0 && ((medRom && rom < medRom * 0.55) || rom < minRom * 0.65);
+        const suspect = v <= 0.04 || lowRom;
+        if (!suspect && v > bestSoFar) bestSoFar = v;
+        if (!suspect && (vBest === null || v > vBest)) { vBest = v; vBestIdx = i; }
+        const vl = (!suspect && bestSoFar > 0) ? Math.max(0, (bestSoFar - v) / bestSoFar * 100) : null;
+        return { idx: i, v, vl, rom, suspect, rir: null, quality: suspect ? 'suspect' : 'good', flags: [] };
+      });
+
+      const valid = perRep.filter((p) => !p.suspect);
+      const wt = Number(weightKg) || 0;
+
+      // %1RM from velocity + anchor regularization
+      let pctVel = null;
+      const prof = opts.profile || null;
+      if (vBest && wt > 0) {
+        let pctRaw = null;
+        if (prof && prof.valid && prof.e1RM > 0) {
+          const loadAtV = (vBest - prof.intercept) / prof.slope;
+          pctRaw = Math.max(30, Math.min(105, loadAtV / prof.e1RM * 100));
+        } else if (cfg) {
+          const shift = taperedMvtShift(cfg, mvt !== null ? mvt : cfg.mvt, vBest);
+          pctRaw = pctFromVelocityTable(cfg, vBest - shift);
+        }
+        if (anchor1RM && anchor1RM > 0) {
+          const pctAnchor = (wt / anchor1RM) * 100;
+          if (pctAnchor < 66) {
+            pctVel = pctRaw !== null
+              ? Math.max(pctAnchor - 4, Math.min(pctAnchor + 4, 0.82 * pctAnchor + 0.18 * pctRaw))
+              : pctAnchor;
+          } else {
+            const blended = pctRaw !== null ? (0.50 * pctRaw + 0.50 * pctAnchor) : pctAnchor;
+            pctVel = Math.max(pctAnchor - 6.0, Math.min(pctAnchor + 7.0, blended));
+          }
+          pctVel = Math.max(20, Math.min(105, pctVel));
+        } else {
+          pctVel = pctRaw;
+        }
+      }
+
+      // Cost per rep & RIR
+      const isDl = !!(cfg && cfg.id === 'deadlift');
+      let cost = cfg ? cfg.repCost : 0.05;
+      const tail = perRep.filter((p) => p.idx >= vBestIdx && !p.suspect);
+      if (tail.length >= 2) {
+        const span = Math.max(1, tail[tail.length - 1].idx - tail[0].idx);
+        const endDrop = Math.max(0, (tail[0].v - tail[tail.length - 1].v) / span);
+        if (endDrop > 0.008) {
+          cost = isDl
+            ? Math.min(0.045, Math.max(0.032, 0.25 * endDrop + 0.75 * cost))
+            : Math.min(0.12, Math.max(cost * 0.75, 0.65 * endDrop + 0.35 * cost));
+        }
+      }
+
+      perRep.forEach((p) => {
+        if (p.suspect) return;
+        if (mvt !== null && cost > 0) {
+          p.rir = Math.max(0, Math.min(12, Math.floor((p.v - mvt) / cost + 1e-9)));
+        }
+        if ((mvt !== null && p.v < mvt) || (p.vl !== null && p.vl > redVl)) p.quality = 'bad';
+        else if ((p.vl !== null && p.vl > cutoffPct) || (p.rir !== null && p.rir <= 0)) p.quality = 'warn';
+        else p.quality = 'good';
+        const tr = reps[p.idx] && reps[p.idx].trace;
+        if (tr && tr.stick && tr.stick.vmin < 0.10) {
+          p.flags.push('stick');
+          if (p.rir !== null) p.rir = 0;
+          if (p.quality === 'good') p.quality = 'warn';
+        }
+      });
+
+      const lastValid = valid[valid.length - 1] || null;
+      const vlFinal = lastValid && lastValid.vl !== null ? lastValid.vl : null;
+      const vlMax = valid.reduce((m, p) => (p.vl !== null && p.vl > m ? p.vl : m), 0);
+      const vCutoff = vBest ? vBest * (1 - cutoffPct / 100) : null;
+      const rirEnd = lastValid ? lastValid.rir : null;
+      const completedCount = valid.length || n;
+
+      const epley1RM = calcEpley1RM(wt, completedCount);
+      const epleyRir = (wt > 0 && valid.length > 0) ? calcRef1RM(wt, completedCount + (rirEnd || 0)) : null;
+
+      let pct1RM = pctVel, vbtE1RM = null;
+      if (vBest !== null && pctVel !== null && wt > 0) {
+        const e1RMVel = wt / (pctVel / 100);
+        const shouldBlend = isDl
+          ? (rirEnd !== null && rirEnd <= 3)
+          : ((vlFinal !== null && vlFinal >= 12) || (rirEnd !== null && rirEnd <= 3));
+        if (pctVel >= 65 && valid.length >= 2 && epleyRir && shouldBlend) {
+          const wRir = (rirEnd !== null && rirEnd <= 1) ? 0.65 : ((rirEnd !== null && rirEnd <= 2) ? 0.50 : 0.30);
+          vbtE1RM = (1 - wRir) * e1RMVel + wRir * epleyRir;
+          pct1RM = Math.max(30, Math.min(105, (wt / vbtE1RM) * 100));
+        } else {
+          vbtE1RM = e1RMVel;
+        }
+      } else if (vBest === null && wt > 0 && anchor1RM > 0) {
+        pct1RM = Math.max(20, Math.min(105, (wt / anchor1RM) * 100));
+      }
+
+      // Warmup / Work set classification
+      let isWarmup = false;
+      if (pct1RM !== null) {
+        isWarmup = pct1RM < 65;
+      } else if (opts.dayMaxWeight && opts.dayMaxWeight > 0 && wt > 0) {
+        isWarmup = wt < opts.dayMaxWeight * 0.70;
+      } else {
+        isWarmup = false;
+      }
+
+      // Simple RQI estimate (0–100)
+      let score = null, grade = '', gradeClass = '';
+      if (valid.length > 0 && !isWarmup) {
+        const fatScores = valid.map((p) => {
+          if (mvt !== null && p.v < mvt) return 0;
+          if (p.vl === null || p.vl <= cutoffPct) return 100;
+          if (p.vl <= redVl) return 100 - 70 * (p.vl - cutoffPct) / Math.max(1, redVl - cutoffPct);
+          return Math.max(0, 30 - 3 * (p.vl - redVl));
+        });
+        const minFat = Math.min(...fatScores);
+        const goodRatio = valid.filter((p) => p.quality === 'good').length / valid.length;
+        score = Math.round(Math.max(0, Math.min(100, 0.55 * minFat + 0.45 * goodRatio * 100)));
+        if (score >= 80) { grade = 'erinomainen'; gradeClass = 'green'; }
+        else if (score >= 65) { grade = 'hyvä'; gradeClass = 'green'; }
+        else if (score >= 50) { grade = 'kohtalainen'; gradeClass = 'amber'; }
+        else { grade = 'kuormittava'; gradeClass = 'red'; }
+      }
+
+      return {
+        cfg, n, perRep, valid, vBest, vBestIdx, vlFinal, vlMax, cutoffPct, redVl,
+        vCutoff, mvt, mvtInfo, rirEnd, cost, pct1RM,
+        e1RM: vbtE1RM,
+        epley1RM,
+        isWarmup,
+        isWorkSet: !isWarmup && wt > 0 && n > 0,
+        score, grade, gradeClass
+      };
+    }
+
+    function pickE1RM(analysis, mode = 'hybrid') {
+      if (!analysis) return { value: null, source: null };
+      if (mode === 'vbt') {
+        return analysis.e1RM ? { value: analysis.e1RM, source: 'VBT' } : { value: null, source: null };
+      }
+      if (mode === 'epley') {
+        return analysis.epley1RM ? { value: analysis.epley1RM, source: 'Epley' } : { value: null, source: null };
+      }
+      if (analysis.e1RM) return { value: analysis.e1RM, source: 'VBT' };
+      if (analysis.epley1RM) return { value: analysis.epley1RM, source: 'Epley' };
+      return { value: null, source: null };
+    }
+
+    function buildLVProfile(points, exerciseName) {
+      const cfg = getLiftCfg(exerciseName);
+      const mvt = getLearnedMvt(exerciseName).value;
+      const byLoad = new Map();
+      points.forEach((p) => {
+        if (!(p.load > 0) || !(p.v > 0.05)) return;
+        const k = Math.round(p.load * 2) / 2;
+        const prev = byLoad.get(k);
+        if (!prev || p.v > prev.v) byLoad.set(k, { load: p.load, v: p.v, date: p.date || '' });
+      });
+      const pts = [...byLoad.values()].sort((a, b) => a.load - b.load);
+      if (pts.length < 2) return { points: pts, allPoints: points, valid: false, mvt, reason: 'Tarvitaan vähintään 2 eri kuormaa.' };
+      const reg = vbtLinReg(pts.map((p) => p.load), pts.map((p) => p.v));
+      if (!reg || reg.slope >= -0.0005) return { points: pts, allPoints: points, valid: false, mvt, reason: 'Kuorma–nopeussuhde ei ole laskeva.' };
+      const span = pts[pts.length - 1].load - pts[0].load;
+      const res = { points: pts, allPoints: points, slope: reg.slope, intercept: reg.intercept, r2: reg.r2, span, mvt, valid: false, e1RM: null };
+      if (mvt !== null) {
+        const anchor1RM = getAnchor1RM(exerciseName);
+        const meanL = pts.reduce((a, p) => a + p.load, 0) / pts.length;
+        const meanV = pts.reduce((a, p) => a + p.v, 0) / pts.length;
+        let rawE1RM = (mvt - reg.intercept) / reg.slope;
+        if (anchor1RM && anchor1RM > 0 && Number.isFinite(rawE1RM)) {
+          const blended = 0.45 * rawE1RM + 0.55 * anchor1RM;
+          rawE1RM = Math.max(anchor1RM * 0.88, Math.min(anchor1RM * 1.07, blended));
+          if (rawE1RM > meanL + 5) {
+            res.slope = (mvt - meanV) / (rawE1RM - meanL);
+            res.intercept = mvt - res.slope * rawE1RM;
+          }
+        }
+        res.e1RM = rawE1RM;
+        const minSpan = cfg && cfg.id === 'bench' ? 15 : 20;
+        res.valid = Number.isFinite(res.e1RM) && span >= minSpan && res.e1RM > pts[pts.length - 1].load * 0.9 && res.e1RM < pts[pts.length - 1].load * 2.3 && reg.r2 >= 0.65;
+        if (!res.valid) res.reason = span < minSpan ? `Kuormaväli (${span.toFixed(0)} kg) on liian kapea.` : `R² = ${reg.r2.toFixed(2)} (liian suuri hajonta).`;
+      }
+      return res;
+    }
+
+    // =========================================================================
+    // Enriched Dataset, Weekly Trends & Training Cycles
+    // =========================================================================
+    function getAllExercises() {
+      const counts = new Map();
+      workouts.forEach((w) => {
+        (w.sets || []).forEach((s) => {
+          const ex = String(s.exercise || '').trim();
+          if (!ex) return;
+          counts.set(ex, (counts.get(ex) || 0) + 1);
+        });
+      });
+      return [...counts.keys()].sort((a, b) => {
+        const pa = getLiftCfg(a) ? 1 : 0;
+        const pb = getLiftCfg(b) ? 1 : 0;
+        if (pa !== pb) return pb - pa;
+        return (counts.get(b) - counts.get(a)) || a.localeCompare(b, 'fi');
+      });
+    }
+
+    function enrichWorkouts() {
+      return workouts.map((w) => {
+        const maxByEx = new Map();
+        (w.sets || []).forEach((s) => {
+          const ex = String(s.exercise || '').trim();
+          const wt = Number(s.weightKg) || 0;
+          if (wt > (maxByEx.get(ex) || 0)) maxByEx.set(ex, wt);
+        });
+        const enrichedSets = (w.sets || []).map((s) => {
+          const ex = String(s.exercise || '').trim();
+          const wt = Number(s.weightKg) || 0;
+          const reps = Array.isArray(s.reps) ? s.reps : [];
+          const analysis = analyzeSetVbt(reps, ex, wt, { dayMaxWeight: maxByEx.get(ex) || 0 });
+          const repCount = analysis.valid.length || reps.length;
+          return {
+            ...s,
+            exercise: ex,
+            weightKg: wt,
+            repCount,
+            tonnageKg: wt * repCount,
+            analysis
+          };
+        });
+        return { date: w.date, sets: enrichedSets };
+      }).sort((a, b) => a.date.localeCompare(b.date));
+    }
+
+    function computeDateBounds(enriched) {
+      if (!enriched.length) return { minDate: todayISO(), maxDate: todayISO() };
+      const allDates = enriched.map((w) => w.date);
+      const maxDate = filters.dateTo || allDates[allDates.length - 1];
+      let minDate = filters.dateFrom;
+      if (!minDate) {
+        const endDt = parseIsoDateUTC(maxDate) || parseIsoDateUTC(todayISO());
+        if (filters.range === 'all') {
+          minDate = allDates[0];
+        } else {
+          const daysBack = { '4w': 28, '8w': 56, '12w': 84, '6m': 182, '1y': 365 }[filters.range] || 84;
+          const startDt = new Date(endDt.getTime() - (daysBack - 1) * 86400000);
+          minDate = toIsoDateUTC(startDt);
+        }
+      }
+      return { minDate, maxDate };
+    }
+
+    function filterWorkouts(enriched) {
+      const { minDate, maxDate } = computeDateBounds(enriched);
+      const q = filters.search.trim().toLowerCase();
+      const filteredDays = [];
+      for (const w of enriched) {
+        if (w.date < minDate || w.date > maxDate) continue;
+        let sets = w.sets;
+        if (filters.exercise !== '__ALL__') {
+          sets = sets.filter((s) => s.exercise === filters.exercise);
+        }
+        if (q) {
+          const dateMatch = w.date.includes(q) || fmtDateFi(w.date).includes(q);
+          if (!dateMatch) {
+            sets = sets.filter((s) => s.exercise.toLowerCase().includes(q));
+          }
+        }
+        if (!sets.length) continue;
+        const activeSets = filters.workSetsOnly ? sets.filter((s) => !s.analysis.isWarmup) : sets;
+        filteredDays.push({
+          date: w.date,
+          week: getIsoWeekInfo(w.date),
+          allSets: sets,
+          activeSets
+        });
+      }
+      return { minDate, maxDate, days: filteredDays };
+    }
+
+    function computeWeeklyTrends(filteredDays, minDate, maxDate, e1rmMode = 'hybrid') {
+      const weeks = enumerateIsoWeeks(minDate, maxDate);
+      const map = new Map();
+      weeks.forEach((wk) => {
+        map.set(wk.key, {
+          ...wk,
+          tonnageKg: 0,
+          workReps: 0,
+          workSets: 0,
+          maxLoadKg: null,
+          loadRepSum: 0,
+          bestE1rmKg: null,
+          e1rmSource: null,
+          vSum: 0,
+          vCount: 0,
+          rqiSum: 0,
+          rqiCount: 0,
+          sessionDates: []
+        });
+      });
+
+      filteredDays.forEach((day) => {
+        const wk = day.week;
+        if (!wk) return;
+        if (!map.has(wk.key)) {
+          map.set(wk.key, {
+            ...wk, tonnageKg: 0, workReps: 0, workSets: 0, maxLoadKg: null, loadRepSum: 0,
+            bestE1rmKg: null, e1rmSource: null, vSum: 0, vCount: 0, rqiSum: 0, rqiCount: 0, sessionDates: []
+          });
+        }
+        const bucket = map.get(wk.key);
+        if (day.activeSets.length > 0 && !bucket.sessionDates.includes(day.date)) {
+          bucket.sessionDates.push(day.date);
+        }
+        day.activeSets.forEach((s) => {
+          bucket.tonnageKg += s.tonnageKg;
+          bucket.workReps += s.repCount;
+          bucket.workSets += 1;
+          bucket.loadRepSum += s.weightKg * s.repCount;
+          if (s.weightKg > 0 && (bucket.maxLoadKg === null || s.weightKg > bucket.maxLoadKg)) {
+            bucket.maxLoadKg = s.weightKg;
+          }
+          const e1 = pickE1RM(s.analysis, e1rmMode);
+          if (e1.value !== null && (bucket.bestE1rmKg === null || e1.value > bucket.bestE1rmKg)) {
+            bucket.bestE1rmKg = e1.value;
+            bucket.e1rmSource = e1.source;
+          }
+          if (s.analysis.vBest) {
+            bucket.vSum += s.analysis.vBest;
+            bucket.vCount += 1;
+          }
+          if (s.analysis.score !== null) {
+            bucket.rqiSum += s.analysis.score;
+            bucket.rqiCount += 1;
+          }
+        });
+      });
+
+      return [...map.values()]
+        .sort((a, b) => a.monday.localeCompare(b.monday))
+        .map((b) => ({
+          ...b,
+          avgLoadKg: b.workReps > 0 ? b.loadRepSum / b.workReps : null,
+          avgVelocity: b.vCount > 0 ? b.vSum / b.vCount : null,
+          avgRqi: b.rqiCount > 0 ? b.rqiSum / b.rqiCount : null
+        }));
+    }
+
+    function computeTrainingCycles(enriched, opts = {}) {
+      const includeWarmup = !!opts.includeWarmup;
+      const minDate = opts.minDate || '';
+      const maxDate = opts.maxDate || '';
+      const refToday = opts.today || todayISO();
+
+      const datesByEx = new Map();
+      enriched.forEach((w) => {
+        if (minDate && w.date < minDate) return;
+        if (maxDate && w.date > maxDate) return;
+        const exInDay = new Set();
+        w.sets.forEach((s) => {
+          if (!includeWarmup && s.analysis.isWarmup) return;
+          if (s.exercise) exInDay.add(s.exercise);
+        });
+        exInDay.forEach((ex) => {
+          if (!datesByEx.has(ex)) datesByEx.set(ex, []);
+          datesByEx.get(ex).push(w.date);
+        });
+      });
+
+      const results = [];
+      for (const [exercise, datesRaw] of datesByEx.entries()) {
+        const dates = [...new Set(datesRaw)].sort();
+        const intervals = [];
+        for (let i = 1; i < dates.length; i++) {
+          const gap = diffDaysISO(dates[i - 1], dates[i]);
+          if (gap !== null && gap >= 0) {
+            intervals.push({ fromDate: dates[i - 1], toDate: dates[i], days: gap });
+          }
+        }
+        const gaps = intervals.map((x) => x.days);
+        const avgDays = gaps.length ? gaps.reduce((a, b) => a + b, 0) / gaps.length : null;
+        const medianDays = gaps.length ? vbtMedian(gaps) : null;
+        const minDays = gaps.length ? Math.min(...gaps) : null;
+        const maxDays = gaps.length ? Math.max(...gaps) : null;
+        const lastGapDays = gaps.length ? gaps[gaps.length - 1] : null;
+        const lastDate = dates[dates.length - 1];
+        const daysSinceLast = diffDaysISO(lastDate, refToday);
+        results.push({
+          exercise,
+          isMain: !!getLiftCfg(exercise),
+          sessionCount: dates.length,
+          dates,
+          intervals,
+          lastDate,
+          daysSinceLast,
+          lastGapDays,
+          avgDays,
+          medianDays,
+          minDays,
+          maxDays
+        });
+      }
+      results.sort((a, b) => (b.isMain - a.isMain) || (b.sessionCount - a.sessionCount) || a.exercise.localeCompare(b.exercise, 'fi'));
+      return results;
+    }
+
+    // =========================================================================
+    // Interactive SVG Charts
+    // =========================================================================
+    function buildWeeklyVolumeSVG(weekly) {
+      if (!weekly.length || !weekly.some((w) => w.workSets > 0)) {
+        return `<div class="empty-state">Ei työsarjoja valitulla aikajänteellä.</div>`;
+      }
+      const W = 620, H = 250, padL = 54, padR = 44, padT = 18, padB = 34;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const rawTon = Math.max(400, ...weekly.map((w) => w.tonnageKg)) * 1.12;
+      const tonStep = rawTon > 8000 ? 2000 : (rawTon > 2000 ? 1000 : 500);
+      const maxTon = Math.ceil(rawTon / tonStep) * tonStep;
+      const rawReps = Math.max(8, ...weekly.map((w) => w.workReps)) * 1.15;
+      const repStep = rawReps > 40 ? 20 : (rawReps > 16 ? 8 : 4);
+      const maxReps = Math.ceil(rawReps / repStep) * repStep;
+      const n = weekly.length;
+      const slotW = plotW / Math.max(1, n);
+      const barW = Math.max(6, Math.min(34, slotW * 0.58));
+      const xCenter = (i) => padL + slotW * (i + 0.5);
+      const yTon = (v) => padT + (1 - Math.max(0, v) / maxTon) * plotH;
+      const yRep = (v) => padT + (1 - Math.max(0, v) / maxReps) * plotH;
+
+      let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Viikkotason tonnaasi ja toistot">`;
+      s += `<defs><linearGradient id="tonGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#3b82f6" stop-opacity="0.92"/><stop offset="100%" stop-color="#1d4ed8" stop-opacity="0.45"/></linearGradient></defs>`;
+
+      // Horizontal grid (4 steps)
+      for (let k = 0; k <= 4; k++) {
+        const frac = k / 4;
+        const y = padT + (1 - frac) * plotH;
+        const tonLbl = Math.round(maxTon * frac);
+        const repLbl = Math.round(maxReps * frac);
+        s += `<line x1="${padL}" x2="${W - padR}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="rgba(148,163,184,0.14)"/>`;
+        s += `<text x="${padL - 6}" y="${(y + 3).toFixed(1)}" fill="#94a3b8" font-size="10" text-anchor="end">${tonLbl >= 1000 ? (tonLbl / 1000).toFixed(1) + 't' : tonLbl}</text>`;
+        s += `<text x="${W - padR + 6}" y="${(y + 3).toFixed(1)}" fill="#86efac" font-size="10" text-anchor="start">${repLbl}</text>`;
+      }
+
+      // Bars for tonnage
+      const labelEvery = n > 18 ? Math.ceil(n / 12) : (n > 12 ? 2 : 1);
+      weekly.forEach((w, i) => {
+        const cx = xCenter(i);
+        const isSel = filters.selectedWeek === w.key;
+        if (w.tonnageKg > 0) {
+          const y = yTon(w.tonnageKg);
+          const h = Math.max(2, padT + plotH - y);
+          s += `<rect x="${(cx - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="url(#tonGrad)" stroke="${isSel ? '#f8fafc' : 'none'}" stroke-width="${isSel ? 1.8 : 0}"/>`;
+        }
+        if (i % labelEvery === 0 || i === n - 1) {
+          s += `<text x="${cx.toFixed(1)}" y="${H - 10}" fill="${isSel ? '#fff' : '#94a3b8'}" font-size="10" font-weight="${isSel ? '700' : '400'}" text-anchor="middle">${esc(w.label)}</text>`;
+        }
+      });
+
+      // Line for reps (connect non-zero or all points)
+      const repPts = weekly.map((w, i) => `${xCenter(i).toFixed(1)},${yRep(w.workReps).toFixed(1)}`).join(' ');
+      s += `<polyline points="${repPts}" fill="none" stroke="#22c55e" stroke-width="2.2" stroke-linejoin="round"/>`;
+      weekly.forEach((w, i) => {
+        if (w.workReps > 0) {
+          s += `<circle cx="${xCenter(i).toFixed(1)}" cy="${yRep(w.workReps).toFixed(1)}" r="3.6" fill="#0f172a" stroke="#22c55e" stroke-width="2"/>`;
+        }
+      });
+
+      // Invisible interactive hit columns
+      weekly.forEach((w, i) => {
+        const x0 = padL + slotW * i;
+        s += `<rect class="svg-hit" data-kind="week" data-week="${esc(w.key)}" x="${x0.toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH}" fill="transparent"/>`;
+      });
+
+      s += `</svg>`;
+      return s;
+    }
+
+    function buildWeeklyStrengthSVG(weekly) {
+      const hasData = weekly.some((w) => w.bestE1rmKg !== null || w.maxLoadKg !== null);
+      if (!weekly.length || !hasData) {
+        return `<div class="empty-state">Ei riittävästi työsarjoja voimatrendin laskentaan.</div>`;
+      }
+      const W = 620, H = 250, padL = 46, padR = 16, padT = 18, padB = 34;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const allVals = [];
+      weekly.forEach((w) => {
+        if (w.bestE1rmKg !== null) allVals.push(w.bestE1rmKg);
+        if (w.maxLoadKg !== null) allVals.push(w.maxLoadKg);
+        if (w.avgLoadKg !== null) allVals.push(w.avgLoadKg);
+      });
+      let yMin = Math.floor((Math.min(...allVals) * 0.90) / 5) * 5;
+      let yMax = Math.ceil((Math.max(...allVals) * 1.06) / 5) * 5;
+      if (yMax - yMin < 25) { yMin = Math.max(0, yMin - 10); yMax = yMin + 30; }
+
+      const n = weekly.length;
+      const slotW = plotW / Math.max(1, n);
+      const xCenter = (i) => padL + slotW * (i + 0.5);
+      const yPos = (v) => padT + (1 - (v - yMin) / Math.max(1, yMax - yMin)) * plotH;
+
+      let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Viikkotason e1RM ja työsarjakuormat">`;
+      for (let k = 0; k <= 4; k++) {
+        const val = yMin + (yMax - yMin) * (k / 4);
+        const y = yPos(val);
+        s += `<line x1="${padL}" x2="${W - padR}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="rgba(148,163,184,0.14)"/>`;
+        s += `<text x="${padL - 6}" y="${(y + 3).toFixed(1)}" fill="#94a3b8" font-size="10" text-anchor="end">${Math.round(val)}</text>`;
+      }
+
+      const drawSeries = (getter, color, width, dash = '') => {
+        const pts = [];
+        weekly.forEach((w, i) => {
+          const v = getter(w);
+          if (v !== null && Number.isFinite(v)) pts.push({ i, v });
+        });
+        if (pts.length >= 2) {
+          const poly = pts.map((p) => `${xCenter(p.i).toFixed(1)},${yPos(p.v).toFixed(1)}`).join(' ');
+          s += `<polyline points="${poly}" fill="none" stroke="${color}" stroke-width="${width}" ${dash ? `stroke-dasharray="${dash}"` : ''} stroke-linejoin="round"/>`;
+        }
+        pts.forEach((p) => {
+          s += `<circle cx="${xCenter(p.i).toFixed(1)}" cy="${yPos(p.v).toFixed(1)}" r="${width > 2 ? 4 : 3.2}" fill="#0f172a" stroke="${color}" stroke-width="2"/>`;
+        });
+      };
+
+      drawSeries((w) => w.avgLoadKg, '#f59e0b', 1.8, '5 3');
+      drawSeries((w) => w.maxLoadKg, '#3b82f6', 2.2);
+      drawSeries((w) => w.bestE1rmKg, '#ec4899', 2.6);
+
+      const labelEvery = n > 18 ? Math.ceil(n / 12) : (n > 12 ? 2 : 1);
+      weekly.forEach((w, i) => {
+        const cx = xCenter(i);
+        const isSel = filters.selectedWeek === w.key;
+        if (i % labelEvery === 0 || i === n - 1) {
+          s += `<text x="${cx.toFixed(1)}" y="${H - 10}" fill="${isSel ? '#fff' : '#94a3b8'}" font-size="10" font-weight="${isSel ? '700' : '400'}" text-anchor="middle">${esc(w.label)}</text>`;
+        }
+        const x0 = padL + slotW * i;
+        s += `<rect class="svg-hit" data-kind="week" data-week="${esc(w.key)}" x="${x0.toFixed(1)}" y="${padT}" width="${slotW.toFixed(1)}" height="${plotH}" fill="transparent"/>`;
+      });
+
+      s += `</svg>`;
+      return s;
+    }
+
+    function buildCycleChartSVG(cycleObj) {
+      if (!cycleObj || !cycleObj.intervals.length) {
+        return `<div class="empty-state">${cycleObj ? esc(cycleObj.exercise) + ': tarvitaan vähintään 2 treenikertaa syklivälin laskentaan.' : 'Valitse liike nähdäksesi treenisyklin.'}</div>`;
+      }
+      const items = cycleObj.intervals;
+      const W = 680, H = 200, padL = 40, padR = 16, padT = 20, padB = 34;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const yMax = Math.max(7, Math.ceil(Math.max(...items.map((x) => x.days)) * 1.2));
+      const n = items.length;
+      const slotW = plotW / Math.max(1, n);
+      const barW = Math.max(8, Math.min(38, slotW * 0.6));
+      const xCenter = (i) => padL + slotW * (i + 0.5);
+      const yPos = (d) => padT + (1 - Math.max(0, d) / yMax) * plotH;
+
+      let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Treenisyklivälit päivinä">`;
+      const step = yMax > 20 ? 5 : (yMax > 10 ? 3 : 2);
+      for (let g = 0; g <= yMax; g += step) {
+        const y = yPos(g);
+        s += `<line x1="${padL}" x2="${W - padR}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="rgba(148,163,184,0.14)"/>`;
+        s += `<text x="${padL - 6}" y="${(y + 3).toFixed(1)}" fill="#94a3b8" font-size="10" text-anchor="end">${g} pv</text>`;
+      }
+
+      const avg = cycleObj.avgDays || 0;
+      const labelEvery = n > 14 ? Math.ceil(n / 10) : 1;
+      items.forEach((it, i) => {
+        const cx = xCenter(i);
+        const y = yPos(it.days);
+        const h = Math.max(2, padT + plotH - y);
+        const col = it.days <= avg * 1.25 ? '#22c55e' : (it.days <= avg * 1.65 ? '#f59e0b' : '#ef4444');
+        s += `<rect class="svg-hit" data-kind="cycle" data-ex="${esc(cycleObj.exercise)}" data-idx="${i}" x="${(cx - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="${col}" fill-opacity="0.82"/>`;
+        if (n <= 18) {
+          s += `<text x="${cx.toFixed(1)}" y="${Math.max(padT + 9, y - 4).toFixed(1)}" fill="#e2e8f0" font-size="10" font-weight="700" text-anchor="middle">${it.days}</text>`;
+        }
+        if (i % labelEvery === 0 || i === n - 1) {
+          s += `<text x="${cx.toFixed(1)}" y="${H - 10}" fill="#94a3b8" font-size="9.5" text-anchor="middle">${fmtDateShort(it.toDate)}</text>`;
+        }
+      });
+
+      if (avg > 0) {
+        const yAvg = yPos(avg);
+        s += `<line x1="${padL}" x2="${W - padR}" y1="${yAvg.toFixed(1)}" y2="${yAvg.toFixed(1)}" stroke="#38bdf8" stroke-width="1.6" stroke-dasharray="6 4"/>`;
+        s += `<text x="${W - padR}" y="${(padT - 6).toFixed(1)}" fill="#38bdf8" font-size="10" font-weight="700" text-anchor="end">— — Keskiarvo ${fmtNum(avg, 1)} pv</text>`;
+      }
+
+      s += `</svg>`;
+      return s;
+    }
+
+    function buildLVProfileSVG(prof) {
+      if (!prof) return `<div class="empty-state">Valitse yksittäinen liike nähdäksesi kuorma–nopeusprofiilin.</div>`;
+      const pts = (prof.allPoints && prof.allPoints.length) ? prof.allPoints : (prof.points || []);
+      if (!pts.length) return `<div class="empty-state">Ei nopeusdataa tälle liikkeelle valitulla aikajänteellä.</div>`;
+      const W = 440, H = 230, padL = 40, padR = 16, padT = 16, padB = 28;
+      const loads = pts.map((p) => p.load);
+      const xMaxData = Math.max(...loads, prof.valid ? prof.e1RM : 0);
+      const xMin = Math.max(0, Math.floor((Math.min(...loads) * 0.85) / 10) * 10);
+      const xMax = Math.ceil((xMaxData * 1.05) / 10) * 10;
+      const yMax = Math.ceil(Math.max(0.6, ...pts.map((p) => p.v), prof.valid ? prof.intercept + prof.slope * xMin : 0) * 1.1 * 10) / 10;
+      const x = (l) => padL + (l - xMin) / Math.max(1, xMax - xMin) * (W - padL - padR);
+      const y = (v) => padT + (1 - Math.max(0, Math.min(yMax, v)) / yMax) * (H - padT - padB);
+
+      let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Kuorma–nopeusprofiili">`;
+      const yStep = yMax > 1.2 ? 0.5 : 0.25;
+      for (let g = 0; g <= yMax + 1e-9; g += yStep) {
+        s += `<line x1="${padL}" x2="${W - padR}" y1="${y(g).toFixed(1)}" y2="${y(g).toFixed(1)}" stroke="rgba(148,163,184,0.14)"/>`;
+        s += `<text x="${padL - 5}" y="${(y(g) + 3).toFixed(1)}" fill="#94a3b8" font-size="9.5" text-anchor="end">${g.toFixed(2)}</text>`;
+      }
+      const xStep = (xMax - xMin) > 120 ? 40 : 20;
+      for (let l = Math.ceil(xMin / xStep) * xStep; l <= xMax; l += xStep) {
+        if (x(l) < W - padR - 20) {
+          s += `<text x="${x(l).toFixed(1)}" y="${H - 8}" fill="#94a3b8" font-size="9.5" text-anchor="middle">${l}</text>`;
+        }
+      }
+      s += `<text x="${W - padR}" y="${H - 8}" fill="#64748b" font-size="9.5" text-anchor="end">kg</text>`;
+      if (prof.mvt !== null) {
+        s += `<line x1="${padL}" x2="${W - padR}" y1="${y(prof.mvt).toFixed(1)}" y2="${y(prof.mvt).toFixed(1)}" stroke="#ec4899" stroke-width="1.3" stroke-dasharray="3 3"/>`;
+        s += `<text x="${padL + 4}" y="${(y(prof.mvt) - 4).toFixed(1)}" fill="#ec4899" font-size="9.5">MVT ${fmtV(prof.mvt)}</text>`;
+      }
+      if (prof.slope !== undefined && prof.slope < 0) {
+        const xEnd = prof.valid ? prof.e1RM : xMax;
+        s += `<line x1="${x(xMin).toFixed(1)}" y1="${y(prof.intercept + prof.slope * xMin).toFixed(1)}" x2="${x(xEnd).toFixed(1)}" y2="${y(prof.intercept + prof.slope * xEnd).toFixed(1)}" stroke="#3b82f6" stroke-width="2.2"/>`;
+      }
+      pts.forEach((p, idx) => {
+        const top = prof.points.find((q) => Math.abs(q.load - p.load) < 0.3 && Math.abs(q.v - p.v) < 1e-6);
+        s += `<circle class="svg-hit" data-kind="lv" data-idx="${idx}" cx="${x(p.load).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="${top ? 5 : 3.5}" fill="${top ? '#0f172a' : 'rgba(148,163,184,0.38)'}" stroke="${top ? '#60a5fa' : 'none'}" stroke-width="2.2"/>`;
+      });
+      if (prof.valid) {
+        s += `<circle cx="${x(prof.e1RM).toFixed(1)}" cy="${y(prof.mvt).toFixed(1)}" r="6" fill="#ec4899"/>`;
+        s += `<text x="${x(prof.e1RM).toFixed(1)}" y="${(y(prof.mvt) + 16).toFixed(1)}" fill="#f9a8d4" font-size="10" font-weight="700" text-anchor="end">e1RM ${prof.e1RM.toFixed(0)} kg</text>`;
+      }
+      s += `</svg>`;
+      return s;
+    }
+
+    function buildRepCurveSVG(a) {
+      if (!a || a.n === 0) return '';
+      const W = 420, H = 165, padL = 36, padR = 12, padT = 18, padB = 22;
+      const nSlots = Math.max(a.n, 3);
+      const vMax = Math.max(0.6, ...a.perRep.map((p) => p.v), a.vBest || 0) * 1.12;
+      const yMax = Math.ceil(vMax * 10) / 10;
+      const x = (i) => padL + (nSlots === 1 ? 0.5 : i / (nSlots - 1)) * (W - padL - padR);
+      const y = (v) => padT + (1 - Math.max(0, Math.min(yMax, v)) / yMax) * (H - padT - padB);
+
+      let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Toistokohtainen nopeuskäyrä">`;
+      const gStep = yMax <= 0.8 ? 0.2 : (yMax > 1.2 ? 0.5 : 0.25);
+      for (let g = 0; g <= yMax + 1e-9; g += gStep) {
+        s += `<line x1="${padL}" x2="${W - padR}" y1="${y(g).toFixed(1)}" y2="${y(g).toFixed(1)}" stroke="rgba(148,163,184,0.14)"/>`;
+        s += `<text x="${padL - 4}" y="${(y(g) + 3).toFixed(1)}" fill="#94a3b8" font-size="9" text-anchor="end">${g.toFixed(2)}</text>`;
+      }
+      if (a.vCutoff && !a.isWarmup) {
+        s += `<line x1="${padL}" x2="${W - padR}" y1="${y(a.vCutoff).toFixed(1)}" y2="${y(a.vCutoff).toFixed(1)}" stroke="#f59e0b" stroke-width="1.3" stroke-dasharray="6 4"/>`;
+        s += `<text x="${padL + 4}" y="${(y(a.vCutoff) - 4).toFixed(1)}" fill="#f59e0b" font-size="9" text-anchor="start">VL ${a.cutoffPct}% · ${fmtV(a.vCutoff)}</text>`;
+      }
+      if (a.mvt !== null) {
+        s += `<line x1="${padL}" x2="${W - padR}" y1="${y(a.mvt).toFixed(1)}" y2="${y(a.mvt).toFixed(1)}" stroke="#ec4899" stroke-width="1.3" stroke-dasharray="2 3"/>`;
+        s += `<text x="${padL + 4}" y="${(y(a.mvt) - 4).toFixed(1)}" fill="#ec4899" font-size="9" text-anchor="start">MVT ${fmtV(a.mvt)}</text>`;
+      }
+      const line = a.perRep.filter((p) => !p.suspect).map((p) => `${x(p.idx).toFixed(1)},${y(p.v).toFixed(1)}`).join(' ');
+      if (line) s += `<polyline points="${line}" fill="none" stroke="#3b82f6" stroke-width="2"/>`;
+      a.perRep.forEach((p) => {
+        const c = Q_COLORS[p.quality] || '#3b82f6';
+        s += `<circle cx="${x(p.idx).toFixed(1)}" cy="${y(p.v).toFixed(1)}" r="4.8" fill="#0f172a" stroke="${c}" stroke-width="2.3"/>`;
+        s += `<text x="${x(p.idx).toFixed(1)}" y="${(y(p.v) - 8).toFixed(1)}" fill="#e2e8f0" font-size="9" text-anchor="middle">${p.v.toFixed(2)}</text>`;
+        s += `<text x="${x(p.idx).toFixed(1)}" y="${H - 6}" fill="#94a3b8" font-size="9" text-anchor="middle">T${p.idx + 1}</text>`;
+      });
+      s += `</svg>`;
+      return s;
+    }
+
+    function repColor(k, total) {
+      const palette = ['#38bdf8', '#22c55e', '#f59e0b', '#a855f7', '#ec4899', '#ef4444'];
+      return palette[k % palette.length];
+    }
+
+    function buildTraceCurvesSVG(reps, a) {
+      const items = reps.map((r, i) => ({ r, i })).filter((x) => x.r.trace && Array.isArray(x.r.trace.curve) && x.r.trace.curve.length > 1 && !(a.perRep[x.i] && a.perRep[x.i].suspect));
+      if (!items.length) return '';
+      const W = 340, H = 170, padL = 34, padR = 10, padT = 10, padB = 24;
+      const xMax = Math.max(10, ...items.map((x) => x.r.trace.curve[x.r.trace.curve.length - 1][0]));
+      const yMax = Math.max(0.3, ...items.map((x) => Math.max(...x.r.trace.curve.map((c) => c[1] / 1000)))) * 1.1;
+      const X = (cm) => padL + cm / xMax * (W - padL - padR);
+      const Y = (v) => padT + (1 - Math.max(0, v) / yMax) * (H - padT - padB);
+      let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Nopeuskäyrät liikematkan funktiona">`;
+      const step = yMax > 1.2 ? 0.5 : (yMax > 0.6 ? 0.2 : 0.1);
+      for (let g = 0; g <= yMax + 1e-9; g += step) {
+        s += `<line x1="${padL}" x2="${W - padR}" y1="${Y(g).toFixed(1)}" y2="${Y(g).toFixed(1)}" stroke="rgba(148,163,184,0.14)"/>`;
+        s += `<text x="${padL - 4}" y="${(Y(g) + 3).toFixed(1)}" fill="#94a3b8" font-size="9" text-anchor="end">${g.toFixed(1)}</text>`;
+      }
+      items.forEach(({ r, i }, k) => {
+        const col = i === a.vBestIdx ? '#3b82f6' : repColor(k, items.length);
+        s += `<polyline points="${r.trace.curve.map((c) => `${X(c[0]).toFixed(1)},${Y(c[1] / 1000).toFixed(1)}`).join(' ')}" fill="none" stroke="${col}" stroke-width="${i === a.vBestIdx ? 2.3 : 1.5}"/>`;
+        if (r.trace.stick) {
+          s += `<circle cx="${X(r.trace.stick.h).toFixed(1)}" cy="${Y(r.trace.stick.vmin).toFixed(1)}" r="3.8" fill="#0f172a" stroke="#f9a8d4" stroke-width="2"/>`;
+        }
+      });
+      s += `<text x="${W - padR}" y="${padT + 8}" fill="#64748b" font-size="9" text-anchor="end">x = cm, y = m/s</text>`;
+      return s + '</svg>';
+    }
+
+    function buildBarPathSVG(reps, a, rules) {
+      const items = reps.map((r, i) => ({ r, i })).filter((x) => x.r.trace && Array.isArray(x.r.trace.path) && x.r.trace.path.length > 1 && !(a.perRep[x.i] && a.perRep[x.i].suspect));
+      if (!items.length) return '';
+      const W = 340, H = 190, padL = 34, padR = 10, padT = 10, padB = 24;
+      const xs = items.flatMap((x) => x.r.trace.path.map((p) => p[0] - x.r.trace.path[0][0]));
+      const lim = Math.max(8, (rules && rules.dxMax ? rules.dxMax * 1.4 : 0), ...xs.map(Math.abs)) * 1.1;
+      const zMax = Math.max(20, ...items.map((x) => x.r.trace.path[x.r.trace.path.length - 1][1]));
+      const X = (cm) => padL + (cm + lim) / (2 * lim) * (W - padL - padR);
+      const Y = (cm) => padT + (1 - cm / zMax) * (H - padT - padB);
+      let s = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Tankoreitti sivulta">`;
+      s += `<line x1="${X(0).toFixed(1)}" x2="${X(0).toFixed(1)}" y1="${padT}" y2="${H - padB}" stroke="rgba(148,163,184,0.35)"/>`;
+      if (rules && rules.dxMax) {
+        [-1, 1].forEach((sg) => {
+          s += `<line x1="${X(sg * rules.dxMax).toFixed(1)}" x2="${X(sg * rules.dxMax).toFixed(1)}" y1="${padT}" y2="${H - padB}" stroke="#f59e0b" stroke-dasharray="5 4"/>`;
+        });
+      }
+      items.forEach(({ r, i }, k) => {
+        const col = i === a.vBestIdx ? '#3b82f6' : repColor(k, items.length);
+        const x0 = r.trace.path[0][0];
+        s += `<polyline points="${r.trace.path.map((p) => `${X(p[0] - x0).toFixed(1)},${Y(p[1]).toFixed(1)}`).join(' ')}" fill="none" stroke="${col}" stroke-width="${i === a.vBestIdx ? 2.3 : 1.5}"/>`;
+      });
+      s += `<text x="${padL + 3}" y="${padT + 8}" fill="#64748b" font-size="9">Tankoreitti (cm)</text>`;
+      return s + '</svg>';
+    }
+
+    // =========================================================================
+    // Rendering & Interactivity
+    // =========================================================================
+    let lastRenderState = { weekly: [], cycles: [], filteredDays: [], activeCycle: null, lvProf: null };
+
+    function setDataStatus(kind, text) {
+      const dot = document.getElementById('dataStatusDot');
+      const txt = document.getElementById('dataStatusText');
+      if (dot) dot.className = `status-dot ${kind || ''}`;
+      if (txt) txt.textContent = text;
+    }
+
+    function showBanner(kind, text) {
+      const el = document.getElementById('bannerMsg');
+      if (!el) return;
+      if (!text) { el.className = 'msg-box hidden'; el.textContent = ''; return; }
+      el.className = `msg-box ${kind}`;
+      el.textContent = text;
+    }
+
+    function populateExerciseSelect() {
+      const sel = document.getElementById('exerciseFilter');
+      if (!sel) return;
+      const exList = getAllExercises();
+      const prev = filters.exercise;
+      let html = `<option value="__ALL__">Kaikki liikkeet (${exList.length})</option>`;
+      exList.forEach((ex) => {
+        html += `<option value="${esc(ex)}">${esc(ex)}</option>`;
+      });
+      sel.innerHTML = html;
+      if (prev === '__ALL__' || exList.includes(prev)) sel.value = prev;
+      else { filters.exercise = '__ALL__'; sel.value = '__ALL__'; }
+    }
+
+    function renderDashboard() {
+      const enriched = enrichWorkouts();
+      const { minDate, maxDate, days } = filterWorkouts(enriched);
+      const weekly = computeWeeklyTrends(days, minDate, maxDate, filters.e1rmMode);
+      const cycles = computeTrainingCycles(enriched, {
+        includeWarmup: filters.cycleIncludeWarmup,
+        minDate,
+        maxDate
+      });
+
+      // Pick active cycle exercise
+      let activeCycle = null;
+      if (filters.exercise !== '__ALL__') {
+        activeCycle = cycles.find((c) => c.exercise === filters.exercise) || null;
+      } else {
+        activeCycle = cycles.find((c) => c.intervals.length > 0) || cycles[0] || null;
+      }
+
+      // Build L-V profile for selected single exercise
+      let lvProf = null;
+      const lvEx = filters.exercise !== '__ALL__' ? filters.exercise : (activeCycle && activeCycle.isMain ? activeCycle.exercise : null);
+      if (lvEx) {
+        const pts = [];
+        days.forEach((d) => {
+          d.allSets.forEach((s) => {
+            if (s.exercise === lvEx && s.weightKg > 0 && s.analysis.vBest > 0.05) {
+              pts.push({ load: s.weightKg, v: s.analysis.vBest, date: d.date });
+            }
+          });
+        });
+        if (pts.length) lvProf = buildLVProfile(pts, lvEx);
+      }
+
+      // Ensure selectedDate is valid
+      const visibleDays = filters.selectedWeek ? days.filter((d) => d.week && d.week.key === filters.selectedWeek) : days;
+      if (!visibleDays.some((d) => d.date === filters.selectedDate)) {
+        filters.selectedDate = visibleDays.length ? visibleDays[visibleDays.length - 1].date : null;
+      }
+
+      lastRenderState = { weekly, cycles, filteredDays: days, visibleDays, activeCycle, lvProf, lvEx };
+
+      renderKPIs(weekly, days, activeCycle);
+      document.getElementById('weeklyVolumeChart').innerHTML = buildWeeklyVolumeSVG(weekly);
+      document.getElementById('weeklyStrengthChart').innerHTML = buildWeeklyStrengthSVG(weekly);
+      renderCycleSection(cycles, activeCycle);
+      renderLVSection(lvProf, lvEx);
+      renderWorkoutsTable(visibleDays);
+      renderDrilldown(visibleDays.find((d) => d.date === filters.selectedDate) || null);
+    }
+
+    function renderKPIs(weekly, days, activeCycle) {
+      const activeWeeks = weekly.filter((w) => w.workSets > 0);
+      const e1Weeks = weekly.filter((w) => w.bestE1rmKg !== null);
+      const latestE1 = e1Weeks.length ? e1Weeks[e1Weeks.length - 1] : null;
+      const firstE1 = e1Weeks.length > 1 ? e1Weeks[0] : null;
+      let e1DeltaHtml = 'Ei vertailupistettä';
+      if (latestE1 && firstE1) {
+        const diff = latestE1.bestE1rmKg - firstE1.bestE1rmKg;
+        const pct = firstE1.bestE1rmKg > 0 ? (diff / firstE1.bestE1rmKg) * 100 : 0;
+        const cls = diff > 0.5 ? 'delta-up' : (diff < -0.5 ? 'delta-down' : 'delta-flat');
+        e1DeltaHtml = `<span class="${cls}">${diff >= 0 ? '+' : ''}${diff.toFixed(1)} kg (${pct >= 0 ? '+' : ''}${pct.toFixed(1)} %)</span> · ${latestE1.e1rmSource || ''}`;
+      } else if (latestE1) {
+        e1DeltaHtml = `Lähde: ${latestE1.e1rmSource || '--'} (${latestE1.label})`;
+      }
+
+      const totalTon = activeWeeks.reduce((a, w) => a + w.tonnageKg, 0);
+      const avgTon = activeWeeks.length ? totalTon / activeWeeks.length : 0;
+      const lastWeekTon = weekly.length ? weekly[weekly.length - 1].tonnageKg : 0;
+
+      const totalReps = activeWeeks.reduce((a, w) => a + w.workReps, 0);
+      const totalSets = activeWeeks.reduce((a, w) => a + w.workSets, 0);
+      const avgReps = activeWeeks.length ? totalReps / activeWeeks.length : 0;
+
+      let bestSet = null;
+      days.forEach((d) => {
+        d.activeSets.forEach((s) => {
+          if (!bestSet || s.weightKg > bestSet.weightKg || (s.weightKg === bestSet.weightKg && s.repCount > bestSet.repCount)) {
+            bestSet = { ...s, date: d.date };
+          }
+        });
+      });
+
+      const cycVal = activeCycle && activeCycle.lastGapDays !== null ? `${activeCycle.lastGapDays} pv` : '--';
+      const cycSub = activeCycle
+        ? `${esc(activeCycle.exercise)}: ka. ${activeCycle.avgDays !== null ? activeCycle.avgDays.toFixed(1) + ' pv' : '--'} · nyt ${activeCycle.daysSinceLast !== null ? activeCycle.daysSinceLast + ' pv' : '--'}`
+        : 'Valitse liike tai lisää treenejä';
+
+      document.getElementById('kpiGrid').innerHTML = `
+        <div class="kpi-card">
+          <div class="kpi-label">Laskennallinen 1RM</div>
+          <div class="kpi-value" style="color:var(--pink);">${latestE1 ? fmtNum(latestE1.bestE1rmKg, 1) + ' kg' : '--'}</div>
+          <div class="kpi-sub">${e1DeltaHtml}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Viikkotonnaasi (ka.)</div>
+          <div class="kpi-value" style="color:var(--accent);">${activeWeeks.length ? fmtNum(Math.round(avgTon)) + ' kg' : '--'}</div>
+          <div class="kpi-sub">Viimeisin vko: ${fmtNum(Math.round(lastWeekTon))} kg · Yht. ${fmtNum(Math.round(totalTon))} kg</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Työsarjatoistot / vk</div>
+          <div class="kpi-value" style="color:var(--green);">${activeWeeks.length ? fmtNum(avgReps, 1) : '--'}</div>
+          <div class="kpi-sub">Yhteensä ${fmtNum(totalReps)} toistoa · ${fmtNum(totalSets)} sarjaa (${activeWeeks.length} akt. vk)</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Raskain työsarja</div>
+          <div class="kpi-value">${bestSet ? fmtNum(bestSet.weightKg, 1) + ' kg' : '--'}</div>
+          <div class="kpi-sub">${bestSet ? `${bestSet.repCount} toistoa · ${esc(bestSet.exercise)} (${fmtDateShort(bestSet.date)})` : 'Ei työsarjoja'}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Treenisykli (viimeisin)</div>
+          <div class="kpi-value" style="color:var(--cyan);">${cycVal}</div>
+          <div class="kpi-sub">${cycSub}</div>
+        </div>
+      `;
+    }
+
+    function renderCycleSection(cycles, activeCycle) {
+      const cardsEl = document.getElementById('cycleCards');
+      if (!cycles.length) {
+        cardsEl.innerHTML = `<div class="empty-state" style="grid-column:1/-1;">Ei treenipäiviä syklilaskentaan valitulla aikajänteellä.</div>`;
+        document.getElementById('cycleChart').innerHTML = '';
+        return;
+      }
+      const shown = cycles.slice(0, 6);
+      cardsEl.innerHTML = shown.map((c) => {
+        const isAct = activeCycle && activeCycle.exercise === c.exercise;
+        const sinceCls = c.daysSinceLast === null ? 'muted' : (c.avgDays && c.daysSinceLast > c.avgDays * 1.4 ? 'amber' : 'green');
+        return `
+          <div class="cycle-card ${isAct ? 'active' : ''}" data-cycle-ex="${esc(c.exercise)}">
+            <div class="cycle-card-name" title="${esc(c.exercise)}">${esc(c.exercise)}</div>
+            <div class="cycle-card-main">
+              <span class="cycle-big">${c.lastGapDays !== null ? c.lastGapDays + ' pv' : '--'}</span>
+              <span class="badge ${sinceCls}">nyt ${c.daysSinceLast !== null ? c.daysSinceLast + ' pv' : '--'}</span>
+            </div>
+            <div class="cycle-meta">
+              <span>ka. ${c.avgDays !== null ? c.avgDays.toFixed(1) + ' pv' : '--'} · med. ${c.medianDays !== null ? c.medianDays.toFixed(1) : '--'}</span>
+              <span>${c.minDays !== null ? `${c.minDays}–${c.maxDays} pv` : `${c.sessionCount} krt`}</span>
+            </div>
+          </div>
+        `;
+      }).join('');
+      document.getElementById('cycleChart').innerHTML = buildCycleChartSVG(activeCycle);
+    }
+
+    function renderLVSection(prof, exName) {
+      const titleEl = document.getElementById('lvCardTitle');
+      const subEl = document.getElementById('lvCardSub');
+      const chartEl = document.getElementById('lvProfileChart');
+      const metaEl = document.getElementById('lvProfileMeta');
+      if (!exName) {
+        titleEl.textContent = 'Kuorma–nopeusprofiili (L–V)';
+        subEl.textContent = 'Valitse liike yläpalkista tai syklikortista';
+        chartEl.innerHTML = `<div class="empty-state">Valitse yksittäinen liike nähdäksesi kuorma–nopeusprofiilin.</div>`;
+        metaEl.innerHTML = '';
+        return;
+      }
+      titleEl.textContent = `Kuorma–nopeusprofiili · ${exName}`;
+      subEl.textContent = prof && prof.valid
+        ? `R² = ${prof.r2.toFixed(2)} · kuormaväli ${prof.span.toFixed(0)} kg · ${prof.points.length} kuormatasoa`
+        : (prof && prof.reason ? prof.reason : 'Nopeusdataa kerätään');
+      chartEl.innerHTML = buildLVProfileSVG(prof);
+      if (prof && prof.valid) {
+        metaEl.innerHTML = `
+          <div style="display:flex; gap:12px; flex-wrap:wrap;">
+            <span><strong>VBT-e1RM:</strong> ${prof.e1RM.toFixed(1)} kg</span>
+            <span><strong>MVT:</strong> ${fmtV(prof.mvt)} m/s</span>
+            <span><strong>Kulmakerroin:</strong> ${prof.slope.toFixed(4)} m/s/kg</span>
+          </div>`;
+      } else {
+        metaEl.innerHTML = '';
+      }
+    }
+
+    function renderWorkoutsTable(visibleDays) {
+      const tbody = document.getElementById('workoutsTableBody');
+      const clearBtn = document.getElementById('clearWeekFilterBtn');
+      if (clearBtn) clearBtn.classList.toggle('hidden', !filters.selectedWeek);
+      const subEl = document.getElementById('workoutsTableSub');
+      if (subEl) {
+        subEl.textContent = filters.selectedWeek
+          ? `Näytetään viikko ${filters.selectedWeek} (${visibleDays.length} treenipäivää)`
+          : `${visibleDays.length} treenipäivää · klikkaa riviä avataksesi sarjagraafit`;
+      }
+      if (!visibleDays.length) {
+        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; color:var(--muted); padding:24px;">Ei treenipäiviä valituilla suodattimilla.</td></tr>`;
+        return;
+      }
+      const rows = [...visibleDays].reverse().map((d) => {
+        const sets = d.activeSets;
+        const exNames = [...new Set(d.allSets.map((s) => s.exercise))];
+        const reps = sets.reduce((a, s) => a + s.repCount, 0);
+        const ton = sets.reduce((a, s) => a + s.tonnageKg, 0);
+        let bestE1 = null;
+        sets.forEach((s) => {
+          const e = pickE1RM(s.analysis, filters.e1rmMode).value;
+          if (e !== null && (bestE1 === null || e > bestE1)) bestE1 = e;
+        });
+        const isSel = d.date === filters.selectedDate;
+        return `
+          <tr class="clickable ${isSel ? 'selected' : ''}" data-day="${esc(d.date)}">
+            <td><strong>${fmtDateFi(d.date)}</strong></td>
+            <td style="color:var(--muted);">${d.week ? esc(d.week.label) : ''}</td>
+            <td title="${esc(exNames.join(', '))}" style="max-width:170px; overflow:hidden; text-overflow:ellipsis;">${esc(exNames.join(', '))}</td>
+            <td class="num">${sets.length}</td>
+            <td class="num">${reps}</td>
+            <td class="num">${fmtNum(Math.round(ton))} kg</td>
+            <td class="num" style="color:var(--pink); font-weight:700;">${bestE1 ? fmtNum(bestE1, 1) : '--'}</td>
+          </tr>
+        `;
+      }).join('');
+      tbody.innerHTML = rows;
+    }
+
+    function renderDrilldown(dayObj) {
+      const titleEl = document.getElementById('drilldownTitle');
+      const subEl = document.getElementById('drilldownSub');
+      const bodyEl = document.getElementById('drilldownBody');
+      if (!dayObj) {
+        titleEl.textContent = 'Treenipäivän erittely';
+        subEl.textContent = 'Valitse treenipäivä vasemmalta';
+        bodyEl.innerHTML = `<div class="empty-state">Ei valittua treenipäivää.</div>`;
+        return;
+      }
+      const setsToShow = filters.workSetsOnly ? dayObj.activeSets : dayObj.allSets;
+      const totalTon = dayObj.activeSets.reduce((a, s) => a + s.tonnageKg, 0);
+      const totalReps = dayObj.activeSets.reduce((a, s) => a + s.repCount, 0);
+      titleEl.textContent = `Treeni ${fmtDateFi(dayObj.date)} (${dayObj.week ? dayObj.week.key : ''})`;
+      subEl.textContent = `${dayObj.activeSets.length} työsarjaa · ${totalReps} toistoa · tonnaasi ${fmtNum(Math.round(totalTon))} kg (näytetään ${setsToShow.length}/${dayObj.allSets.length} sarjaa)`;
+
+      if (!setsToShow.length) {
+        bodyEl.innerHTML = `<div class="empty-state">Tällä päivällä on vain lämmittelysarjoja. Ota "Vain työsarjat" pois päältä nähdäksesi ne.</div>`;
+        return;
+      }
+
+      bodyEl.innerHTML = setsToShow.map((s, idx) => {
+        const a = s.analysis;
+        const e1 = pickE1RM(a, filters.e1rmMode);
+        const vlNow = a.vlFinal;
+        const vlCls = (vlNow === null || a.isWarmup) ? '' : (vlNow > a.redVl ? 'red' : (vlNow > a.cutoffPct ? 'amber' : 'green'));
+        const rirTxt = a.rirEnd === null ? '--' : (a.rirEnd >= 10 ? '10+' : `~${a.rirEnd}`);
+        const hasTrace = (s.reps || []).some((r) => r && r.trace && (r.trace.curve || r.trace.path));
+        const rules = a.cfg ? TRACE_LIFT_RULES[a.cfg.id] : null;
+        return `
+          <div class="set-card ${a.isWarmup ? 'warmup' : ''}">
+            <div class="set-head">
+              <div class="set-title">#${idx + 1} · ${esc(s.exercise)} — ${fmtNum(s.weightKg, 1)} kg × ${s.repCount}</div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <span class="badge ${a.isWarmup ? 'muted' : 'blue'}">${a.isWarmup ? 'Lämmittely' : 'Työsarja'}</span>
+                ${e1.value ? `<span class="badge green">e1RM ${fmtNum(e1.value, 1)} kg (${e1.source})</span>` : ''}
+                ${a.score !== null ? `<span class="badge ${a.gradeClass === 'green' ? 'green' : (a.gradeClass === 'amber' ? 'amber' : 'red')}">RQI ${a.score}</span>` : ''}
+              </div>
+            </div>
+            <div class="vbt-kpi-grid">
+              <div class="vbt-kpi">
+                <span class="vbt-kpi-l">V<sub>best</sub> (m/s)</span>
+                <span class="vbt-kpi-v">${fmtV(a.vBest)}</span>
+                <span class="vbt-kpi-s">${a.pct1RM !== null ? `~${Math.round(a.pct1RM)} % 1RM` : 'ei profiilia'}</span>
+              </div>
+              <div class="vbt-kpi">
+                <span class="vbt-kpi-l">Velocity Loss</span>
+                <span class="vbt-kpi-v ${vlCls}">${vlNow !== null ? vlNow.toFixed(0) + ' %' : '--'}</span>
+                <span class="vbt-kpi-s">raja ${a.cutoffPct} %</span>
+              </div>
+              <div class="vbt-kpi">
+                <span class="vbt-kpi-l">RIR-arvio</span>
+                <span class="vbt-kpi-v">${rirTxt}</span>
+                <span class="vbt-kpi-s">MVT ${fmtV(a.mvt)}</span>
+              </div>
+              <div class="vbt-kpi">
+                <span class="vbt-kpi-l">Kuorma / Epley</span>
+                <span class="vbt-kpi-v">${fmtNum(Math.round(s.tonnageKg))} kg</span>
+                <span class="vbt-kpi-s">${a.epley1RM ? `Epley ${a.epley1RM.toFixed(1)} kg` : '--'}</span>
+              </div>
+            </div>
+            ${a.vBest ? `<div class="svg-box">${buildRepCurveSVG(a)}</div>` : ''}
+            ${hasTrace ? `
+              <div style="margin-top:8px; padding-top:8px; border-top:1px dashed rgba(148,163,184,0.25);">
+                <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">📡 Gpath Pin 80 Hz raakadata</div>
+                <div class="trace-grid">
+                  <div class="svg-box">${buildTraceCurvesSVG(s.reps, a)}</div>
+                  <div class="svg-box">${buildBarPathSVG(s.reps, a, rules)}</div>
+                </div>
+              </div>` : ''}
+          </div>
+        `;
+      }).join('');
+    }
+
+    // --- Tooltip & Chart Click Handlers ---
+    function showTooltip(ev, html) {
+      const tt = document.getElementById('chartTooltip');
+      if (!tt) return;
+      tt.innerHTML = html;
+      tt.style.display = 'block';
+      const pad = 14;
+      const w = tt.offsetWidth || 220;
+      const h = tt.offsetHeight || 100;
+      let left = ev.clientX + pad;
+      let top = ev.clientY + pad;
+      if (left + w > window.innerWidth - 10) left = Math.max(10, ev.clientX - w - pad);
+      if (top + h > window.innerHeight - 10) top = Math.max(10, ev.clientY - h - pad);
+      tt.style.left = `${left}px`;
+      tt.style.top = `${top}px`;
+    }
+    function hideTooltip() {
+      const tt = document.getElementById('chartTooltip');
+      if (tt) tt.style.display = 'none';
+    }
+
+    function buildTooltipForHit(el) {
+      const kind = el.dataset.kind;
+      if (kind === 'week') {
+        const w = lastRenderState.weekly.find((x) => x.key === el.dataset.week);
+        if (!w) return '';
+        return `
+          <div class="tt-title">${esc(w.key)} (${fmtDateShort(w.monday)}–${fmtDateShort(w.sunday)})</div>
+          <div class="tt-row"><span class="tt-k">Tonnaasi</span><span class="tt-v">${fmtNum(Math.round(w.tonnageKg))} kg</span></div>
+          <div class="tt-row"><span class="tt-k">Työsarjat / toistot</span><span class="tt-v">${w.workSets} srj · ${w.workReps} toistoa</span></div>
+          <div class="tt-row"><span class="tt-k">Raskain kuorma</span><span class="tt-v">${w.maxLoadKg !== null ? fmtNum(w.maxLoadKg, 1) + ' kg' : '--'}</span></div>
+          <div class="tt-row"><span class="tt-k">Keskikuorma</span><span class="tt-v">${w.avgLoadKg !== null ? fmtNum(w.avgLoadKg, 1) + ' kg' : '--'}</span></div>
+          <div class="tt-row"><span class="tt-k">Laskennallinen 1RM</span><span class="tt-v" style="color:#f472b6;">${w.bestE1rmKg !== null ? fmtNum(w.bestE1rmKg, 1) + ' kg (' + (w.e1rmSource || '') + ')' : '--'}</span></div>
+          <div style="font-size:10px; color:var(--muted); margin-top:4px;">Klikkaa suodattaaksesi viikon treenit</div>
+        `;
+      }
+      if (kind === 'cycle') {
+        const c = lastRenderState.activeCycle;
+        const it = c && c.intervals[Number(el.dataset.idx)];
+        if (!it) return '';
+        return `
+          <div class="tt-title">${esc(c.exercise)}</div>
+          <div class="tt-row"><span class="tt-k">Väli</span><span class="tt-v">${it.days} päivää</span></div>
+          <div class="tt-row"><span class="tt-k">Edellinen</span><span class="tt-v">${fmtDateFi(it.fromDate)}</span></div>
+          <div class="tt-row"><span class="tt-k">Seuraava</span><span class="tt-v">${fmtDateFi(it.toDate)}</span></div>
+          <div style="font-size:10px; color:var(--muted); margin-top:4px;">Klikkaa avataksesi treenin ${fmtDateShort(it.toDate)}</div>
+        `;
+      }
+      if (kind === 'lv') {
+        const p = lastRenderState.lvProf && lastRenderState.lvProf.allPoints && lastRenderState.lvProf.allPoints[Number(el.dataset.idx)];
+        if (!p) return '';
+        return `
+          <div class="tt-title">${esc(lastRenderState.lvEx || '')}</div>
+          <div class="tt-row"><span class="tt-k">Kuorma</span><span class="tt-v">${fmtNum(p.load, 1)} kg</span></div>
+          <div class="tt-row"><span class="tt-k">V_best</span><span class="tt-v">${fmtV(p.v)} m/s</span></div>
+          <div class="tt-row"><span class="tt-k">Päivä</span><span class="tt-v">${fmtDateFi(p.date)}</span></div>
+        `;
+      }
+      return '';
+    }
+
+    // --- CSV Export ---
+    function buildFilteredCSV() {
+      const header = ['date', 'iso_week', 'exercise', 'weight_kg', 'reps', 'tonnage_kg', 'is_work_set', 'v_best_ms', 'vl_pct', 'rir', 'rqi', 'vbt_e1rm_kg', 'epley_e1rm_kg'];
+      const rows = [header.join(',')];
+      const days = lastRenderState.filteredDays || [];
+      const csvCell = (v) => {
+        const s = String(v ?? '');
+        return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      days.forEach((d) => {
+        const sets = filters.workSetsOnly ? d.activeSets : d.allSets;
+        sets.forEach((s) => {
+          const a = s.analysis;
+          rows.push([
+            d.date,
+            d.week ? d.week.key : '',
+            s.exercise,
+            s.weightKg,
+            s.repCount,
+            Math.round(s.tonnageKg),
+            a.isWarmup ? 0 : 1,
+            a.vBest !== null ? a.vBest.toFixed(3) : '',
+            a.vlFinal !== null ? a.vlFinal.toFixed(1) : '',
+            a.rirEnd !== null ? a.rirEnd : '',
+            a.score !== null ? a.score : '',
+            a.e1RM !== null ? a.e1RM.toFixed(1) : '',
+            a.epley1RM !== null ? a.epley1RM.toFixed(1) : ''
+          ].map(csvCell).join(','));
+        });
+      });
+      return rows.join('\n');
+    }
+
+    // --- Demo Data Generator (for quick preview without login) ---
+    function generateDemoWorkouts() {
+      const today = parseIsoDateUTC(todayISO());
+      const shift = (daysAgo) => toIsoDateUTC(new Date(today.getTime() - daysAgo * 86400000));
+      const makeReps = (v0, drop, n, rom) => Array.from({ length: n }, (_, i) => ({
+        meanVel: Number(Math.max(0.14, v0 - i * drop).toFixed(3)),
+        rangeOfMotionCm: rom
+      }));
+      const out = [];
+      const dlDays = [63, 56, 48, 41, 35, 27, 20, 13, 6];
+      dlDays.forEach((d, idx) => {
+        const w = 140 + idx * 2.5;
+        out.push({
+          date: shift(d),
+          sets: [
+            { id: `dl_w_${idx}`, exercise: 'Maastaveto', weightKg: 90, reps: makeReps(0.74, 0.02, 5, 48) },
+            { id: `dl_1_${idx}`, exercise: 'Maastaveto', weightKg: w, reps: makeReps(0.45 - idx * 0.005, 0.035, 4, 48) },
+            { id: `dl_2_${idx}`, exercise: 'Maastaveto', weightKg: w, reps: makeReps(0.43 - idx * 0.005, 0.038, 4, 47) },
+            { id: `dl_3_${idx}`, exercise: 'Maastaveto', weightKg: w, reps: makeReps(0.42 - idx * 0.005, 0.04, 3, 47) }
+          ]
+        });
+      });
+      const sqDays = [60, 53, 46, 39, 32, 24, 17, 10, 3];
+      sqDays.forEach((d, idx) => {
+        const w = 115 + idx * 2.5;
+        out.push({
+          date: shift(d),
+          sets: [
+            { id: `sq_w_${idx}`, exercise: 'Jalkakyykky', weightKg: 70, reps: makeReps(0.84, 0.02, 5, 62) },
+            { id: `sq_1_${idx}`, exercise: 'Jalkakyykky', weightKg: w, reps: makeReps(0.58, 0.04, 5, 62) },
+            { id: `sq_2_${idx}`, exercise: 'Jalkakyykky', weightKg: w, reps: makeReps(0.56, 0.042, 5, 61) },
+            { id: `bn_1_${idx}`, exercise: 'Penkkipunnerrus', weightKg: 87.5 + idx * 1.25, reps: makeReps(0.44, 0.045, 5, 38) },
+            { id: `bn_2_${idx}`, exercise: 'Penkkipunnerrus', weightKg: 87.5 + idx * 1.25, reps: makeReps(0.42, 0.05, 5, 38) }
+          ]
+        });
+      });
+      // Merge same dates if any
+      const byDate = new Map();
+      out.forEach((w) => {
+        if (!byDate.has(w.date)) byDate.set(w.date, { date: w.date, sets: [] });
+        byDate.get(w.date).sets.push(...w.sets);
+      });
+      return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+    }
+
+    // --- App Lifecycle ---
+    function showAuthView(errText = '') {
+      document.getElementById('authSection').classList.remove('hidden');
+      document.getElementById('dashboardSection').classList.add('hidden');
+      document.getElementById('signOutBtn').classList.add('hidden');
+      const localW = loadJSON(KEY_WORKOUTS_LOCAL, []);
+      document.getElementById('loadLocalBtn').classList.toggle('hidden', !Array.isArray(localW) || localW.length === 0);
+      const msg = document.getElementById('authMsg');
+      if (errText) { msg.className = 'msg-box err'; msg.textContent = errText; }
+      else { msg.className = 'msg-box hidden'; msg.textContent = ''; }
+      setDataStatus('', 'Ei kirjautunut');
+    }
+
+    function showDashboardView() {
+      document.getElementById('authSection').classList.add('hidden');
+      document.getElementById('dashboardSection').classList.remove('hidden');
+      document.getElementById('signOutBtn').classList.toggle('hidden', dataSource !== 'firestore');
+      populateExerciseSelect();
+      renderDashboard();
+    }
+
+    async function loadFromFirestoreAndRender() {
+      setDataStatus('busy', 'Haetaan Firestoresta...');
+      showBanner('', '');
+      try {
+        const res = await fetchAllFromFirestore();
+        workouts = res.workouts;
+        if (res.settings && res.settings.vbtSettings) {
+          vbtSettings = Object.assign({ goal: 'maxStrength', velocityMetric: 'mv', mvtOverride: {}, refMax: { ...DEFAULT_REF_MAX } }, res.settings.vbtSettings);
+        }
+        dataSource = 'firestore';
+        setDataStatus('ok', `Firestore · ${workouts.length} pv (${cloudAuth.email || 'kirjautunut'})`);
+        showDashboardView();
+      } catch (err) {
+        setDataStatus('err', 'Haku epäonnistui');
+        if (!cloudAuth) {
+          showAuthView(err.message || 'Kirjautuminen vaaditaan.');
+        } else {
+          showDashboardView();
+          showBanner('err', `Tietokantahaku epäonnistui: ${err.message}`);
+        }
+      }
+    }
+
+    function loadLocalCache() {
+      const localW = loadJSON(KEY_WORKOUTS_LOCAL, []);
+      const localS = loadJSON(KEY_VBT_SETTINGS_LOCAL, null);
+      workouts = Array.isArray(localW) ? localW : [];
+      if (localS && typeof localS === 'object') {
+        vbtSettings = Object.assign({ goal: 'maxStrength', velocityMetric: 'mv', mvtOverride: {}, refMax: { ...DEFAULT_REF_MAX } }, localS);
+      }
+      dataSource = 'local';
+      setDataStatus('ok', `Paikallinen välimuisti · ${workouts.length} pv`);
+      showDashboardView();
+      showBanner('info', 'Näytetään selaimen paikallisesti tallennettu Gpath Lite -data. Kirjaudu pilveen hakeaksesi Firestoresta.');
+    }
+
+    function loadDemoData() {
+      workouts = generateDemoWorkouts();
+      dataSource = 'demo';
+      setDataStatus('busy', `Esimerkkidata · ${workouts.length} pv`);
+      showDashboardView();
+      showBanner('info', 'Näytetään esimerkkidata. Kirjaudu Firebase-tilillesi nähdäksesi omat synkronoidut treenisi.');
+    }
+
+    function bindEvents() {
+      document.getElementById('loginForm').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const btn = document.getElementById('loginSubmitBtn');
+        btn.disabled = true;
+        btn.textContent = 'Kirjaudutaan...';
+        try {
+          await cloudSignIn(
+            document.getElementById('loginEmail').value,
+            document.getElementById('loginPassword').value
+          );
+          await loadFromFirestoreAndRender();
+        } catch (err) {
+          showAuthView(err.message || 'Kirjautuminen epäonnistui.');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Kirjaudu ja hae treenit';
+        }
+      });
+
+      document.getElementById('loadLocalBtn').addEventListener('click', loadLocalCache);
+      document.getElementById('loadDemoBtn').addEventListener('click', loadDemoData);
+
+      document.getElementById('saveCfgBtn').addEventListener('click', () => {
+        cloudConfigOverride = {
+          projectId: document.getElementById('cfgProjectId').value.trim(),
+          apiKey: document.getElementById('cfgApiKey').value.trim()
+        };
+        saveJSON(KEY_CLOUD_CONFIG_OVERRIDE, cloudConfigOverride);
+        const msg = document.getElementById('authMsg');
+        msg.className = 'msg-box ok';
+        msg.textContent = 'Firebase-projektiasetukset tallennettu.';
+      });
+
+      document.getElementById('refreshBtn').addEventListener('click', () => {
+        if (cloudAuth && cloudAuth.refreshToken) loadFromFirestoreAndRender();
+        else if (dataSource === 'local') loadLocalCache();
+        else showAuthView();
+      });
+
+      document.getElementById('signOutBtn').addEventListener('click', () => {
+        cloudAuth = null;
+        saveJSON(KEY_CLOUD_AUTH, null);
+        workouts = [];
+        dataSource = 'none';
+        showAuthView();
+      });
+
+      document.getElementById('exportCsvBtn').addEventListener('click', () => {
+        const csv = buildFilteredCSV();
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `gpath_dashboard_${todayISO()}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      });
+
+      document.getElementById('exerciseFilter').addEventListener('change', (e) => {
+        filters.exercise = e.target.value;
+        filters.selectedWeek = null;
+        renderDashboard();
+      });
+
+      document.getElementById('rangePills').addEventListener('click', (e) => {
+        const btn = e.target.closest('.range-pill');
+        if (!btn) return;
+        filters.range = btn.dataset.range;
+        filters.dateFrom = '';
+        filters.dateTo = '';
+        filters.selectedWeek = null;
+        document.getElementById('dateFromInput').value = '';
+        document.getElementById('dateToInput').value = '';
+        document.querySelectorAll('.range-pill').forEach((b) => b.classList.toggle('active', b === btn));
+        renderDashboard();
+      });
+
+      document.getElementById('dateFromInput').addEventListener('change', (e) => {
+        filters.dateFrom = e.target.value;
+        filters.selectedWeek = null;
+        document.querySelectorAll('.range-pill').forEach((b) => b.classList.remove('active'));
+        renderDashboard();
+      });
+      document.getElementById('dateToInput').addEventListener('change', (e) => {
+        filters.dateTo = e.target.value;
+        filters.selectedWeek = null;
+        document.querySelectorAll('.range-pill').forEach((b) => b.classList.remove('active'));
+        renderDashboard();
+      });
+
+      document.getElementById('e1rmModeSelect').addEventListener('change', (e) => {
+        filters.e1rmMode = e.target.value;
+        renderDashboard();
+      });
+      document.getElementById('workSetsOnlyChk').addEventListener('change', (e) => {
+        filters.workSetsOnly = e.target.checked;
+        renderDashboard();
+      });
+      document.getElementById('cycleIncludeWarmupChk').addEventListener('change', (e) => {
+        filters.cycleIncludeWarmup = e.target.checked;
+        renderDashboard();
+      });
+      document.getElementById('searchInput').addEventListener('input', (e) => {
+        filters.search = e.target.value;
+        renderDashboard();
+      });
+      document.getElementById('clearWeekFilterBtn').addEventListener('click', () => {
+        filters.selectedWeek = null;
+        renderDashboard();
+      });
+
+      // Delegated clicks: cycle cards, workout rows, SVG hits
+      document.addEventListener('click', (e) => {
+        const cycCard = e.target.closest('.cycle-card');
+        if (cycCard && cycCard.dataset.cycleEx) {
+          filters.exercise = cycCard.dataset.cycleEx;
+          const sel = document.getElementById('exerciseFilter');
+          if (sel) sel.value = filters.exercise;
+          filters.selectedWeek = null;
+          renderDashboard();
+          return;
+        }
+        const row = e.target.closest('tr[data-day]');
+        if (row) {
+          filters.selectedDate = row.dataset.day;
+          renderWorkoutsTable(lastRenderState.visibleDays || []);
+          const dayObj = (lastRenderState.visibleDays || []).find((d) => d.date === filters.selectedDate) || null;
+          renderDrilldown(dayObj);
+          return;
+        }
+        const hit = e.target.closest('.svg-hit');
+        if (hit) {
+          if (hit.dataset.kind === 'week') {
+            filters.selectedWeek = (filters.selectedWeek === hit.dataset.week) ? null : hit.dataset.week;
+            renderDashboard();
+          } else if (hit.dataset.kind === 'cycle') {
+            const c = lastRenderState.activeCycle;
+            const it = c && c.intervals[Number(hit.dataset.idx)];
+            if (it) {
+              filters.selectedWeek = null;
+              filters.selectedDate = it.toDate;
+              renderDashboard();
+            }
+          }
+        }
+      });
+
+      // Delegated hover tooltips for SVG charts
+      document.addEventListener('mousemove', (e) => {
+        const hit = e.target.closest && e.target.closest('.svg-hit');
+        if (!hit) { hideTooltip(); return; }
+        const html = buildTooltipForHit(hit);
+        if (html) showTooltip(e, html);
+        else hideTooltip();
+      });
+      document.addEventListener('mouseleave', hideTooltip);
+    }
+
+    async function init() {
+      cloudConfigOverride = loadJSON(KEY_CLOUD_CONFIG_OVERRIDE, { apiKey: '', projectId: '' }) || { apiKey: '', projectId: '' };
+      const cfg = getFirebaseConfig();
+      const pidEl = document.getElementById('cfgProjectId');
+      const keyEl = document.getElementById('cfgApiKey');
+      if (pidEl) pidEl.value = cloudConfigOverride.projectId || cfg.projectId;
+      if (keyEl) keyEl.value = cloudConfigOverride.apiKey || '';
+
+      const savedAuth = loadJSON(KEY_CLOUD_AUTH, null);
+      if (savedAuth && savedAuth.uid && savedAuth.refreshToken) {
+        cloudAuth = savedAuth;
+      }
+
+      bindEvents();
+
+      if (cloudAuth && cloudAuth.refreshToken) {
+        await loadFromFirestoreAndRender();
+      } else {
+        showAuthView();
+      }
+    }
+
+    init();
+  </script>
+</body>
+</html>
