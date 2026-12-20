@@ -1666,12 +1666,23 @@
       return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
     }
 
+    function isValidIsoDate(str) {
+      if (typeof str !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(str)) return false;
+      const [y, m, d] = str.split('-').map(Number);
+      const dt = new Date(Date.UTC(y, m - 1, d));
+      return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
+    }
+
     function sanitizeWorkouts(raw) {
       if (!Array.isArray(raw)) return [];
       const fallbackEx = (Array.isArray(exercises) && exercises.length > 0) ? exercises[0] : DEFAULT_EXERCISES[0];
       const out = [];
       for (const w of raw) {
-        if (!w || typeof w !== 'object' || typeof w.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(w.date) || !Array.isArray(w.sets)) continue;
+        if (!w || typeof w !== 'object' || !Array.isArray(w.sets)) continue;
+        if (!isValidIsoDate(w.date)) {
+          console.warn('sanitizeWorkouts skipped invalid date:', w.date);
+          continue;
+        }
         const cleanSets = [];
         const seenLegacyCounts = new Map();
         const usedIds = new Set();
@@ -1682,21 +1693,22 @@
             if (!r || typeof r !== 'object') continue;
             if (r.meanVelocity === null || r.meanVelocity === undefined || (typeof r.meanVelocity === 'string' && r.meanVelocity.trim() === '')) continue;
             const mv = Number(r.meanVelocity);
-            if (!Number.isFinite(mv)) continue;
-            const rom = (r.rangeOfMotionCm !== null && r.rangeOfMotionCm !== undefined && Number.isFinite(Number(r.rangeOfMotionCm))) ? Number(r.rangeOfMotionCm) : 0;
-            const pwr = (r.power !== null && r.power !== undefined && Number.isFinite(Number(r.power))) ? Number(r.power) : 0;
-            const low = (r.loweringVelocity !== null && r.loweringVelocity !== undefined && (typeof r.loweringVelocity !== 'string' || r.loweringVelocity.trim() !== '') && Number.isFinite(Number(r.loweringVelocity))) ? Number(r.loweringVelocity) : null;
+            if (!Number.isFinite(mv) || mv < 0) continue;
+            const romRaw = (r.rangeOfMotionCm !== null && r.rangeOfMotionCm !== undefined && Number.isFinite(Number(r.rangeOfMotionCm))) ? Number(r.rangeOfMotionCm) : 0;
+            const pwrRaw = (r.power !== null && r.power !== undefined && Number.isFinite(Number(r.power))) ? Number(r.power) : 0;
+            const lowRaw = (r.loweringVelocity !== null && r.loweringVelocity !== undefined && (typeof r.loweringVelocity !== 'string' || r.loweringVelocity.trim() !== '') && Number.isFinite(Number(r.loweringVelocity))) ? Number(r.loweringVelocity) : null;
             cleanReps.push({
               ...r,
               meanVelocity: mv,
-              rangeOfMotionCm: rom,
-              power: pwr,
-              loweringVelocity: low
+              rangeOfMotionCm: Math.max(0, romRaw),
+              power: Math.max(0, pwrRaw),
+              loweringVelocity: (lowRaw !== null && lowRaw >= 0) ? lowRaw : null
             });
           }
           if (cleanReps.length === 0) continue;
           const ex = (typeof s.exercise === 'string' && s.exercise.trim().length > 0) ? s.exercise : fallbackEx;
-          const wt = (s.weightKg !== null && s.weightKg !== undefined && Number.isFinite(Number(s.weightKg))) ? Number(s.weightKg) : 0;
+          const wtRaw = (s.weightKg !== null && s.weightKg !== undefined && Number.isFinite(Number(s.weightKg))) ? Number(s.weightKg) : 0;
+          const wt = Math.max(0, wtRaw);
           const trNum = Number(s.targetReps);
           const tr = (Number.isFinite(trNum) && Math.trunc(trNum) > 0) ? Math.trunc(trNum) : 5;
           const cleanSet = {
@@ -1778,22 +1790,176 @@
       return memoryStore[key] !== undefined ? memoryStore[key] : fallback;
     }
 
-    function saveJSON(key, val) {
-      memoryStore[key] = val;
+    function isQuotaError(e) {
+      return !!(e && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED' || e.code === 22 || e.code === 1014));
+    }
+
+    function clearWindowNameKey(key) {
       try {
-        if (val === null || val === undefined) localStorage.removeItem(key);
-        else localStorage.setItem(key, JSON.stringify(val));
-      } catch (e) {
-        console.warn('localStorage write fallback:', e);
+        if (typeof window === 'undefined' || !window.name || !window.name.startsWith('{')) return;
+        const wn = readWindowNameStore();
+        if (wn && Object.prototype.hasOwnProperty.call(wn, key)) {
+          delete wn[key];
+          window.name = Object.keys(wn).length ? JSON.stringify(wn) : '';
+        }
+      } catch {}
+    }
+
+    function estimateStorageUsageChars() {
+      let total = 0;
+      try {
+        if (typeof localStorage === 'undefined' || !localStorage) return 0;
+        if (typeof localStorage.length === 'number' && typeof localStorage.key === 'function') {
+          for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (!k || !String(k).startsWith('gpath_')) continue;
+            const v = localStorage.getItem(k);
+            total += String(k).length + (v ? String(v).length : 0);
+          }
+        } else {
+          const keys = [
+            KEY_WORKOUTS, KEY_EXERCISES, KEY_SELECTED_EXERCISE, KEY_VBT_SETTINGS,
+            KEY_CLOUD_AUTH, KEY_CLOUD_CONFIG_OVERRIDE, KEY_SYNC_STATE, KEY_DELETED_SETS,
+            KEY_SETTINGS_UPDATED_AT
+          ];
+          keys.forEach((k) => {
+            const v = localStorage.getItem(k);
+            if (v) total += k.length + String(v).length;
+          });
+        }
+      } catch {}
+      return total;
+    }
+
+    function pruneSetTraceArrays(s, dateStr) {
+      if (!s || !Array.isArray(s.reps) || s.reps.length === 0) return 0;
+      const needsPrune = s.reps.some((r) => r && r.trace && (Array.isArray(r.trace.curve) || Array.isArray(r.trace.path)));
+      if (!needsPrune) return 0;
+      let a = null;
+      try {
+        a = analyzeSet(s.reps, s.exercise, s.weightKg, { dateStr, touchAndGo: !!s.touchAndGo });
+      } catch {}
+      let prunedReps = 0;
+      s.reps.forEach((r, i) => {
+        if (!r || !r.trace || typeof r.trace !== 'object') return;
+        let touched = false;
+        if (Array.isArray(r.trace.curve)) {
+          const sp = splitCurveReps(r.trace.curve);
+          if (sp && sp.count >= 2) r.trace.splitCount = sp.count;
+          delete r.trace.curve;
+          touched = true;
+        }
+        if (Array.isArray(r.trace.path)) {
+          const pd = (a && a.perRep && a.perRep[i]) ? a.perRep[i].pathDev : null;
+          if (Number.isFinite(pd)) r.trace.pathDev = +pd.toFixed(2);
+          delete r.trace.path;
+          touched = true;
+        }
+        if (touched) {
+          r.trace.pruned = true;
+          prunedReps++;
+        }
+      });
+      return prunedReps;
+    }
+
+    function pruneOldTraceArrays(targetWorkouts, opts = {}) {
+      if (!Array.isArray(targetWorkouts) || targetWorkouts.length === 0) return { prunedReps: 0, prunedDays: 0 };
+      const keepRecentDays = (opts.keepRecentDays !== undefined && opts.keepRecentDays !== null) ? opts.keepRecentDays : 30;
+      const skipDirty = !!opts.skipDirty;
+      const aggressive = !!opts.aggressive;
+      const includeNewest = !!opts.includeNewest;
+      const cutoffIso = addDaysIso(todayISO(), -keepRecentDays);
+      const dirtySet = new Set((typeof syncState !== 'undefined' && syncState && Array.isArray(syncState.dirtyDates)) ? syncState.dirtyDates : []);
+      const ordered = [...targetWorkouts].filter((w) => w && typeof w.date === 'string').sort((a, b) => a.date.localeCompare(b.date));
+      const newestDate = ordered.length ? ordered[ordered.length - 1].date : '';
+      let prunedReps = 0;
+      let prunedDays = 0;
+      for (const w of ordered) {
+        if (skipDirty && dirtySet.has(w.date)) continue;
+        if (!aggressive && w.date >= cutoffIso) continue;
+        if (aggressive && !includeNewest && w.date === newestDate) continue;
+        let dayPruned = 0;
+        (w.sets || []).forEach((s) => { dayPruned += pruneSetTraceArrays(s, w.date); });
+        if (dayPruned > 0) {
+          prunedReps += dayPruned;
+          prunedDays++;
+        }
       }
-      // Never persist cloud auth tokens into window.name (cross-origin leak guard)
-      if (key !== KEY_CLOUD_AUTH) {
-        try {
-          const wn = readWindowNameStore();
-          if (val === null || val === undefined) delete wn[key];
-          else wn[key] = val;
-          window.name = JSON.stringify(wn);
-        } catch {}
+      return { prunedReps, prunedDays };
+    }
+
+    function saveJSON(key, val) {
+      if (key === KEY_WORKOUTS || key === KEY_VBT_SETTINGS) {
+        bumpWorkoutsVersion();
+      }
+      const isDelete = (val === null || val === undefined);
+      if (isDelete) delete memoryStore[key];
+      else memoryStore[key] = val;
+      let serialized = null;
+      try {
+        if (isDelete) {
+          localStorage.removeItem(key);
+        } else {
+          serialized = JSON.stringify(val);
+          localStorage.setItem(key, serialized);
+        }
+        clearWindowNameKey(key);
+        return true;
+      } catch (e) {
+        if (isQuotaError(e)) {
+          if (key === KEY_WORKOUTS && Array.isArray(val)) {
+            const passes = [
+              { keepRecentDays: 30, skipDirty: true, aggressive: false },
+              { keepRecentDays: 30, skipDirty: false, aggressive: false },
+              { keepRecentDays: 0, skipDirty: false, aggressive: true }
+            ];
+            let totalPruned = 0;
+            for (const pass of passes) {
+              const res = pruneOldTraceArrays(val, pass);
+              totalPruned += res.prunedReps;
+              if (res.prunedReps > 0) {
+                bumpWorkoutsVersion();
+                try {
+                  localStorage.setItem(key, JSON.stringify(val));
+                  clearWindowNameKey(key);
+                  if (typeof showPinNotice === 'function') {
+                    const cloudTxt = (typeof cloudAuth !== 'undefined' && cloudAuth) ? ' (pilvessä myös täydet käyrät).' : '.';
+                    showPinNotice(`ℹ Tallennustila täyttymässä – vanhojen sarjojen 80 Hz käyräkuvaajat (${totalPruned} toistoa) karsittiin paikallisesti. Sarjat, mittausarvot ja analyysi säilyivät${cloudTxt}`, 7000);
+                  }
+                  return true;
+                } catch (retryErr) {
+                  if (!isQuotaError(retryErr)) break;
+                }
+              }
+            }
+            if (typeof showPinNotice === 'function') {
+              showPinNotice('⚠ Tallennustila täynnä! Uusia sarjoja ei voitu tallentaa pysyvästi. Vie JSON-/CSV-varmuuskopio Asetuksista tai Kalenterista.', 0);
+            }
+            return false;
+          }
+          if (typeof showPinNotice === 'function') {
+            showPinNotice('⚠ Tallennustila täynnä! Asetuksia ei voitu tallentaa pysyvästi.', 0);
+          }
+          return false;
+        }
+        console.warn('localStorage write fallback:', e);
+        // Never persist cloud auth tokens or large payloads into window.name
+        if (key !== KEY_CLOUD_AUTH) {
+          try {
+            if (isDelete) {
+              clearWindowNameKey(key);
+            } else {
+              if (serialized === null) serialized = JSON.stringify(val);
+              if (serialized.length < 512 * 1024) {
+                const wn = readWindowNameStore();
+                wn[key] = val;
+                window.name = JSON.stringify(wn);
+              }
+            }
+          } catch {}
+        }
+        return false;
       }
     }
 
@@ -2557,7 +2723,7 @@
       if (state === 'active') {
         const w = (activeSetMeta && activeSetMeta.weightKg !== undefined)
           ? activeSetMeta.weightKg
-          : (parseFloat(document.getElementById('weightInput').value) || 0);
+          : getWeightInputKg();
         setStatus(`● Sarja #${displaySetNum} · ${w} kg`, 'ready');
       } else if (state === 'rest' && currentSetSaved && lastSetStoppedAt > 0) {
         const elapsed = Math.floor((Date.now() - lastSetStoppedAt) / 1000);
@@ -3195,11 +3361,31 @@
       return completedCount + 1;
     }
 
+    function getWeightInputKg() {
+      const el = document.getElementById('weightInput');
+      if (!el) return 0;
+      const v = parseFloat(String(el.value || '').replace(',', '.'));
+      return (Number.isFinite(v) && v > 0) ? v : 0;
+    }
+
+    function getTargetRepsInput() {
+      const el = document.getElementById('targetRepsInput');
+      if (!el) return 5;
+      const v = parseInt(el.value, 10);
+      return (Number.isFinite(v) && v >= 1) ? Math.min(100, v) : 5;
+    }
+
+    function setBatteryText(pct) {
+      if (!Number.isFinite(pct) || pct < 0 || pct > 100) return;
+      const el = document.getElementById('batteryText');
+      if (el) el.textContent = `• ${Math.round(pct)}%`;
+    }
+
     function snapshotCurrentSetMeta() {
       const selVal = document.getElementById('exerciseSelect').value;
       const exercise = (selVal && selVal !== ADD_NEW_EX_VALUE) ? selVal : (exercises[0] || DEFAULT_EXERCISES[0]);
-      const weightKg = parseFloat(document.getElementById('weightInput').value) || 0;
-      const targetReps = parseInt(document.getElementById('targetRepsInput').value, 10) || 5;
+      const weightKg = getWeightInputKg();
+      const targetReps = getTargetRepsInput();
       const tngToggleEl = document.getElementById('tngToggle');
       return {
         exercise,
@@ -3578,14 +3764,14 @@
       }
       const pwr = v2ParsePowerStatus(await v2ReadOptional(powerChar));
       if (pwr && pwr.batteryPct !== null) {
-        document.getElementById('batteryText').textContent = `• ${Math.round(pwr.batteryPct)}%`;
+        setBatteryText(pwr.batteryPct);
       } else {
         try {
           const batSvc = await server.getPrimaryService(BLE_BATTERY_SVC_UUID);
           const batChr = await batSvc.getCharacteristic(BLE_BATTERY_CHR_UUID);
           const batDv = await batChr.readValue();
           if (batDv && batDv.byteLength >= 1) {
-            document.getElementById('batteryText').textContent = `• ${batDv.getUint8(0)}%`;
+            setBatteryText(batDv.getUint8(0));
           }
         } catch {}
       }
@@ -3992,10 +4178,10 @@
     }
 
     function recalculateRepsPower(reps, weightKg) {
-      const w = Number(weightKg) || 0;
+      const w = Math.max(0, Number(weightKg) || 0);
       reps.forEach((r) => {
         const a = Number(r.propulsiveAcceleration) || 0;
-        const v = Number(r.meanVelocity) || 0;
+        const v = Math.max(0, Number(r.meanVelocity) || 0);
         r.power = w * (9.80665 + 0.58 * a) * v;
       });
     }
@@ -4005,8 +4191,8 @@
       const dateStr = document.getElementById('workoutDate').value || todayISO();
       const selVal = document.getElementById('exerciseSelect').value;
       const currentExercise = (selVal && selVal !== ADD_NEW_EX_VALUE) ? selVal : (exercises[0] || DEFAULT_EXERCISES[0]);
-      const currentWeightKg = parseFloat(document.getElementById('weightInput').value) || 0;
-      const currentTargetReps = parseInt(document.getElementById('targetRepsInput').value, 10) || 5;
+      const currentWeightKg = getWeightInputKg();
+      const currentTargetReps = getTargetRepsInput();
       const tngToggleEl = document.getElementById('tngToggle');
 
       const meta = metaOverride || activeSetMeta || {
@@ -4046,6 +4232,7 @@
       resumeSetAfterReconnect = false;
       resumeSetDisconnectedAt = 0;
 
+      historyPageLimit = HISTORY_PAGE_SIZE;
       persistWorkoutsChange([dateStr]);
       selectedHistoryDate = dateStr;
       renderCalendar();
@@ -4312,7 +4499,7 @@
       vbtCutoffSoundPlayed = false;
       if (!isFreeMode() && vbtOnNewRep()) return; // set auto-stopped at the velocity-loss cutoff
 
-      const targetReps = parseInt(document.getElementById('targetRepsInput').value, 10) || 5;
+      const targetReps = getTargetRepsInput();
       const extraOk = (!isFreeMode() && currentReps.length >= targetReps) ? liveExtraRepHint(targetReps) : null;
       if (extraOk) {
         // "+1 toisto ok": älä lopeta sarjaa automaattisesti, keskeytä taustamusiikki puhekehotteen ajaksi ja jatka sitten
@@ -4392,7 +4579,7 @@
         currentReps.pop();
       }
 
-      const weightKg = parseFloat(document.getElementById('weightInput').value) || 0;
+      const weightKg = getWeightInputKg();
       if (!activeSetMeta) {
         activeSetMeta = snapshotCurrentSetMeta();
       } else if (currentReps.length === 0) {
@@ -4495,7 +4682,7 @@
       const val = dv.getFloat32(1, true); // little-endian Float32
 
       if (type === 0x81) {
-        document.getElementById('batteryText').textContent = `• ${Math.round(val)}%`;
+        setBatteryText(val);
         return;
       }
 
@@ -4686,7 +4873,7 @@
           logBleDiag('v2-dl-ecc-recover', `Maastavedon nosto palautettu laskusta (win=${missedWinId}->${rec.windowId}, eccMv=${eccVel.toFixed(2)} m/s, eccRom=${rec.romCm.toFixed(1)} cm)`);
           showPinNotice('ℹ Maastavedon nosto kirjattu laskun perusteella (vajaa data)', 3000);
           if (eccVel > 0.60 && vbtSettings && vbtSettings.loweringWarnSound) soundLoweringWarn();
-          const targetReps = parseInt(document.getElementById('targetRepsInput').value, 10) || 5;
+          const targetReps = getTargetRepsInput();
           const extraOk = (!isFreeMode() && currentReps.length >= targetReps) ? liveExtraRepHint(targetReps) : null;
           if (extraOk) {
             playExtraRepVoiceCue();
@@ -4775,7 +4962,7 @@
       if (b0 === 0xEC) {
         const pwr = v2ParsePowerStatus(dv);
         if (pwr && pwr.batteryPct !== null) {
-          document.getElementById('batteryText').textContent = `• ${Math.round(pwr.batteryPct)}%`;
+          setBatteryText(pwr.batteryPct);
         }
         return;
       }
@@ -5563,6 +5750,7 @@
     }
 
     function attachTraceToRecentSet(raw) {
+      try {
       const now = Date.now();
       // candidate: open set in progress / just finished, else the most recently saved set
       let targets = [];
@@ -5582,7 +5770,7 @@
         if (cand) { targets.push(cand.reps); targetSet = cand; exercise = cand.exercise; }
       }
       if (!targets.length) { lastTraceFailed = true; lastTraceStatus = '📡 Raakadata vastaanotettu, mutta sarjaa ei löytynyt'; return; }
-      const setWeightKg = (targetSet && Number(targetSet.weightKg)) || (activeSetMeta && Number(activeSetMeta.weightKg)) || (parseFloat(document.getElementById('weightInput').value) || 0);
+      const setWeightKg = (targetSet && Number(targetSet.weightKg)) || (activeSetMeta && Number(activeSetMeta.weightKg)) || getWeightInputKg();
       let setDate = document.getElementById('workoutDate').value || todayISO();
       if (targetSet) {
         const coords = findSetCoordinates(targetSet);
@@ -5749,19 +5937,23 @@
       }
       renderCalendar();
       renderHistoryList();
+      } finally {
+        bumpWorkoutsVersion();
+      }
     }
     let pendingTraceMeta = null;
 
     // ---------- per-rep path / technique scoring ----------
     function pathTemplateDeviation(path, tmpl) {
-      if (!path || !tmpl || path.length !== tmpl.length) return null;
+      if (!Array.isArray(path) || !Array.isArray(tmpl) || path.length === 0 || path.length !== tmpl.length) return null;
       // compare shapes after aligning both to start at x = 0
       let ss = 0;
       for (let i = 0; i < path.length; i++) {
         const d = (path[i][0] - path[0][0]) - (tmpl[i][0] - tmpl[0][0]);
         ss += d * d;
       }
-      return Math.sqrt(ss / path.length);
+      const res = Math.sqrt(ss / path.length);
+      return Number.isFinite(res) ? res : null;
     }
 
     async function saveTextFile(text, filename, mimeType = 'text/csv', extLabel = 'CSV', ext = '.csv') {
@@ -5826,7 +6018,7 @@
       const out = {};
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
       for (const [dateStr, map] of Object.entries(raw)) {
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || !map || typeof map !== 'object' || Array.isArray(map)) continue;
+        if (!isValidIsoDate(dateStr) || !map || typeof map !== 'object' || Array.isArray(map)) continue;
         const clean = {};
         for (const [sid, ts] of Object.entries(map)) {
           const n = Number(ts);
@@ -5841,7 +6033,7 @@
       const def = { dirtyDates: [], settingsDirty: false, lastPullAt: 0, lastSyncAt: 0, lastError: '' };
       if (!raw || typeof raw !== 'object') return def;
       const dirty = Array.isArray(raw.dirtyDates)
-        ? [...new Set(raw.dirtyDates.filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)))]
+        ? [...new Set(raw.dirtyDates.filter((d) => isValidIsoDate(d)))]
         : [];
       return {
         dirtyDates: dirty,
@@ -5907,7 +6099,7 @@
       const set = new Set(syncState.dirtyDates);
       let added = false;
       for (const d of dates) {
-        if (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && !set.has(d)) {
+        if (isValidIsoDate(d) && !set.has(d)) {
           set.add(d);
           added = true;
         }
@@ -5919,7 +6111,7 @@
     }
 
     function recordDeletedSet(dateStr, setObj, ts = Date.now()) {
-      if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || !setObj || !setObj.id) return;
+      if (!isValidIsoDate(dateStr) || !setObj || !setObj.id) return;
       if (!deletedSets[dateStr]) deletedSets[dateStr] = {};
       deletedSets[dateStr][setObj.id] = Math.max(deletedSets[dateStr][setObj.id] || 0, Math.trunc(ts));
       saveDeletedSets();
@@ -6120,6 +6312,10 @@
     }
 
     // --- Set-Level Conflict Merge ---
+    function setHasPrunedTrace(s) {
+      return !!(s && Array.isArray(s.reps) && s.reps.some((r) => r && r.trace && r.trace.pruned));
+    }
+
     function setTraceRichness(s) {
       if (!s || !Array.isArray(s.reps)) return 0;
       let score = s.traceMeta ? 2 : 0;
@@ -6157,6 +6353,9 @@
         if (tNew > tOld) {
           byId.set(s.id, s);
         } else if (tNew === tOld) {
+          if (setHasPrunedTrace(existing) && !setHasPrunedTrace(s)) {
+            return;
+          }
           const richNew = setTraceRichness(s);
           const richOld = setTraceRichness(existing);
           if (richNew > richOld) byId.set(s.id, s);
@@ -6184,11 +6383,39 @@
       const localCanon = canon(lSets, localDel || {});
       const remoteCanon = canon(rSets, remoteDel || {});
 
+      const rById = new Map(rSets.map((s) => [s.id, s]));
+      const prunedSameVerIds = new Set();
+      for (const ms of mergedSets) {
+        if (setHasPrunedTrace(ms)) {
+          const rs = rById.get(ms.id);
+          if (rs && (Number(rs.updatedAt) || 0) === (Number(ms.updatedAt) || 0)) {
+            prunedSameVerIds.add(ms.id);
+          }
+        }
+      }
+      const canonForRemote = (setsArr, delObj) => JSON.stringify({
+        s: setsArr.map((s) => {
+          if (!prunedSameVerIds.has(s.id)) return s;
+          return {
+            ...s,
+            reps: (s.reps || []).map((r) => {
+              if (!r || !r.trace) return r;
+              const { curve, path, pruned, splitCount, pathDev, ...restTrace } = r.trace;
+              return { ...r, trace: restTrace };
+            })
+          };
+        }),
+        d: Object.keys(delObj || {}).sort().map((k) => [k, delObj[k]])
+      });
+      const changedRemote = prunedSameVerIds.size > 0
+        ? (canonForRemote(mergedSets, mergedDel) !== canonForRemote(rSets, remoteDel || {}))
+        : (mergedCanon !== remoteCanon);
+
       return {
         sets: mergedSets,
         deletedSets: mergedDel,
         changedLocal: mergedCanon !== localCanon,
-        changedRemote: mergedCanon !== remoteCanon
+        changedRemote
       };
     }
 
@@ -6387,6 +6614,45 @@
       const base = firestoreDocBase(cfg, uid);
       const wObj = workouts.find((w) => w.date === dateStr);
       const daySets = wObj && Array.isArray(wObj.sets) ? wObj.sets.map(encodeSetForCloud) : [];
+      if (wObj && Array.isArray(wObj.sets) && wObj.sets.some(setHasPrunedTrace)) {
+        try {
+          const gResp = await firestoreFetch(`${base}/workouts/${encodeURIComponent(dateStr)}`, { method: 'GET' });
+          if (gResp.ok) {
+            const gDoc = await gResp.json().catch(() => null);
+            const parsedRemote = gDoc ? parseRemoteWorkoutDoc(gDoc) : null;
+            if (parsedRemote && Array.isArray(parsedRemote.sets)) {
+              const rById = new Map(parsedRemote.sets.map((s) => [s.id, s]));
+              daySets.forEach((ds) => {
+                const rs = rById.get(ds.id);
+                if (!rs || !Array.isArray(ds.reps) || !Array.isArray(rs.reps)) return;
+                const usedRemote = new Set();
+                ds.reps.forEach((dr, idx) => {
+                  if (!dr || !dr.trace || !dr.trace.pruned) return;
+                  let rr = null;
+                  if (ds.reps.length === rs.reps.length && rs.reps[idx]) {
+                    rr = rs.reps[idx];
+                  } else {
+                    const rIdx = rs.reps.findIndex((cand, j) =>
+                      !usedRemote.has(j) && cand && cand.trace &&
+                      Number(cand.t) === Number(dr.t) &&
+                      Math.abs((Number(cand.meanVelocity) || 0) - (Number(dr.meanVelocity) || 0)) < 0.002
+                    );
+                    if (rIdx >= 0) { usedRemote.add(rIdx); rr = rs.reps[rIdx]; }
+                  }
+                  if (!rr || !rr.trace) return;
+                  if (Array.isArray(rr.trace.curve) && !Array.isArray(dr.trace.curveFlat)) {
+                    dr.trace.curveFlat = flattenPairs(rr.trace.curve);
+                  }
+                  if (Array.isArray(rr.trace.path) && !Array.isArray(dr.trace.pathFlat)) {
+                    dr.trace.pathFlat = flattenPairs(rr.trace.path);
+                  }
+                  delete dr.trace.pruned;
+                });
+              });
+            }
+          }
+        } catch {}
+      }
       const dayDel = deletedSets[dateStr] || {};
       const payload = {
         fields: toFirestoreFields({
@@ -6578,8 +6844,7 @@
           saveSyncState();
 
           if (localChanged || settingsChangedLocal) {
-            _ownCostCache = { sig: '', map: new Map() };
-            _mvtCache = { sig: '', map: {} };
+            bumpWorkoutsVersion();
             try { renderExerciseSelect(); } catch {}
             try { renderLiveSet(); } catch {}
             try { renderCalendar(); } catch {}
@@ -6701,7 +6966,7 @@
       for (let i = 1; i < rows.length; i++) {
         const r = rows[i];
         const dateStr = String(r[iDate] ?? '').trim();
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) continue;
+        if (!isValidIsoDate(dateStr)) continue;
         const mv = numOrNull(r, iMv);
         if (mv === null) continue;
         const ex = String(r[iEx] ?? '').trim();
@@ -6799,7 +7064,7 @@
           existingIds.add(s.id);
           importedSets++;
           dayAdded++;
-          if (!exercises.includes(s.exercise)) {
+          if (!findCanonicalExercise(s.exercise)) {
             exercises.push(s.exercise);
             exercisesAdded = true;
           }
@@ -6817,8 +7082,7 @@
         try { renderExerciseSelect(); } catch {}
       }
       if (affectedDates.length > 0) {
-        _ownCostCache = { sig: '', map: new Map() };
-        _mvtCache = { sig: '', map: {} };
+        bumpWorkoutsVersion();
         persistWorkoutsChange(affectedDates);
         try { renderLiveSet(); } catch {}
         try { renderCalendar(); } catch {}
@@ -6884,7 +7148,15 @@
       if (Array.isArray(data.exercises)) {
         const cleanEx = data.exercises.filter((e) => typeof e === 'string' && e.trim().length > 0);
         const mergedEx = [...exercises];
-        cleanEx.forEach((e) => { if (!mergedEx.includes(e)) mergedEx.push(e); });
+        const seenLower = new Set(mergedEx.map((e) => e.toLocaleLowerCase('fi-FI')));
+        cleanEx.forEach((e) => {
+          const trimmed = e.trim();
+          const low = trimmed.toLocaleLowerCase('fi-FI');
+          if (!seenLower.has(low)) {
+            seenLower.add(low);
+            mergedEx.push(trimmed);
+          }
+        });
         if (mergedEx.length !== exercises.length) {
           exercises = mergedEx;
           saveJSON(KEY_EXERCISES, exercises);
@@ -6901,8 +7173,7 @@
       if (settingsUpdated) markSettingsDirty({ skipSchedule: true });
       if (affectedDates.size > 0 || settingsUpdated) {
         saveDeletedSets();
-        _ownCostCache = { sig: '', map: new Map() };
-        _mvtCache = { sig: '', map: {} };
+        bumpWorkoutsVersion();
         persistWorkoutsChange([...affectedDates]);
         try { renderExerciseSelect(); } catch {}
         try { renderLiveSet(); } catch {}
@@ -6979,7 +7250,7 @@
       return `rgb(${lerp(147, 239)},${lerp(197, 68)},${lerp(253, 68)})`;
     }
     function buildTraceCurvesSVG(reps, a) {
-      const items = reps.map((r, i) => ({ r, i })).filter((x) => x.r.trace && x.r.trace.curve && !(a.perRep[x.i] && a.perRep[x.i].suspect));
+      const items = reps.map((r, i) => ({ r, i })).filter((x) => x.r.trace && Array.isArray(x.r.trace.curve) && x.r.trace.curve.length > 0 && !(a.perRep[x.i] && a.perRep[x.i].suspect));
       if (!items.length) return '';
       const W = 340, H = 180, padL = 34, padR = 10, padT = 10, padB = 24;
       const xMax = Math.max(10, ...items.map((x) => x.r.trace.curve[x.r.trace.curve.length - 1][0]));
@@ -6997,7 +7268,7 @@
       items.forEach(({ r, i }, k) => {
         const col = i === a.vBestIdx ? '#3b82f6' : repColor(k, items.length);
         s += `<polyline points="${r.trace.curve.map((c) => `${X(c[0]).toFixed(1)},${Y(c[1] / 1000).toFixed(1)}`).join(' ')}" fill="none" stroke="${col}" stroke-width="${i === a.vBestIdx ? 2.4 : 1.6}" opacity="0.95"/>`;
-        if (r.trace.stick) {
+        if (r.trace.stick && Number.isFinite(r.trace.stick.h) && Number.isFinite(r.trace.stick.vmin)) {
           s += `<circle cx="${X(r.trace.stick.h)}" cy="${Y(r.trace.stick.vmin)}" r="4" fill="#0f172a" stroke="#f9a8d4" stroke-width="2"/>`;
         }
         const last = r.trace.curve[r.trace.curve.length - 1];
@@ -7006,7 +7277,7 @@
       return s + '</svg>';
     }
     function buildBarPathSVG(reps, a, rules) {
-      const items = reps.map((r, i) => ({ r, i })).filter((x) => x.r.trace && x.r.trace.path && !(a.perRep[x.i] && a.perRep[x.i].suspect));
+      const items = reps.map((r, i) => ({ r, i })).filter((x) => x.r.trace && Array.isArray(x.r.trace.path) && x.r.trace.path.length > 0 && !(a.perRep[x.i] && a.perRep[x.i].suspect));
       if (!items.length) return '';
       const W = 340, H = 230, padL = 34, padR = 10, padT = 10, padB = 24;
       const xs = items.flatMap((x) => x.r.trace.path.map((p) => p[0] - x.r.trace.path[0][0]));
@@ -7035,32 +7306,41 @@
     }
     function buildTraceSectionHTML(s, a) {
       const reps = s.reps || [];
-      if (!reps.some((r) => r.trace)) {
+      if (!reps.some((r) => r && r.trace)) {
         return `<div style="font-size:11px; color:var(--muted); margin-top:8px; line-height:1.4;">📡 Ei Gpath Pin -raakadataa tälle sarjalle. Pin lähettää 80 Hz aikasarjan automaattisesti ~5–10 s viimeisen toiston jälkeen – odota hetki ennen seuraavaa sarjaa, niin kuolokohta, tankoreitti ja kallistus analysoidaan.</div>`;
       }
       const rules = a.cfg ? TRACE_LIFT_RULES[a.cfg.id] : null;
       const meta = s.traceMeta || {};
-      const hasPath = reps.some((r) => r.trace && r.trace.path);
+      const hasCurve = reps.some((r) => r && r.trace && Array.isArray(r.trace.curve) && r.trace.curve.length > 0);
+      const hasPath = reps.some((r) => r && r.trace && Array.isArray(r.trace.path) && r.trace.path.length > 0);
+      const isPruned = reps.some((r) => r && r.trace && r.trace.pruned);
       const flagTxt = { stick: 'kuolokohta < 0.10 m/s', tech: 'tankoreitti hajosi', dx: 'vaakasiirtymä', tilt: 'kallistus', drift: 'IMU-ajautuma', merged: 'yhdistetty', partial: 'vajaa data' };
       const rows = reps.map((r, i) => {
         const p = a.perRep[i]; const t = r.trace;
-        if (!t) return `<tr><td>${i + 1}</td><td colspan="6" style="color:var(--muted)">ei raakadataa</td><td>${p && p.rqi !== null ? Math.round(p.rqi) : '--'}</td></tr>`;
-        const st = t.stick ? `${t.stick.h.toFixed(0)} cm<br><span class="${t.stick.vmin < 0.10 ? 'red' : t.stick.vmin < 0.2 ? 'amber' : ''}">${t.stick.vmin.toFixed(2)}</span>` : '–';
-        const mid = t.midMin ? t.midMin.v.toFixed(2) : '--';
-        const dx = t.dxMax !== null ? `<span class="${rules && rules.dxMax && Math.abs(t.dxMax) > rules.dxMax ? 'amber' : ''}">${t.dxMax > 0 ? '+' : ''}${t.dxMax.toFixed(1)}</span>` : '--';
-        const dev = p && p.pathDev !== null && p.pathDev !== undefined ? `<span class="${rules && p.pathDev > rules.templMax ? 'amber' : ''}">${p.pathDev.toFixed(1)}</span>` : '--';
-        const tl = t.tilt !== null ? `<span class="${t.tilt > TILT_WARN_DEG ? 'amber' : ''}">${t.tilt.toFixed(1)}°</span>` : '--';
-        const rq = p && p.rqi !== null ? `<strong class="${p.rqi >= 70 ? 'green' : p.rqi >= 50 ? 'amber' : 'red'}">${Math.round(p.rqi)}</strong>` : '--';
+        if (!t) return `<tr><td>${i + 1}</td><td colspan="6" style="color:var(--muted)">ei raakadataa</td><td>${p && Number.isFinite(p.rqi) ? Math.round(p.rqi) : '--'}</td></tr>`;
+        const st = (t.stick && Number.isFinite(t.stick.h) && Number.isFinite(t.stick.vmin))
+          ? `${t.stick.h.toFixed(0)} cm<br><span class="${t.stick.vmin < 0.10 ? 'red' : t.stick.vmin < 0.2 ? 'amber' : ''}">${t.stick.vmin.toFixed(2)}</span>`
+          : '–';
+        const mid = (t.midMin && Number.isFinite(t.midMin.v)) ? t.midMin.v.toFixed(2) : '--';
+        const dx = Number.isFinite(t.dxMax) ? `<span class="${rules && rules.dxMax && Math.abs(t.dxMax) > rules.dxMax ? 'amber' : ''}">${t.dxMax > 0 ? '+' : ''}${t.dxMax.toFixed(1)}</span>` : '--';
+        const dev = (p && Number.isFinite(p.pathDev)) ? `<span class="${rules && p.pathDev > rules.templMax ? 'amber' : ''}">${p.pathDev.toFixed(1)}</span>` : '--';
+        const tl = Number.isFinite(t.tilt) ? `<span class="${t.tilt > TILT_WARN_DEG ? 'amber' : ''}">${t.tilt.toFixed(1)}°</span>` : '--';
+        const rq = (p && Number.isFinite(p.rqi)) ? `<strong class="${p.rqi >= 70 ? 'green' : p.rqi >= 50 ? 'amber' : 'red'}">${Math.round(p.rqi)}</strong>` : '--';
         const fl = p && p.flags && p.flags.length ? `<div style="font-size:10px; color:#fcd34d;">${p.flags.map((f) => flagTxt[f]).join(', ')}</div>` : '';
-        return `<tr><td>${i + 1}${r.recoveredFromTrace ? ' 📡' : ''}</td><td>${st}</td><td>${mid}</td><td>${dx}</td><td>${dev}</td><td>${tl}</td><td>${t.pauseMs !== null && t.pauseMs !== undefined ? (t.pauseMs / 1000).toFixed(1) + ' s' : '--'}</td><td>${rq}${fl}</td></tr>`;
+        return `<tr><td>${i + 1}${r.recoveredFromTrace ? ' 📡' : ''}</td><td>${st}</td><td>${mid}</td><td>${dx}</td><td>${dev}</td><td>${tl}</td><td>${Number.isFinite(t.pauseMs) ? (t.pauseMs / 1000).toFixed(1) + ' s' : '--'}</td><td>${rq}${fl}</td></tr>`;
       }).join('');
+      const curvesHtml = hasCurve
+        ? `<div style="font-size:11px; color:var(--muted); margin:4px 0 2px;">Nopeus liikematkan funktiona (Butterworth 8 Hz) · ◯ = kuolokohta (V<sub>min</sub>)</div>${buildTraceCurvesSVG(reps, a)}`
+        : (isPruned ? `<div style="font-size:11px; color:var(--muted); margin-top:4px;">Vanhemman sarjan 80 Hz käyräpisteet on karsittu paikallisen tallennustilan säästämiseksi (mittausarvot ja analyysi säilytetty).</div>` : '');
+      const pathHtml = hasPath
+        ? `<div style="font-size:11px; color:var(--muted); margin:6px 0 2px;">Tankoreitti sivulta (kokeellinen: IMU-kaksoisintegrointi, suunta ±)</div>${buildBarPathSVG(reps, a, rules)}`
+        : (isPruned ? '' : `<div style="font-size:11px; color:var(--muted); margin-top:4px;">Tankoreittiä ja kallistusta ei voitu laskea: tangon akselia ei tunnistettu anturin asennosta. Valitse akseli Analyysi → VBT-asetukset.</div>`);
       return `
         <div style="margin-top:10px; padding-top:8px; border-top:1px dashed rgba(148,163,184,0.25);">
           <div class="row"><strong style="font-size:12px;">📡 Gpath Pin -raakadata (80 Hz)</strong>
             <span style="font-size:10px; color:var(--muted);">${meta.samples ? meta.samples + ' näytettä' : ''}${meta.barAxis ? ' · tangon akseli ' + meta.barAxis.toUpperCase() : ''}</span></div>
-          <div style="font-size:11px; color:var(--muted); margin:4px 0 2px;">Nopeus liikematkan funktiona (Butterworth 8 Hz) · ◯ = kuolokohta (V<sub>min</sub>)</div>
-          ${buildTraceCurvesSVG(reps, a)}
-          ${hasPath ? `<div style="font-size:11px; color:var(--muted); margin:6px 0 2px;">Tankoreitti sivulta (kokeellinen: IMU-kaksoisintegrointi, suunta ±)</div>${buildBarPathSVG(reps, a, rules)}` : `<div style="font-size:11px; color:var(--muted); margin-top:4px;">Tankoreittiä ja kallistusta ei voitu laskea: tangon akselia ei tunnistettu anturin asennosta. Valitse akseli Analyysi → VBT-asetukset.</div>`}
+          ${curvesHtml}
+          ${pathHtml}
           <div style="overflow-x:auto; margin-top:6px;"><table class="ana-table">
             <thead><tr><th>#</th><th>Kuolo&shy;kohta</th><th>V<sub>min</sub> 20–80 %</th><th>ΔX max</th><th>Poikk. parh.</th><th>Kallist.</th><th>Tauko</th><th>RQI</th></tr></thead>
             <tbody>${rows}</tbody></table></div>
@@ -7174,6 +7454,8 @@
       const baseAnchor = rm ? rm.e1RM : null;
       const cfg = getLiftCfg(exerciseName);
       if (!cfg) return baseAnchor;
+      const caches = getVbtCaches();
+      if (caches.anchor1RM.has(cfg.id)) return caches.anchor1RM.get(cfg.id);
       // Opi automaattisesti myös treenihistorian raskaista tehdyistä sarjoista (1–8 toistoa, ≥78 % ankkurista),
       // jolloin ankkuri nousee automaattisesti voimatasojen kehittyessä ilman että kevyet lämmittelyt vääristävät sitä
       const minHeavyKg = baseAnchor ? baseAnchor * 0.78 : (cfg.id === 'bench' ? 75 : 100);
@@ -7192,8 +7474,11 @@
           }
         });
       });
-      if (baseAnchor && bestProven > baseAnchor) return bestProven;
-      return baseAnchor || (bestProven > 0 ? bestProven : null);
+      const res = (baseAnchor && bestProven > baseAnchor)
+        ? bestProven
+        : (baseAnchor || (bestProven > 0 ? bestProven : null));
+      caches.anchor1RM.set(cfg.id, res);
+      return res;
     }
     function taperedMvtShift(cfg, mvt, v) {
       if (!cfg || mvt === null || mvt === undefined) return 0;
@@ -7238,8 +7523,11 @@
       return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
     }
     function vbtLinReg(xs, ys) {
+      if (!Array.isArray(xs) || !Array.isArray(ys) || xs.length !== ys.length || xs.length < 2) return null;
       const n = xs.length;
-      if (n < 2) return null;
+      for (let i = 0; i < n; i++) {
+        if (!Number.isFinite(xs[i]) || !Number.isFinite(ys[i])) return null;
+      }
       const mx = xs.reduce((a, b) => a + b, 0) / n;
       const my = ys.reduce((a, b) => a + b, 0) / n;
       let sxy = 0, sxx = 0, syy = 0;
@@ -7291,14 +7579,37 @@
     // --- Suspect rep detection (unrack / positioning / partial ROM / bar-rack) ---
     // --- Yhdistyneet toistot: useita toistoja tallentunut yhdeksi (ROM >> tavallinen) ---
     const MERGED_ROM_FACTOR = 1.6;
-    let _romHistCache = { sig: '', map: {} };
+    let workoutsVersion = 0;
+    let _sigWorkoutsRef = null;
+    function bumpWorkoutsVersion() { workoutsVersion++; }
+    function invalidateVbtCaches() { bumpWorkoutsVersion(); }
+    let _vbtCaches = null;
+    function createEmptyVbtCaches(sig) {
+      return {
+        sig,
+        setsByEx: null,
+        anchor1RM: new Map(),
+        mvt: new Map(),
+        romHist: new Map(),
+        ownCost: new Map(),
+        sessionProf: new Map(),
+        recentProf: new Map(),
+        e1rmTrend: new Map(),
+        dailyPlan: new Map(),
+        readiness: new Map()
+      };
+    }
+    function getVbtCaches() {
+      const sig = workoutsSignature();
+      if (!_vbtCaches || _vbtCaches.sig !== sig) _vbtCaches = createEmptyVbtCaches(sig);
+      return _vbtCaches;
+    }
     // Liikkeen toistojen mediaani-ROM viimeiseltä 90 pv:ltä (vähintään 6 toistoa) päivään dateStr asti – käytetään kun sarjassa on < 3 toistoa tai liian vähän verrokkeja
     function historyMedianRom(liftKey, dateStr) {
-      const sig = workoutsSignature();
-      if (_romHistCache.sig !== sig) _romHistCache = { sig, map: {} };
+      const caches = getVbtCaches();
       const endDate = dateStr || todayISO();
       const cacheKey = `${liftKey}|${endDate}`;
-      if (_romHistCache.map[cacheKey] !== undefined) return _romHistCache.map[cacheKey];
+      if (caches.romHist.has(cacheKey)) return caches.romHist.get(cacheKey);
       const from = addDaysIso(endDate, -90);
       const roms = [];
       workouts.forEach((w) => {
@@ -7314,7 +7625,7 @@
         const trimmed = roms.filter((x) => x <= MERGED_ROM_FACTOR * med1);
         res = vbtMedian(trimmed.length ? trimmed : roms);
       }
-      _romHistCache.map[cacheKey] = res;
+      caches.romHist.set(cacheKey, res);
       return res;
     }
     // Jakaa yhden (yhdistyneen) 40 Hz nopeuskäyrän [[ROM cm, mm/s], ...] paikallisten nopeusminimien kohdalta.
@@ -7367,7 +7678,9 @@
       };
       reps.forEach((r, i) => {
         const rom = roms[i];
-        const sp = (r && r.trace && r.trace.curve) ? splitCurveReps(r.trace.curve) : null;
+        const sp = (r && r.trace && Array.isArray(r.trace.curve))
+          ? splitCurveReps(r.trace.curve)
+          : ((r && r.trace && Number(r.trace.splitCount) >= 2) ? { count: Math.round(Number(r.trace.splitCount)), dips: [] } : null);
         const traceSplit = !!(sp && sp.count >= 2);
         if (!(rom > 0) && !traceSplit) return;
         let med = null, src = null;
@@ -7480,27 +7793,24 @@
     }
 
     // --- Personal MVT: manual override > learned from heavy completed reps > population default ---
-    let _mvtCache = { sig: '', map: {} };
     function workoutsSignature() {
-      let n = 0, tngN = 0, traceN = 0, ovrSig = 0, anchorN = 0;
-      workouts.forEach((w) => (w.sets || []).forEach((s) => {
-        const reps = s.reps || [];
-        n += reps.length;
-        for (let i = 0; i < reps.length; i++) if (reps[i] && reps[i].trace) traceN++;
-        if (s.touchAndGo) tngN++;
-        if (s.isAnchor) anchorN++;
-        const ovr = Number(s.repCountOverride);
-        if (ovr > 0) ovrSig += Math.round(ovr) * 17 + 1;
-      }));
-      const refSig = JSON.stringify(vbtSettings.refMax || {});
-      const mvtSig = JSON.stringify(vbtSettings.mvtOverride || {});
-      const cycSig = JSON.stringify(vbtSettings.cycle || null);
-      return `${workouts.length}:${n}:${tngN}:${anchorN}:${traceN}:${ovrSig}:${vbtSettings.velocityMetric}:${vbtSettings.goal}:${refSig}:${mvtSig}:${cycSig}`;
+      if (workouts !== _sigWorkoutsRef) {
+        workoutsVersion++;
+        _sigWorkoutsRef = workouts;
+      }
+      const rm = vbtSettings.refMax || {};
+      const mo = vbtSettings.mvtOverride || {};
+      const rmSig = `${rm.squat ? rm.squat.weight + 'x' + rm.squat.reps : ''},${rm.bench ? rm.bench.weight + 'x' + rm.bench.reps : ''},${rm.deadlift ? rm.deadlift.weight + 'x' + rm.deadlift.reps : ''}`;
+      const moSig = `${mo.squat || ''},${mo.bench || ''},${mo.deadlift || ''}`;
+      const cyc = (typeof getCycle === 'function') ? getCycle() : null;
+      const cycSig = cyc
+        ? `${cyc.startDate || ''}|${(cyc.blocks || []).map((b) => `${b.phase}${b.weeks}`).join(',')}|${(cyc.inserts || []).join(',')}|${getContextDate()}`
+        : '';
+      return `${workoutsVersion}|${vbtSettings.velocityMetric}|${vbtSettings.goal}|${rmSig}|${moSig}|${cycSig}`;
     }
     function learnedMvt(liftKey) {
-      const sig = workoutsSignature();
-      if (_mvtCache.sig !== sig) _mvtCache = { sig, map: {} };
-      if (_mvtCache.map[liftKey] !== undefined) return _mvtCache.map[liftKey];
+      const caches = getVbtCaches();
+      if (caches.mvt.has(liftKey)) return caches.mvt.get(liftKey);
       const cfg = LIFT_ANALYSIS[liftKey];
       const rm = vbtSettings.refMax && vbtSettings.refMax[liftKey] ? calcRef1RM(vbtSettings.refMax[liftKey].weight, vbtSettings.refMax[liftKey].reps) : null;
       let maxW = 0;
@@ -7521,7 +7831,7 @@
         });
       }));
       const res = (minV !== null && minV < cfg.mvt) ? minV : null;
-      _mvtCache.map[liftKey] = res;
+      caches.mvt.set(liftKey, res);
       return res;
     }
     function getEffectiveMvt(exerciseName) {
@@ -7757,6 +8067,7 @@
           if (p.quality === 'good') p.quality = 'warn';
         }
         if (tr.path && bestTr && bestTr.path) p.pathDev = tr === bestTr ? 0 : pathTemplateDeviation(tr.path, bestTr.path);
+        else if (Number.isFinite(tr.pathDev)) p.pathDev = tr.pathDev;
         if (p.pathDev !== null && rules && p.pathDev > rules.templMax) { p.flags.push('tech'); if (p.quality === 'good') p.quality = 'warn'; }
         if (tr.dxMax !== null && tr.dxMax !== undefined && rules && rules.dxMax && Math.abs(tr.dxMax) > rules.dxMax) { p.flags.push('dx'); if (p.quality === 'good') p.quality = 'warn'; }
         if (tr.tilt !== null && tr.tilt !== undefined && tr.tilt > TILT_WARN_DEG) { p.flags.push('tilt'); if (p.quality === 'good') p.quality = 'warn'; }
@@ -7904,15 +8215,22 @@
 
     // --- Collect set points for one exercise ---
     function setsForExercise(exercise, dateFilter) {
-      const out = [];
-      workouts.forEach((w) => {
-        if (dateFilter && !dateFilter(w.date)) return;
-        (w.sets || []).forEach((s, sIdx) => {
-          if (s.exercise !== exercise || !s.reps || !s.reps.length || !(s.weightKg > 0)) return;
-          out.push({ date: w.date, set: s, sIdx });
+      const caches = getVbtCaches();
+      if (!caches.setsByEx) {
+        const idx = new Map();
+        workouts.forEach((w) => {
+          (w.sets || []).forEach((s, sIdx) => {
+            if (!s || !s.exercise || !s.reps || !s.reps.length || !(s.weightKg > 0)) return;
+            let arr = idx.get(s.exercise);
+            if (!arr) { arr = []; idx.set(s.exercise, arr); }
+            arr.push({ date: w.date, set: s, sIdx });
+          });
         });
-      });
-      return out;
+        caches.setsByEx = idx;
+      }
+      const list = caches.setsByEx.get(exercise) || [];
+      if (!dateFilter) return list.slice();
+      return list.filter((item) => dateFilter(item.date));
     }
 
     // --- Oma nopeuskustannus (m/s / toisto) omista sarjoista ---
@@ -7920,7 +8238,6 @@
     // ei lämmittelyjä, ei yhdistyneitä/epäilyttäviä toistoja). Yhdistetään mediaanilla: ensin tämän päivän aiemmat sarjat,
     // sitten 28 pv sarjat samalla kuormatasolla (±7,5 % 1RM).
     const OWN_COST_MIN_TAIL = 2; // vähintään näin monta kelvollista toistoa V_best (mukaan lukien) jälkeen
-    let _ownCostCache = { sig: '', map: new Map() };
     function setCostObservation(set, exercise, dateStr) {
       const a = analyzeSet(set.reps, exercise, set.weightKg, { noOwnCost: true, dateStr, touchAndGo: !!(set && set.touchAndGo) });
       if (a.isWarmup || a.pct1RM === null || a.vBestIdx < 0) return null;
@@ -7935,10 +8252,9 @@
       if (!exercise || !getLiftCfg(exercise)) return null;
       dateStr = dateStr || todayISO();
       minN = minN || 2;
-      const wsig = workoutsSignature();
-      if (_ownCostCache.sig !== wsig) _ownCostCache = { sig: wsig, map: new Map() };
+      const caches = getVbtCaches();
       const key = exercise + '|' + dateStr;
-      let obs = _ownCostCache.map.get(key);
+      let obs = caches.ownCost.get(key);
       if (!obs) {
         obs = [];
         const from = addDaysIso(dateStr, -28);
@@ -7946,7 +8262,7 @@
           const o = setCostObservation(set, exercise, date);
           if (o) obs.push({ date, weightKg: set.weightKg, ...o });
         });
-        _ownCostCache.map.set(key, obs);
+        caches.ownCost.set(key, obs);
       }
       const todayObs = obs.filter((o) => o.date === dateStr && (!(pct > 0) || Math.abs(o.pct - pct) <= 7.5));
       if (todayObs.length >= minN) return { cost: vbtMedian(todayObs.map((o) => o.cost)), n: todayObs.length, scope: 'today' };
@@ -8003,37 +8319,58 @@
       return res;
     }
     function sessionProfile(exercise, dateStr) {
+      const caches = getVbtCaches();
+      const key = `${exercise}|${dateStr || ''}`;
+      if (caches.sessionProf.has(key)) return caches.sessionProf.get(key);
       const sets = setsForExercise(exercise, (d) => d === dateStr);
       const pts = sets.map(({ date, set }) => {
         const a = analyzeSet(set.reps, set.exercise, set.weightKg, { dateStr, touchAndGo: !!set.touchAndGo });
         return (a.valid.length > 0 && a.vBest > 0) ? { load: set.weightKg, v: a.vBest, date } : null;
       }).filter(Boolean);
-      return buildLVProfile(pts, exercise);
+      const res = buildLVProfile(pts, exercise);
+      caches.sessionProf.set(key, res);
+      return res;
     }
     // Latest valid personal profile on/before a date (single session, else pooled 28 d)
     function recentProfile(exercise, onOrBeforeDate) {
       if (!exercise || !getLiftCfg(exercise)) return null;
+      const caches = getVbtCaches();
+      const key = `${exercise}|${onOrBeforeDate || ''}`;
+      if (caches.recentProf.has(key)) return caches.recentProf.get(key);
       const dates = [...new Set(setsForExercise(exercise, (d) => d <= onOrBeforeDate).map((x) => x.date))].sort().reverse();
+      let res = null;
       for (const d of dates.slice(0, 6)) {
         const p = sessionProfile(exercise, d);
-        if (p.valid && p.r2 >= 0.82 && p.points.length >= 3) { p.date = d; p.method = 'session'; return p; }
+        if (p.valid && p.r2 >= 0.82 && p.points.length >= 3) {
+          res = { ...p, date: d, method: 'session' };
+          break;
+        }
       }
-      const from = new Date(onOrBeforeDate); from.setDate(from.getDate() - 28);
-      const fromIso = from.toISOString().slice(0, 10);
-      const sets = setsForExercise(exercise, (d) => d <= onOrBeforeDate && d >= fromIso);
-      const pts = sets.map(({ date, set }) => {
-        const a = analyzeSet(set.reps, set.exercise, set.weightKg, { dateStr: date, touchAndGo: !!set.touchAndGo });
-        return (a.valid.length > 0 && a.vBest > 0) ? { load: set.weightKg, v: a.vBest, date } : null;
-      }).filter(Boolean);
-      const p = buildLVProfile(pts, exercise);
-      if (p.valid && p.r2 >= 0.75 && p.points.length >= 3) { p.date = dates[0]; p.method = 'pooled28'; return p; }
-      return null;
+      if (!res) {
+        const from = new Date(onOrBeforeDate); from.setDate(from.getDate() - 28);
+        const fromIso = from.toISOString().slice(0, 10);
+        const sets = setsForExercise(exercise, (d) => d <= onOrBeforeDate && d >= fromIso);
+        const pts = sets.map(({ date, set }) => {
+          const a = analyzeSet(set.reps, set.exercise, set.weightKg, { dateStr: date, touchAndGo: !!set.touchAndGo });
+          return (a.valid.length > 0 && a.vBest > 0) ? { load: set.weightKg, v: a.vBest, date } : null;
+        }).filter(Boolean);
+        const p = buildLVProfile(pts, exercise);
+        if (p.valid && p.r2 >= 0.75 && p.points.length >= 3) {
+          p.date = dates[0];
+          p.method = 'pooled28';
+          res = p;
+        }
+      }
+      caches.recentProf.set(key, res);
+      return res;
     }
 
     // --- e1RM trend: session profile if possible, else best single-set estimate (work sets) ---
     function e1rmTrend(exercise) {
+      const caches = getVbtCaches();
+      if (caches.e1rmTrend.has(exercise)) return caches.e1rmTrend.get(exercise).slice();
       const dates = [...new Set(setsForExercise(exercise).map((x) => x.date))].sort();
-      return dates.map((d) => {
+      const res = dates.map((d) => {
         const workE1s = [];
         setsForExercise(exercise, (x) => x === d).forEach(({ set }) => {
           const a = analyzeSet(set.reps, set.exercise, set.weightKg, { dateStr: d, touchAndGo: !!set.touchAndGo });
@@ -8044,10 +8381,15 @@
         if (p.valid && p.r2 >= 0.82) return { date: d, e1RM: p.e1RM, method: 'profiili' };
         return null;
       }).filter(Boolean);
+      caches.e1rmTrend.set(exercise, res);
+      return res.slice();
     }
 
     // --- Day readiness: same absolute load vs. previous sessions (90 d), ascending/fresh sets only ---
     function readinessForDate(exercise, dateStr) {
+      const caches = getVbtCaches();
+      const key = `${exercise}|${dateStr || ''}`;
+      if (caches.readiness.has(key)) return caches.readiness.get(key);
       const anchor1RM = getAnchor1RM(exercise);
       const workThresholdKg = anchor1RM ? anchor1RM * 0.65 : 0;
       const freshAscendingSets = (list) => {
@@ -8069,7 +8411,10 @@
         return out;
       };
       const today = freshAscendingSets(setsForExercise(exercise, (d) => d === dateStr));
-      if (!today.length) return null;
+      if (!today.length) {
+        caches.readiness.set(key, null);
+        return null;
+      }
       const fromIso = addDaysIso(dateStr, -90);
       const prevRaw = setsForExercise(exercise, (d) => d < dateStr && d >= fromIso);
       const prevByDate = new Map();
@@ -8101,7 +8446,9 @@
           || (cand.tier === best.tier && (cand.weight > best.weight || (cand.weight === best.weight && cand.nPrev > best.nPrev)));
         if (better) best = cand;
       });
-      return best ? { weight: best.weight, today: best.today, baseline: best.baseline, deltaPct: best.deltaPct, nPrev: best.nPrev } : null;
+      const res = best ? { weight: best.weight, today: best.today, baseline: best.baseline, deltaPct: best.deltaPct, nPrev: best.nPrev } : null;
+      caches.readiness.set(key, res);
+      return res;
     }
 
     // --- Verdict text ---
@@ -8504,7 +8851,7 @@
     function renderContextAndSteppers() {
       const exercise = getCurrentSelectedExerciseName();
       const dateStr = document.getElementById('workoutDate').value || todayISO();
-      const w = parseFloat(document.getElementById('weightInput').value) || 0;
+      const w = getWeightInputKg();
 
       // Cycle 1-line badge
       const cycEl = document.getElementById('setupCycleInfo');
@@ -8961,6 +9308,19 @@
               <span id="anaRawExportMsg" style="font-size:11px; color:var(--green);"></span>
               <button type="button" id="anaRawExport" style="padding:6px 10px; font-size:12px;">Vie raakadata CSV</button>
             </div></div>
+          ${(() => {
+            const usedChars = estimateStorageUsageChars();
+            const capChars = 5000000;
+            const pct = Math.min(100, Math.round((usedChars / capChars) * 100));
+            const mbTxt = (usedChars / 1000000).toFixed(2).replace('.', ',');
+            const cls = pct >= 85 ? 'red' : (pct >= 70 ? 'amber' : '');
+            return `<div class="row" style="gap:6px; flex-wrap:wrap;">
+              <span class="small">Paikallinen tallennustila <span class="${cls}" style="font-weight:700;">~${mbTxt} / 5,0 M merkkiä (${pct} %)</span></span>
+              <div style="display:flex; align-items:center; gap:6px;">
+                <span id="anaPruneMsg" style="font-size:11px; color:var(--green);"></span>
+                <button type="button" id="anaPruneTracesBtn" style="padding:6px 10px; font-size:12px;">Karsi vanhat käyrät (&gt;30 pv)</button>
+              </div></div>`;
+          })()}
           <details id="bleDiagDetails" class="details-toggle" style="margin-top:0;">
             <summary id="bleDiagSummary">▸ BLE-diagnostiikka (${bleDiagLog.length}) · ${V2_BUILD_TAG}</summary>
             <div style="margin-top:6px; display:flex; flex-direction:column; gap:6px;">
@@ -9034,6 +9394,27 @@
       el.querySelector('#anaRestTimerSound').addEventListener('change', (e) => { vbtSettings.restTimerSound = e.target.checked; saveVbtSettings(); });
       el.querySelector('#anaBarAxis').addEventListener('change', (e) => { vbtSettings.barAxis = e.target.value; saveVbtSettings(); });
       el.querySelector('#anaRawExport').addEventListener('click', exportRawTracesCSV);
+      const pruneBtn = el.querySelector('#anaPruneTracesBtn');
+      if (pruneBtn) {
+        pruneBtn.addEventListener('click', () => {
+          const res = pruneOldTraceArrays(workouts, { keepRecentDays: 30, skipDirty: false });
+          if (res.prunedReps > 0) {
+            saveJSON(KEY_WORKOUTS, workouts);
+            renderVbtSettingsCard();
+            const msgEl = el.querySelector('#anaPruneMsg');
+            if (msgEl) {
+              msgEl.style.color = 'var(--green)';
+              msgEl.textContent = `Karsittu ${res.prunedReps} toistoa (${res.prunedDays} pv)`;
+            }
+          } else {
+            const msgEl = el.querySelector('#anaPruneMsg');
+            if (msgEl) {
+              msgEl.style.color = 'var(--muted)';
+              msgEl.textContent = 'Ei karsittavia yli 30 pv käyriä';
+            }
+          }
+        });
+      }
       refreshBleDiagUI();
       el.querySelector('#bleDiagCopyBtn').addEventListener('click', async () => {
         const msgEl = el.querySelector('#bleDiagCopyMsg');
@@ -9311,6 +9692,15 @@
     function computeDailyPlan(exercise, dateStr) {
       const cfg = getLiftCfg(exercise);
       if (!cfg || !exercise) return null;
+      const caches = getVbtCaches();
+      const cacheKey = `${exercise}|${dateStr || ''}`;
+      if (caches.dailyPlan.has(cacheKey)) return caches.dailyPlan.get(cacheKey);
+      const res = _computeDailyPlanImpl(exercise, dateStr, cfg);
+      caches.dailyPlan.set(cacheKey, res);
+      return res;
+    }
+
+    function _computeDailyPlanImpl(exercise, dateStr, cfg) {
       const g = getGoal();
       const [pLo, pHi] = g.pctRange;
       const mvt = getEffectiveMvt(exercise).value;
@@ -10228,7 +10618,7 @@
     function buildDailyPlanHTML(plan, opts = {}) {
       if (!plan) return '';
       const dateStr = opts.dateStr || (document.getElementById('workoutDate') ? document.getElementById('workoutDate').value : todayISO()) || todayISO();
-      const curWeight = parseFloat(document.getElementById('weightInput') ? document.getElementById('weightInput').value : 0) || 0;
+      const curWeight = getWeightInputKg();
       const forecastHtml = buildSetupForecastData(plan.exercise, curWeight, dateStr).detailHtml;
 
       if (opts.fullDetails) {
@@ -10631,7 +11021,7 @@
     // =================== /JAKSOSUUNNITTELIJA ===================
 
     function onVbtSettingsChanged() {
-      _mvtCache = { sig: '', map: {} };
+      bumpWorkoutsVersion();
       renderLiveSet();
       renderHistoryList();
       if (!document.getElementById('tabAnalysis').classList.contains('hidden')) renderAnalysisTab();
@@ -10671,10 +11061,13 @@
       return null;
     }
 
-    function captureUndoSnapshot(label) {
+    function captureUndoSnapshot(label, targetDate = null) {
+      const dayWorkout = targetDate ? workouts.find((w) => w.date === targetDate) : null;
       return {
         label,
-        workouts: JSON.parse(JSON.stringify(workouts)),
+        targetDate: targetDate || null,
+        daySnapshot: dayWorkout ? JSON.parse(JSON.stringify(dayWorkout)) : null,
+        dayDeleted: (targetDate && deletedSets[targetDate]) ? { ...deletedSets[targetDate] } : null,
         currentReps: JSON.parse(JSON.stringify(currentReps)),
         currentSetSaved,
         lastSetStoppedAt,
@@ -10708,24 +11101,33 @@
       if (!undoState) return;
       const snap = undoState;
       hideUndoToast();
-      const prevDates = new Set(workouts.map((w) => w.date));
-      workouts = snap.workouts;
       const nowTs = Date.now();
-      const touchedDates = new Set(prevDates);
-      workouts.forEach((w) => {
-        touchedDates.add(w.date);
-        const delMap = deletedSets[w.date];
-        (w.sets || []).forEach((s) => {
-          if (delMap && delMap[s.id]) {
-            s.updatedAt = Math.max(nowTs, (Number(delMap[s.id]) || 0) + 1);
-            delete delMap[s.id];
-          } else {
-            s.updatedAt = Math.max(nowTs, (Number(s.updatedAt) || 0) + 1);
+      if (snap.targetDate) {
+        const dStr = snap.targetDate;
+        const wIdx = workouts.findIndex((w) => w.date === dStr);
+        if (snap.daySnapshot) {
+          const restoredDay = snap.daySnapshot;
+          const delMap = deletedSets[dStr];
+          (restoredDay.sets || []).forEach((s) => {
+            if (delMap && delMap[s.id]) {
+              s.updatedAt = Math.max(nowTs, (Number(delMap[s.id]) || 0) + 1);
+              delete delMap[s.id];
+            } else {
+              s.updatedAt = Math.max(nowTs, (Number(s.updatedAt) || 0) + 1);
+            }
+          });
+          if (delMap && Object.keys(delMap).length === 0) delete deletedSets[dStr];
+          if (wIdx >= 0) workouts[wIdx] = restoredDay;
+          else {
+            workouts.push(restoredDay);
+            workouts.sort((a, b) => a.date.localeCompare(b.date));
           }
-        });
-        if (delMap && Object.keys(delMap).length === 0) delete deletedSets[w.date];
-      });
-      saveDeletedSets();
+        } else if (wIdx >= 0) {
+          workouts.splice(wIdx, 1);
+        }
+        saveDeletedSets();
+        bumpWorkoutsVersion();
+      }
       currentReps = snap.currentReps;
       currentSetSaved = snap.currentSetSaved;
       lastSetStoppedAt = snap.lastSetStoppedAt;
@@ -10738,7 +11140,9 @@
           lastSavedSetRef = w.sets[snap.lastSavedCoords.sIdx];
         }
       }
-      persistWorkoutsChange([...touchedDates]);
+      if (snap.targetDate) {
+        persistWorkoutsChange([snap.targetDate]);
+      }
       if (getLiftUiState() === 'rest' && currentSetSaved && lastSetStoppedAt > 0) {
         startRestTimer();
       } else {
@@ -10756,7 +11160,7 @@
       if (wIdx === -1) return;
       const w = workouts[wIdx];
       if (!w.sets || setIdx < 0 || setIdx >= w.sets.length) return;
-      const snap = captureUndoSnapshot('Sarja poistettu');
+      const snap = captureUndoSnapshot('Sarja poistettu', dateStr);
       const setNum = setIdx + 1;
       const [removed] = w.sets.splice(setIdx, 1);
       const remaining = w.sets.length;
@@ -10792,7 +11196,7 @@
       const s = w.sets[setIdx];
       if (repIdx < 0 || repIdx >= s.reps.length) return;
 
-      const snap = captureUndoSnapshot('Toisto poistettu');
+      const snap = captureUndoSnapshot('Toisto poistettu', dateStr);
       s.reps.splice(repIdx, 1);
       s.updatedAt = Date.now();
       let deletedWholeSet = null;
@@ -10829,7 +11233,7 @@
       const s = w.sets[setIdx];
       const n = (value === null || value === '' || value === undefined) ? null : Math.round(Number(value));
       if (n !== null && !(n >= 1 && n <= 99)) return false;
-      const snap = captureUndoSnapshot('Toistomäärä korjattu');
+      const snap = captureUndoSnapshot('Toistomäärä korjattu', dateStr);
       const cfg = getLiftCfg(s.exercise);
       const mInfo = detectMergedReps(s.reps || [], cfg, dateStr, { touchAndGo: !!(s && s.touchAndGo) });
       const flagged = flagSuspectReps(s.reps || [], cfg, mInfo, dateStr, { touchAndGo: !!(s && s.touchAndGo) });
@@ -10862,8 +11266,7 @@
         const tngEl = document.getElementById('tngToggle');
         if (tngEl && getLiftKey(s.exercise) === 'deadlift') tngEl.checked = !!enabled;
       }
-      _ownCostCache = { sig: '', map: new Map() };
-      _mvtCache = { sig: '', map: {} };
+      bumpWorkoutsVersion();
       persistWorkoutsChange([dateStr]);
       renderLiveSet();
       renderCalendar();
@@ -10875,10 +11278,10 @@
 
     function deleteLiveRep(idx) {
       if (idx < 0 || idx >= currentReps.length) return;
-      const snap = captureUndoSnapshot('Toisto poistettu');
+      const coords = (lastSavedSetRef && Array.isArray(lastSavedSetRef.reps)) ? findSetCoordinates(lastSavedSetRef) : null;
+      const snap = captureUndoSnapshot('Toisto poistettu', coords ? coords.date : null);
       currentReps.splice(idx, 1);
       if (lastSavedSetRef && Array.isArray(lastSavedSetRef.reps)) {
-        const coords = findSetCoordinates(lastSavedSetRef);
         const removedSet = lastSavedSetRef;
         lastSavedSetRef.reps.splice(idx, 1);
         lastSavedSetRef.updatedAt = Date.now();
@@ -11340,8 +11743,8 @@
     }
 
     function renderLiveSet() {
-      const weightKg = parseFloat(document.getElementById('weightInput').value) || 0;
-      const target = parseInt(document.getElementById('targetRepsInput').value, 10) || 5;
+      const weightKg = getWeightInputKg();
+      const target = getTargetRepsInput();
       const count = currentReps.length;
       const last = currentReps[count - 1];
       const currentExercise = (activeSetMeta && setActive && activeSetMeta.exercise) ? activeSetMeta.exercise : getCurrentSelectedExerciseName();
@@ -11589,16 +11992,25 @@
       }
     }
 
+    function findCanonicalExercise(rawName) {
+      const val = (rawName || '').trim();
+      if (!val) return '';
+      const lower = val.toLocaleLowerCase('fi-FI');
+      return exercises.find((e) => e.toLocaleLowerCase('fi-FI') === lower) || '';
+    }
+
     function addNewExercise(rawName) {
       const val = (rawName || '').trim();
       if (!val) return false;
-      if (!exercises.includes(val)) {
+      const existing = findCanonicalExercise(val);
+      const chosen = existing || val;
+      if (!existing) {
         exercises.unshift(val);
         saveJSON(KEY_EXERCISES, exercises);
         markSettingsDirty();
       }
-      renderExerciseSelect(val);
-      saveJSON(KEY_SELECTED_EXERCISE, val);
+      renderExerciseSelect(chosen);
+      saveJSON(KEY_SELECTED_EXERCISE, chosen);
       renderExerciseModal();
       return true;
     }
@@ -11665,6 +12077,7 @@
         cell.textContent = d;
         cell.addEventListener('click', () => {
           selectedHistoryDate = iso;
+          historyPageLimit = HISTORY_PAGE_SIZE;
           document.getElementById('filterDateChk').checked = true;
           renderCalendar();
           renderHistoryList();
@@ -11672,6 +12085,9 @@
         grid.appendChild(cell);
       }
     }
+
+    const HISTORY_PAGE_SIZE = 10;
+    let historyPageLimit = HISTORY_PAGE_SIZE;
 
     function getFilteredWorkouts() {
       const onlyDate = document.getElementById('filterDateChk').checked;
@@ -11687,7 +12103,8 @@
         return;
       }
       container.innerHTML = '';
-      list.forEach((w) => {
+      const visible = list.slice(0, historyPageLimit);
+      visible.forEach((w) => {
         const card = document.createElement('div');
         card.className = 'card';
         card.style.marginBottom = '10px';
@@ -11739,6 +12156,22 @@
         });
         container.appendChild(card);
       });
+      if (list.length > visible.length) {
+        const remaining = list.length - visible.length;
+        const nextCount = Math.min(HISTORY_PAGE_SIZE, remaining);
+        const moreCard = document.createElement('div');
+        moreCard.className = 'card';
+        moreCard.style.textAlign = 'center';
+        moreCard.innerHTML = `<button type="button" id="historyLoadMoreBtn" style="width:100%; min-height:44px;">Näytä lisää (${nextCount} / ${remaining} päivää jäljellä)</button>`;
+        const btn = moreCard.querySelector('#historyLoadMoreBtn');
+        if (btn) {
+          btn.addEventListener('click', () => {
+            historyPageLimit += HISTORY_PAGE_SIZE;
+            renderHistoryList();
+          });
+        }
+        container.appendChild(moreCard);
+      }
     }
 
     // --- CSV Export ---
@@ -11950,9 +12383,19 @@
       }
     });
 
-    function handleWeightChanged() {
+    function handleWeightChanged(evt) {
       workoutDoneState = false;
-      const newWeight = parseFloat(document.getElementById('weightInput').value) || 0;
+      const input = document.getElementById('weightInput');
+      if (input) {
+        const rawStr = String(input.value || '').trim();
+        const parsed = parseFloat(rawStr.replace(',', '.'));
+        if (rawStr !== '' && Number.isFinite(parsed) && parsed < 0) {
+          input.value = '0';
+        } else if (evt && evt.type === 'change' && (rawStr === '' || !Number.isFinite(parsed))) {
+          input.value = '0';
+        }
+      }
+      const newWeight = getWeightInputKg();
       if (!currentSetSaved && currentReps.length > 0) {
         if (lastRepAt > 0 && (Date.now() - lastRepAt) > 10000) {
           // User finished previous set (>10 s ago) and is now setting weight for the next set:
@@ -11972,16 +12415,27 @@
       btn.addEventListener('click', () => {
         const input = document.getElementById('weightInput');
         const delta = parseFloat(btn.getAttribute('data-weight-delta'));
-        input.value = Math.max(0, (parseFloat(input.value) || 0) + delta);
+        input.value = Math.max(0, getWeightInputKg() + delta);
         handleWeightChanged();
       });
     });
     document.getElementById('weightInput').addEventListener('input', handleWeightChanged);
     document.getElementById('weightInput').addEventListener('change', handleWeightChanged);
 
-    function handleTargetRepsChanged() {
+    function handleTargetRepsChanged(evt) {
       workoutDoneState = false;
-      const newTarget = parseInt(document.getElementById('targetRepsInput').value, 10) || 5;
+      const input = document.getElementById('targetRepsInput');
+      if (input) {
+        const rawStr = String(input.value || '').trim();
+        const parsed = parseInt(rawStr, 10);
+        if (rawStr !== '' && Number.isFinite(parsed)) {
+          if (parsed < 1) input.value = '1';
+          else if (parsed > 100) input.value = '100';
+        } else if (evt && evt.type === 'change') {
+          input.value = '5';
+        }
+      }
+      const newTarget = getTargetRepsInput();
       if (!currentSetSaved && currentReps.length === 0 && activeSetMeta) {
         activeSetMeta.targetReps = newTarget;
       }
@@ -11990,12 +12444,12 @@
 
     document.getElementById('repMinusBtn').addEventListener('click', () => {
       const input = document.getElementById('targetRepsInput');
-      input.value = Math.max(1, (parseInt(input.value, 10) || 5) - 1);
+      input.value = Math.max(1, getTargetRepsInput() - 1);
       handleTargetRepsChanged();
     });
     document.getElementById('repPlusBtn').addEventListener('click', () => {
       const input = document.getElementById('targetRepsInput');
-      input.value = (parseInt(input.value, 10) || 5) + 1;
+      input.value = Math.min(100, getTargetRepsInput() + 1);
       handleTargetRepsChanged();
     });
     document.getElementById('targetRepsInput').addEventListener('input', handleTargetRepsChanged);
@@ -12073,12 +12527,15 @@
       const input = document.getElementById('newExerciseInput');
       const val = input.value.trim();
       if (!val) return;
+      const existing = findCanonicalExercise(val);
       addNewExercise(val);
       renderLiveSet();
       input.value = '';
       input.blur();
       const fb = document.getElementById('exerciseFeedback');
-      fb.textContent = `✓ "${val}" lisätty ja valittu!`;
+      fb.textContent = existing
+        ? `✓ "${existing}" valittu (oli jo listassa)`
+        : `✓ "${val}" lisätty ja valittu!`;
       fb.classList.remove('hidden');
     }
 
@@ -12095,7 +12552,10 @@
       if (calMonth > 11) { calMonth = 0; calYear++; }
       renderCalendar();
     });
-    document.getElementById('filterDateChk').addEventListener('change', renderHistoryList);
+    document.getElementById('filterDateChk').addEventListener('change', () => {
+      historyPageLimit = HISTORY_PAGE_SIZE;
+      renderHistoryList();
+    });
     document.getElementById('exportCsvBtn').addEventListener('click', exportCSV);
 
     function showTab(name, subTab) {
