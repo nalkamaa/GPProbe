@@ -1397,9 +1397,33 @@
     function getGoal() {
       return VBT_GOALS[vbtSettings.goal] || VBT_GOALS.maxStrength;
     }
-    function getCutoffPct(exerciseName) {
+    function getBaseStrengthZone(liftKey, pct1RM) {
+      const isBench = liftKey === 'bench';
+      const isSquat = liftKey === 'squat';
+      const pct = Number.isFinite(pct1RM) ? pct1RM : 77;
+      if (pct < 75.5) {
+        return { cutoff: isBench ? 25 : (isSquat ? 24 : 20), redVl: isBench ? 30 : (isSquat ? 28 : 25) };
+      }
+      if (pct <= 80.0) {
+        return { cutoff: 20, redVl: isBench ? 26 : 25 };
+      }
+      return { cutoff: isBench ? 16 : (isSquat ? 15 : 20), redVl: isBench ? 22 : (isSquat ? 20 : 25) };
+    }
+    function getCutoffPct(exerciseName, pct1RM) {
+      const g = getGoal();
       const k = getLiftKey(exerciseName) || 'generic';
-      return getGoal().vl[k] ?? 15;
+      if (g.key === 'baseStrength' && (k === 'squat' || k === 'bench') && Number.isFinite(pct1RM)) {
+        return getBaseStrengthZone(k, pct1RM).cutoff;
+      }
+      return g.vl[k] ?? 15;
+    }
+    function getRedVlPct(exerciseName, pct1RM) {
+      const g = getGoal();
+      const cfg = getLiftCfg(exerciseName);
+      if (g.key === 'baseStrength' && cfg && (cfg.id === 'squat' || cfg.id === 'bench') && Number.isFinite(pct1RM)) {
+        return getBaseStrengthZone(cfg.id, pct1RM).redVl;
+      }
+      return cfg ? cfg.redVl : 30;
     }
     function repVel(rep) {
       if (!rep) return 0;
@@ -1549,8 +1573,8 @@
     function analyzeSetVbt(reps, exerciseName, weightKg, opts = {}) {
       const cfg = getLiftCfg(exerciseName);
       const n = Array.isArray(reps) ? reps.length : 0;
-      const cutoffPct = getCutoffPct(exerciseName);
-      const redVl = cfg ? cfg.redVl : 30;
+      let cutoffPct = getCutoffPct(exerciseName);
+      let redVl = cfg ? cfg.redVl : 30;
       const mvtInfo = getLearnedMvt(exerciseName);
       const mvt = mvtInfo.value;
       const anchor1RM = (opts.anchor1RM !== undefined) ? opts.anchor1RM : getAnchor1RM(exerciseName);
@@ -1609,6 +1633,10 @@
         } else {
           pctVel = pctRaw;
         }
+      }
+      if (pctVel !== null) {
+        cutoffPct = getCutoffPct(exerciseName, pctVel);
+        redVl = getRedVlPct(exerciseName, pctVel);
       }
 
       // Cost per rep & RIR
@@ -2688,11 +2716,14 @@
         title: 'Velocity Loss (VL %)',
         tag: 'Nopeushäviö',
         short: 'Kuinka monta prosenttia tangon nopeus hidastui sarjan nopeimmasta toistosta viimeiseen toistoon.',
-        detail: 'Velocity Loss mittaa sarjan sisäistä hermolihasväsymystä. Pieni nopeushäviö (5–15 %) kehittää maksimivoimaa ja räjähtävyyttä pienemmällä palautumisvelalla. Keskisuuri nopeushäviö (15–20 %) lisää lihaskasvuärsykettä, ja yli 25–28 % ylitys (punainen raja) kasvattaa väsymystä suhteettomasti hyötyyn nähden. Värikoodit: vihreä ≤ tavoiteraja, keltainen = tavoiterajan ja punaisen rajan välissä, punainen > punainen raja.',
+        detail: 'Velocity Loss mittaa sarjan sisäistä hermolihasväsymystä. Pieni nopeushäviö (5–15 %) kehittää maksimivoimaa ja räjähtävyyttä pienemmällä palautumisvelalla. Perusvoimakaudella (v2.1) kyykyn ja penkin VL-katkaisu ja punainen raja porrastetaan kuorman mukaan (70–75 %: 24/25 %, 76–80 %: 20 %, > 80 %: 15/16 %; kevennyksessä 12–15 %). Punaisen rajan ylitys kasvattaa väsymystä suhteettomasti hyötyyn nähden. Värikoodit: vihreä ≤ tavoiteraja, keltainen = tavoiterajan ja punaisen rajan välissä, punainen > punainen raja.',
         formula: 'VL % = (V_best − V_last) / V_best × 100 %',
         tip: 'Toistokäyrässä oranssi katkoviiva näyttää aktiivisen treenitavoitteen VL-rajan (m/s).',
         extraTooltip: () => {
           const g = getGoal();
+          if (g.key === 'baseStrength') {
+            return 'Aktiivinen tavoite: Perusvoima (Kyykky 24/20/15 %, Penkki 25/20/16 %, Mave 20 %)';
+          }
           return `Aktiivinen tavoite: ${g.short} (Kyykky ${g.vl.squat} %, Penkki ${g.vl.bench} %, Mave ${g.vl.deadlift} %)`;
         },
         renderExtra: () => {
@@ -2700,8 +2731,8 @@
           const rows = Object.values(VBT_GOALS).map((g) => `<tr class="${g.key === activeKey ? 'active-row' : ''}">
             <td><strong>${esc(g.short)}</strong>${g.key === activeKey ? ' <span class="badge blue">aktiivinen</span>' : ''}</td>
             <td>${g.pctRange[0]}–${g.pctRange[1]} %</td>
-            <td>${g.vl.squat} %</td>
-            <td>${g.vl.bench} %</td>
+            <td>${g.key === 'baseStrength' ? '24 / 20 / 15 %' : g.vl.squat + ' %'}</td>
+            <td>${g.key === 'baseStrength' ? '25 / 20 / 16 %' : g.vl.bench + ' %'}</td>
             <td>${g.vl.deadlift} %</td>
           </tr>`).join('');
           return `<table class="glossary-table">
@@ -2727,7 +2758,7 @@
         short: 'Arvio siitä, montako onnistunutta toistoa sarjan lopussa jäi vielä varastoon ennen uupumusta.',
         detail: 'RIR lasketaan vertaamalla sarjan viimeisen toiston nopeutta liikkeen MVT-rajaan ja jakamalla erotus toistokohtaisella hidastumisella (esim. kyykky ~0,055, penkki ~0,060, maastaveto ~0,038 m/s per toisto, mukautuen sarjan omaan hidastumiseen). Jos 80 Hz raakadatan kuolokohdassa nopeus käy alle 0,10 m/s, RIR tiputetaan arvoon 0 vaikka keskinopeus näyttäisi kohtuulliselta.',
         formula: 'RIR ≈ ⌊(V_last − MVT) / hidastuminen_per_toisto⌋',
-        tip: 'RIR 2–3 on yleinen makea piste perus- ja maksimivoimaharjoittelussa; RIR 0–1 tarkoittaa lähes maksimaalista sarjaa.'
+        tip: 'Perusvoimassa (kyykky & penkki) tavoiteikkuna on RIR 2–4 (maastavedossa ja maksimivoimassa RIR 2–3); RIR 0–1 tarkoittaa lähes maksimaalista sarjaa.'
       },
       {
         id: 'rqi',
