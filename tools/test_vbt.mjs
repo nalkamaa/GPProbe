@@ -5748,8 +5748,14 @@ test('42. 2026-12-20 Jalkakyykky replay: velocity readiness, bad/good day progre
   assert.ok(csv1.includes('0.149,RERACK'), 'Squat last-rep re-rack lowering must export as RERACK instead of RED');
   assert.equal(api.computeDailyPlan('Jalkakyykky', '2026-12-20').stage, 'needRef');
 
-  // 42b. Set 2 (127.5x3 anchor): v2.1 normalizes deltaV to % e1RM via personal L-V slope (~0.0116 m/s per 1% 1RM);
-  // 0.493 vs 0.535 (-0.042 m/s) + 110 kg (-0.051 m/s) is right at -4.0% borderline, while 0.485 (-0.050 m/s) triggers MEV bad day!
+  // 42b. Set 2 (127.5x3 anchor): anchor readiness must prioritize >=70% anchor (S2 alone = -0.042/0.01164 = -3.61%, NOT pulled to -3.99% by S1 110x5).
+  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [s1_110x5, s2_1275x3] }];
+  const p2Orig = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
+  assert.equal(p2Orig.dayState, 'normal', 'S2 127.5x3 alone (-3.61% e1RM) must stay normal, not pulled down by 110x5 warmup');
+  assert.ok(Math.abs(p2Orig.readiness - (p2Orig.readinessDeltaV / p2Orig.readinessSlope)) < 0.01,
+    `Anchor readiness (${p2Orig.readiness}) must match deltaV/slope (${p2Orig.readinessDeltaV / p2Orig.readinessSlope})`);
+
+  // Clearly slowed anchor (0.480 m/s -> -0.055/0.01164 = -4.72% e1RM) triggers MEV bad day with conservative rep cap (3x4, NOT 3x7)!
   const s2_1275x3_bad = { exercise: 'Jalkakyykky', weightKg: 127.5, targetReps: 3, reps: [
     makeRep(0.480, 65.3, { low: 0.605 }), makeRep(0.460, 66.4, { low: 0.628 }), makeRep(0.440, 67.5, { low: 0.200 })
   ] };
@@ -5761,24 +5767,59 @@ test('42. 2026-12-20 Jalkakyykky replay: velocity readiness, bad/good day progre
   assert.ok(p2.readiness <= -4, `Expected negative e1RM readiness <= -4%, got ${p2.readiness}`);
   assert.equal(p2.load, 117.5, 'Bad day must drop load ~7% from 125 kg -> 117.5 kg');
   assert.equal(p2.sets, 3, 'v2.1 MEV bad day targets 3 work sets (never > 4)');
+  assert.ok(p2.reps <= 5 && p2.reps === 4, `Bad day MEV must cap reps at normal target (4, never 7), got ${p2.reps}`);
 
-  // 42c. Early RIR <= 2 or VL >= 20% on bad day (S3 & S4): v2.1 MEV stops cleanly — NO forced -5% drop, NO volume marathon!
+  // 42b-2. Bad day 1st work set (S3 120x6, VL 27.4%, RIR ~2) must NOT stop after 1 set — offers A/B for >=2nd work set!
+  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [s1_110x5, s2_1275x3_bad, s3_120x6] }];
+  const p3Bad = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
+  assert.equal(p3Bad.badDayDone, false, 'Bad day must require >= 2 work sets before MEV early stop');
+  assert.equal(p3Bad.doneSets, 1);
+  assert.equal(p3Bad.remainingSets, 2);
+  assert.ok(p3Bad.adjust && p3Bad.adjust.backoffOption && p3Bad.adjust.repDropOption, 'Over-shot 1st bad-day work set must offer A/B backoff');
+  assert.ok(p3Bad.adjust.backoffOption.reps <= 4, `Bad day A option must stay capped (<= 4), got ${p3Bad.adjust.backoffOption.reps}`);
+  assert.equal(p3Bad.adjust.repDropOption.reps, 3, 'Bad day B option respects 3-rep floor');
+
+  // 42b-3. Normal day S3 (120x6, VL 27.4%): Option A must NOT inflate reps above lastSetReps (110x6, NOT 110x7!)
+  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [s1_110x5, s2_1275x3, s3_120x6] }];
+  const p3Norm = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
+  assert.ok(p3Norm.adjust && p3Norm.adjust.backoffOption, 'S3 fatigue must offer Option A');
+  assert.equal(p3Norm.adjust.backoffOption.load, 110);
+  assert.equal(p3Norm.adjust.backoffOption.reps, 6, 'Option A must cap reps at lastSetReps (6, never 7)');
+
+  // 42c. Early RIR <= 2 or VL >= 20% on bad day after >= 2 work sets (S3 & S4): v2.1 MEV stops cleanly — NO forced -5% drop, NO volume marathon!
   api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [s1_110x5, s2_1275x3_bad, s3_120x6, s4_120x3] }];
   const p4 = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
-  assert.equal(p4.badDayDone, true, 'v2.1 MEV bad day must stop cleanly on RIR <= 2 / VL >= 20%');
+  assert.equal(p4.badDayDone, true, 'v2.1 MEV bad day must stop cleanly on RIR <= 2 / VL >= 20% once >= 2 sets done');
+  assert.equal(p4.doneSets, 2);
   assert.equal(p4.remainingSets, 0);
   assert.equal(p4.adjust && p4.adjust.kind, 'badDayDone');
   assert.ok(p4.adjust.text.includes('Ylläpitotyö tehty'));
-  assert.equal(p4.adjust.backoffOption, undefined, 'Bad day must NEVER recommend forced load drop to continue after RIR <= 2');
+  assert.equal(p4.adjust.backoffOption, undefined, 'Bad day must NEVER recommend forced load drop to continue after >= 2 sets');
 
-  // 42d. S5 (2x120, rep 2 faster): ownVelocityCost lift floor prevents RIR 10/9 spike AND set-based volume stays protected!
+  // 42d. S5 & S6 (2x120, RIR ~6, VL 0-2.8%): too short/light -> NOT counted in completedWorkSets, clear notice shown; S7 (3x120) counts as 3/4!
   api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [s1_110x5, s2_1275x3, s3_120x6, s4_120x3, s5_120x2] }];
   const a5 = api.analyzeSet(s5_120x2.reps, 'Jalkakyykky', 120, { dateStr: '2026-12-20' });
   assert.ok(a5.rirEnd <= 7, `S5 RIR with lift floor must be realistic (~6), not 9-10, got ${a5.rirEnd}`);
   assert.ok(a5.cost >= 0.044, `S5 squat ownVelocityCost must respect lift floor (~0.045), got ${a5.cost}`);
   const p5 = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
   assert.equal(p5.sets, 4, 'baseStrength v2.1 set target stays 4 (short 2-rep set never distorts set count)');
-  assert.equal(p5.remainingSets, 1, 'After 3 work sets of 4, remainingSets = 1');
+  assert.equal(p5.doneSets, 2, 'S5 (2 reps, RIR ~6, VL 0%) must NOT increment completedWorkSets');
+  assert.equal(p5.remainingSets, 2, 'After S3, S4 and light S5, remainingSets stays 2');
+  assert.ok(p5.ignoredShortSetNotice && p5.ignoredShortSetNotice.includes('ei laskettu työsarjaksi'));
+  const html5 = api.buildDailyPlanHTML(p5, { withButtons: true, dateStr: '2026-12-20' });
+  assert.ok(html5.includes('ei laskettu työsarjaksi'), 'Plan card HTML must display notice for ignored short/light set');
+
+  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [s1_110x5, s2_1275x3, s3_120x6, s4_120x3, s5_120x2, s6_120x2] }];
+  const p6 = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
+  assert.equal(p6.doneSets, 2, 'S6 (2 reps, RIR ~6, VL 2.8%) must also NOT increment completedWorkSets');
+  assert.equal(p6.remainingSets, 2);
+  assert.equal(p6.ignoredShortSetsCount, 2);
+
+  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [s1_110x5, s2_1275x3, s3_120x6, s4_120x3, s5_120x2, s6_120x2, s7_120x3] }];
+  const p7 = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
+  assert.equal(p7.doneSets, 3, 'S7 (3 reps) MUST increment completedWorkSets from 2 -> 3');
+  assert.equal(p7.remainingSets, 1);
+  assert.equal(p7.ignoredShortSetNotice, null);
 
   // 42e. Bad day MEV cap: 3 clean sets complete MEV cleanly (never recommends > 4 sets!)
   const clean4x117 = { exercise: 'Jalkakyykky', weightKg: 117.5, targetReps: 4, reps: [makeRep(0.555, 66), makeRep(0.540, 66), makeRep(0.525, 66), makeRep(0.510, 66)] };
@@ -5820,12 +5861,13 @@ test('42. 2026-12-20 Jalkakyykky replay: velocity readiness, bad/good day progre
   assert.equal(pNormFat3.adjust.repDropOption, undefined, 'baseStrength 3-rep set over VL must NOT drop to 2 reps');
   assert.ok(pNormFat3.adjust.backoffOption && pNormFat3.adjust.backoffOption.load < 125 && pNormFat3.adjust.backoffOption.reps === 3, 'Must recommend -5% load drop keeping 3 reps');
 
-  // Even if lifter manually logs a clean 2-rep set after fatigue, remainingSets stays protected (4 - 3 = 1)!
+  // If lifter manually logs a light 2-rep set after fatigue (RIR >= 5, VL < 10%), it must NOT consume a work set!
   const clean2x125 = { exercise: 'Jalkakyykky', weightKg: 125, targetReps: 2, reps: [makeRep(0.530, 66), makeRep(0.542, 66)] };
   api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [norm110, norm1275, s3_120x6, fatigued3x125, clean2x125] }];
   const pNormNoCollapse = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
   assert.equal(pNormNoCollapse.sets, 4, 'Set target stays 4 after short 2-rep set');
-  assert.equal(pNormNoCollapse.remainingSets, 1, 'Remaining sets must stay 1 (4 - 3) after short 2-rep set');
+  assert.equal(pNormNoCollapse.doneSets, 2, 'Light 2-rep set (RIR >= 5, VL < 10%) must NOT increment completedWorkSets');
+  assert.equal(pNormNoCollapse.remainingSets, 2, 'Remaining sets must stay 2 (4 - 2) after light 2-rep set');
 });
 
 test('43. VBT baseStrength v2.1: e1RM readiness normalization, MEV + confirmation set, tiered VL/RIR 2-4, set-based volume, DL +3.5% & fatigue guard', async () => {
