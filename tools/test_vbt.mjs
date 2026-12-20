@@ -766,12 +766,13 @@ test('4. ownVelocityCost filters todayObs by +-7.5% 1RM & avoids mid-session fal
     assert.equal(plan.stage, 'plan');
     assert.equal(plan.reps, 3, `${ex} reps should stay 3 at end of 2026-11-21`);
     // Kyykky: 110 kg (~69 % < 70 % REF_PCT_MIN) jää lämmittelyksi → 1. 127.5 kg on ankkuri, 3 työsarjaa tehty -> 1 jäljellä (4×3);
-    // Penkki (kevyt päivä, valmius +4,6 % & RIR 4): 5×3 (+1 työsarja -> jäljellä 1)
-    assert.equal(plan.remainingSets, 1, `${ex} remainingSets mismatch`);
-    if (ex === 'Sotilaspenkkipunnerrus') {
-      assert.equal(plan.lightDay, true);
-      assert.equal(plan.lightDayBonusSets, 1);
-      assert.equal(plan.sets, 5);
+    // Penkki: 90 kg ankkuri 0.480 vs. 29.10. 0.484 m/s (−0.8 %, suora nopeusvalmius normaali) → 4×3 tehty (remainingSets=0)
+    if (ex === 'Jalkakyykky') {
+      assert.equal(plan.remainingSets, 1, `${ex} remainingSets mismatch`);
+    } else {
+      assert.equal(plan.dayState, 'normal');
+      assert.equal(plan.sets, 4);
+      assert.equal(plan.remainingSets, 0);
     }
     assert.equal(plan.adjust, null, `${ex} should have no false fatigue adjust`);
   }
@@ -5338,6 +5339,137 @@ test('38. CSV Import (15-col legacy + 44-col VBT, deduplicated) & JSON Backup/Re
   assert.equal(restored.importedSets, r1.importedSets + r2.importedSets);
   assert.equal(api2.workouts.length, 2);
   assert.equal(api2.workouts.find((w) => w.date === '2026-12-03').sets.length, 7);
+});
+
+test('39. 2026-12-20 Jalkakyykky replay: velocity readiness, bad/good day progression, volume protection, RIR floor & squat re-rack', () => {
+  const { api, els } = loadApp();
+  const { w1029, w1111, w1121 } = buildFixtures();
+  api.vbtSettings.goal = 'baseStrength';
+  api.vbtSettings.mode = 'guided';
+
+  // Exact 2026-12-08 session as recent history
+  const w1208 = {
+    date: '2026-12-08',
+    sets: [
+      { exercise: 'Jalkakyykky', weightKg: 110, targetReps: 5, reps: [makeRep(0.604, 69.4, { low: 0.547 }), makeRep(0.642, 67.5, { low: 0.348 }), makeRep(0.585, 62.9, { low: 0.336 }), makeRep(0.588, 61.0, { low: 0.654 }), makeRep(0.594, 65.4, { low: 0.136 })] },
+      { exercise: 'Jalkakyykky', weightKg: 125, targetReps: 6, reps: [makeRep(0.531, 69.7, { low: 0.264 }), makeRep(0.520, 66.9, { low: 0.356 }), makeRep(0.461, 60.5, { low: 0.617 }), makeRep(0.467, 65.4, { low: 0.614 }), makeRep(0.420, 63.1, { low: 0.631 }), makeRep(0.386, 63.6, { low: 0.148 })] },
+      { exercise: 'Jalkakyykky', weightKg: 125, targetReps: 4, reps: [makeRep(0.534, 66.1, { low: 0.591 }), makeRep(0.539, 68.1, { low: 0.666 }), makeRep(0.531, 70.3, { low: 0.555 }), makeRep(0.486, 70.4, { low: 0.086 })] },
+      { exercise: 'Jalkakyykky', weightKg: 125, targetReps: 3, reps: [makeRep(0.553, 65.7, { low: 0.548 }), makeRep(0.495, 66.9, { low: 0.610 }), makeRep(0.505, 65.6, { low: 0.222 })] },
+      { exercise: 'Jalkakyykky', weightKg: 125, targetReps: 3, reps: [makeRep(0.535, 65.5, { low: 0.593 }), makeRep(0.501, 64.5, { low: 0.604 }), makeRep(0.467, 64.8, { low: 0.134 })] },
+      { exercise: 'Jalkakyykky', weightKg: 125, targetReps: 3, reps: [makeRep(0.545, 66.7, { low: 0.619 }), makeRep(0.531, 67.0, { low: 0.644 }), makeRep(0.521, 68.4, { low: 0.249 })] },
+      { exercise: 'Jalkakyykky', weightKg: 125, targetReps: 6, reps: [makeRep(0.526, 66.4, { low: 0.585 }), makeRep(0.495, 65.0, { low: 0.332 }), makeRep(0.446, 60.8, { low: 0.612 }), makeRep(0.462, 65.9, { low: 0.624 }), makeRep(0.428, 67.4, { low: 0.628 }), makeRep(0.367, 70.2, { low: 0.117 })] }
+    ]
+  };
+
+  // Exact 2026-12-20 Jalkakyykky sets from user CSV
+  const s1_110x5 = { exercise: 'Jalkakyykky', weightKg: 110, targetReps: 5, reps: [
+    makeRep(0.594, 63.1, { low: 0.321 }), makeRep(0.572, 60.1, { low: 0.348 }), makeRep(0.574, 58.8, { low: 0.359 }), makeRep(0.552, 59.3, { low: 0.341 }), makeRep(0.557, 61.2, { low: 0.149 })
+  ] };
+  const s2_1275x3 = { exercise: 'Jalkakyykky', weightKg: 127.5, targetReps: 3, reps: [
+    makeRep(0.493, 65.3, { low: 0.605 }), makeRep(0.470, 66.4, { low: 0.628 }), makeRep(0.450, 67.5, { low: 0.200 })
+  ] };
+  const s3_120x6 = { exercise: 'Jalkakyykky', weightKg: 120, targetReps: 6, reps: [
+    makeRep(0.583, 69.9, { low: 0.573 }), makeRep(0.514, 63.6, { low: 0.345 }), makeRep(0.474, 62.2, { low: 0.300 }), makeRep(0.442, 61.3, { low: 0.653 }), makeRep(0.480, 67.2, { low: 0.625 }), makeRep(0.423, 67.7, { low: 0.113 })
+  ] };
+  const s4_120x3 = { exercise: 'Jalkakyykky', weightKg: 120, targetReps: 3, reps: [
+    makeRep(0.545, 64.0, { low: 0.604 }), makeRep(0.545, 66.7, { low: 0.628 }), makeRep(0.429, 66.5, { low: 0.124 })
+  ] };
+  const s5_120x2 = { exercise: 'Jalkakyykky', weightKg: 120, targetReps: 2, reps: [
+    makeRep(0.532, 67.8, { low: 0.605 }), makeRep(0.548, 70.5, { low: 0.092 })
+  ] };
+  const s6_120x2 = { exercise: 'Jalkakyykky', weightKg: 120, targetReps: 2, reps: [
+    makeRep(0.528, 66.0, { low: 0.673 }), makeRep(0.513, 66.0, { low: 0.107 })
+  ] };
+  const s7_120x3 = { exercise: 'Jalkakyykky', weightKg: 120, targetReps: 3, reps: [
+    makeRep(0.518, 62.1, { low: 0.641 }), makeRep(0.524, 64.8, { low: 0.654 }), makeRep(0.501, 69.5, { low: 0.228 })
+  ] };
+
+  els.get('workoutDate').value = '2026-12-20';
+
+  // 39a. Set 1 (110x5): stays needRef; last-rep re-rack lowering (<0.20) must NOT penalize RQI or mark RED in CSV
+  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [s1_110x5] }];
+  const a1 = api.analyzeSet(s1_110x5.reps, 'Jalkakyykky', 110, { dateStr: '2026-12-20' });
+  assert.equal(a1.score, 100, 'Squat last-rep re-rack lowering (0.149 m/s) must not penalize set quality score');
+  const csv1 = api.buildCSV([{ date: '2026-12-20', sets: [s1_110x5] }]);
+  assert.ok(csv1.includes('0.149,RERACK'), 'Squat last-rep re-rack lowering must export as RERACK instead of RED');
+  assert.equal(api.computeDailyPlan('Jalkakyykky', '2026-12-20').stage, 'needRef');
+
+  // 39b. Set 2 (127.5x3 anchor): detects BAD DAY (-7.9% same-load velocity), drops load ~7% (117.5 kg), bypasses Prilepin cap with minVol >= 25
+  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [s1_110x5, s2_1275x3] }];
+  const p2 = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
+  assert.equal(p2.stage, 'plan');
+  assert.equal(p2.dayState, 'bad', '2026-12-20 anchor (-7.9% slower) must be classified as bad day');
+  assert.equal(p2.isBadDay, true);
+  assert.ok(p2.readiness <= -4, `Expected negative velocity readiness <= -4%, got ${p2.readiness}`);
+  assert.equal(p2.load, 117.5, 'Bad day must drop load ~7% from 125 kg -> 117.5 kg');
+  assert.ok(p2.reps <= 5, `Bad day reps per set must not over-prescribe 6, got ${p2.reps}`);
+  assert.equal(p2.badMinVol, 25, 'Bad day minVol must use previous work reps (25, excluding 110x5 warmup)');
+
+  // 39c. Early RIR <= 2 on bad day (S3 & S4): drops weight -5% WITHOUT shortening reps/sets
+  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [s1_110x5, s2_1275x3, s3_120x6, s4_120x3] }];
+  const p4 = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
+  assert.equal(p4.adjust && p4.adjust.kind, 'badDayDrop', 'Early RIR <= 2 on bad day must trigger -5% load drop');
+  assert.equal(p4.adjust.repDropOption, undefined, 'Bad day early RIR <= 2 must NOT shorten reps');
+  assert.equal(p4.adjust.load, 115, '120 kg * 0.95 -> 115 kg load drop');
+  assert.equal(p4.reps, p2.reps, 'Bad day rep target must remain unchanged on early fatigue');
+
+  // 39d. S5 (2x120, rep 2 faster): ownVelocityCost lift floor prevents RIR 10/9 spike AND volume never collapses to 8!
+  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [s1_110x5, s2_1275x3, s3_120x6, s4_120x3, s5_120x2] }];
+  const a5 = api.analyzeSet(s5_120x2.reps, 'Jalkakyykky', 120, { dateStr: '2026-12-20' });
+  assert.ok(a5.rirEnd <= 7, `S5 RIR with lift floor must be realistic (~6), not 9-10, got ${a5.rirEnd}`);
+  assert.ok(a5.cost >= 0.044, `S5 squat ownVelocityCost must respect lift floor (~0.045), got ${a5.cost}`);
+  const p5 = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
+  assert.ok(p5.volume >= 25, `Volume must never collapse to 8 after S5, got ${p5.volume}`);
+  assert.ok(p5.remainingSets > 0, 'Remaining sets must stay > 0 after S5');
+
+  // 39e. Bad day open-ended continuation & "Tämä riittää" completion when doneReps >= badMinVol & RIR <= 2 (or 8 sets cap)
+  const clean4x117 = { exercise: 'Jalkakyykky', weightKg: 117.5, targetReps: 4, reps: [makeRep(0.555, 66), makeRep(0.540, 66), makeRep(0.525, 66), makeRep(0.510, 66)] };
+  const rir2_4x117 = { exercise: 'Jalkakyykky', weightKg: 117.5, targetReps: 4, reps: [makeRep(0.545, 66), makeRep(0.500, 66), makeRep(0.455, 66), makeRep(0.410, 66)] };
+  // 7 clean sets = 28 reps (>= 25 minVol), RIR still >= 3 -> continue +1 set
+  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [s1_110x5, s2_1275x3, clean4x117, clean4x117, clean4x117, clean4x117, clean4x117, clean4x117, clean4x117] }];
+  const pBadCont = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
+  assert.equal(pBadCont.adjust && pBadCont.adjust.kind, 'badDayContinue', 'Once minVol reached with RIR >= 3, continue +1 set');
+  assert.equal(pBadCont.remainingSets, 1);
+  // Final set hits RIR <= 2 after minVol -> "Tämä riittää" & remainingSets = 0
+  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [s1_110x5, s2_1275x3, clean4x117, clean4x117, clean4x117, clean4x117, clean4x117, clean4x117, rir2_4x117] }];
+  const pBadDone = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
+  assert.equal(pBadDone.badDayDone, true);
+  assert.equal(pBadDone.remainingSets, 0);
+  assert.equal(pBadDone.adjust && pBadDone.adjust.kind, 'badDayDone');
+  assert.ok(pBadDone.adjust.text.includes('Tämä riittää'));
+
+  // 39f. Good day (>= +3% fast anchor) after >7d old fatigued session: primary load increase (+5 kg) + clickable +1 rep & +1 set alternatives
+  const fast110 = { exercise: 'Jalkakyykky', weightKg: 110, targetReps: 5, reps: [makeRep(0.680, 66), makeRep(0.675, 66), makeRep(0.668, 66), makeRep(0.660, 66), makeRep(0.655, 66)] };
+  const fast1275 = { exercise: 'Jalkakyykky', weightKg: 127.5, targetReps: 3, reps: [makeRep(0.575, 66), makeRep(0.562, 66), makeRep(0.550, 66)] };
+  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [fast110, fast1275] }];
+  const pGood = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
+  assert.equal(pGood.dayState, 'good', 'Fast anchor (+6% velocity) must be classified as good day');
+  assert.equal(pGood.load, 130, 'Good day must ignore >7d old fatigued session and progress load 125 -> 130 kg');
+  assert.ok(Array.isArray(pGood.alts) && pGood.alts.some((a) => a.kind === 'sets'), 'Good day must offer clickable +1 set alternative');
+  const altHtml = api.planAltHTML(pGood, { withButtons: true });
+  assert.ok(altHtml.includes('data-plan-apply='), 'planAltHTML must render clickable apply buttons for good-day alternatives');
+
+  // 39g. Normal day baseStrength autoregulation: never drops below 3 reps (3-rep set over VL -> -5% load drop instead of 2 reps) & volume never collapses on 2-rep set
+  const norm110 = { exercise: 'Jalkakyykky', weightKg: 110, targetReps: 5, reps: [makeRep(0.642, 66), makeRep(0.635, 66), makeRep(0.628, 66), makeRep(0.620, 66), makeRep(0.618, 66)] };
+  const norm1275 = { exercise: 'Jalkakyykky', weightKg: 127.5, targetReps: 3, reps: [makeRep(0.535, 66), makeRep(0.520, 66), makeRep(0.505, 66)] };
+  const fatigued3x125 = { exercise: 'Jalkakyykky', weightKg: 125, targetReps: 3, reps: [makeRep(0.545, 66), makeRep(0.540, 66), makeRep(0.425, 66)] };
+  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [norm110, norm1275] }];
+  const pNorm0 = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
+  assert.equal(pNorm0.dayState, 'normal');
+  assert.equal(pNorm0.load, 125, 'Normal day after >7d old fatigued session must hold 125 kg (not force -5 kg)');
+
+  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [norm110, norm1275, fatigued3x125] }];
+  const pNormFat3 = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
+  assert.equal(pNormFat3.adjust && pNormFat3.adjust.type, 'down');
+  assert.equal(pNormFat3.adjust.repDropOption, undefined, 'baseStrength 3-rep set over VL must NOT drop to 2 reps');
+  assert.ok(pNormFat3.adjust.backoffOption && pNormFat3.adjust.backoffOption.load < 125 && pNormFat3.adjust.backoffOption.reps === 3, 'Must recommend -5% load drop keeping 3 reps');
+
+  // Even if lifter manually logs a clean 2-rep set after fatigue, volume must NOT collapse to 4x2=8!
+  const clean2x125 = { exercise: 'Jalkakyykky', weightKg: 125, targetReps: 2, reps: [makeRep(0.530, 66), makeRep(0.542, 66)] };
+  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [norm110, norm1275, s3_120x6, fatigued3x125, clean2x125] }];
+  const pNormNoCollapse = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
+  assert.ok(pNormNoCollapse.volume >= 18, `Volume must stay protected (>= 18), not collapse to 8, got ${pNormNoCollapse.volume}`);
+  assert.ok(pNormNoCollapse.remainingSets > 0, 'Remaining sets must stay > 0 after short 2-rep set');
 });
 
 let failed = 0;
