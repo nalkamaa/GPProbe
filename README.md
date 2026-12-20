@@ -1,6 +1,6 @@
 # Gpath Lite (`GPProbe`)
 
-Kevyt ja luotettava sovellus **Gpath Pin** (`GPATH_Sensor`) -anturille. Sisältää sekä suoraan selaimessa (iPhone / Android / PC) toimivan **Web Bluetooth -sovelluksen** (`index.html`) että natiivin **SwiftUI iOS -lähdekoodin** (`ios/GpathLite/`).
+Kevyt ja luotettava sovellus **Gpath Pin** (`GPATH_Sensor`) -anturille. Sisältää suoraan selaimessa (iPhone / Android / PC) toimivan **Web Bluetooth -sovelluksen** (`index.html`), analytiikkanäkymän (**Gpath Dashboard**, `dashboard.html`) sekä natiivin **SwiftUI iOS -lähdekoodin** (`ios/GpathLite/`).
 
 ## Käyttö iPhonella ilman Mac-tietokonetta (Web Bluetooth + Bluefy)
 
@@ -22,11 +22,10 @@ Kevyt ja luotettava sovellus **Gpath Pin** (`GPATH_Sensor`) -anturille. Sisält�
   - **VBT-liikenopeusalueet (Voiman osa-alueet)**: automaattinen liikekohtainen viitetaulukko ja reaaliaikainen luokittelu (**Maksimivoima**, **Voima-alue**, **Nopeusvoima – voimapainotteinen**, **Nopeusvoima – räjähtävä**) kun valittuna on **Jalkakyykky**, **Penkkipunnerrus**, **Sotilaspenkkipunnerrus** tai **Maastaveto**
   - **Controlled Lowering**: laskuvaiheen nopeus (`m/s`) värikoodattuna (`0.20–0.60 m/s` vihreä, `> 0.60 m/s` punainen)
   - **Range of Motion (ROM)**: toistojen keskimääräinen liikelaajuus (`cm`) ja toistokohtainen ROM
-- **Äänimerkit (Web Audio API)**:
-  - Nollaus valmis (sarja voi alkaa)
-  - Toisto rekisteröity
-  - Tavoitetoistomäärä saavutettu
-  - Varoitusääni liian nopeasta laskusta (`> 0.60 m/s`)
+- **Äänimerkit & puhepalaute (Web Audio / WAV / TTS)**:
+  - Nollaus valmis (sarja voi alkaa), toisto rekisteröity, tavoitetoistomäärä saavutettu ja lepoajastimen ääni
+  - Valinnainen varoitusääni liian nopeasta laskusta (`> 0.60 m/s`), nopeuden puhepalaute sekä *+1 toisto* -äänikehote
+  - Äänitila-asetus iOS/Bluefy-käyttöön: **Aina kuuluva** (ohittaa äänettömän tilan) tai **Musiikkiystävällinen** (Spotify + BT-kuulokkeet)
 - **Kalenteri & CSV-vienti**:
   - Kuukausikalenteri, jossa treenipäivät on merkitty vihreällä pisteellä
   - Päiväkohtainen yhteenveto ja sarjojen tarkastelu
@@ -35,11 +34,17 @@ Kevyt ja luotettava sovellus **Gpath Pin** (`GPATH_Sensor`) -anturille. Sisält�
 ## Syvä VBT-analyysi (Analyysi-välilehti + live-sarja)
 
 - **Velocity Loss (VL %) parhaasta toistosta** (`V_best`), ei 1. toistosta → PAP, telineestä otto ja maastavedon kuollut lähtö eivät vääristä tulosta. Telineestä otto / vajaa liikerata tunnistetaan "epäilyttäväksi" ja jätetään laskennan ulkopuolelle.
-- **Harjoitustavoite → VL-katkaisuraja** (kyykky / penkki / maastaveto): Piikkaus 10/10/5 %, Kehittävä maksimivoima 15/15/10 % (oletus), Perusvoima 20/25/15 %. Äänimerkki ja valinnainen automaattinen sarjan lopetus rajalla.
-- **MVT (failure-raja) ja RIR-arvio**: oletus 0,30 / 0,165 / 0,155 m/s, opitaan automaattisesti hitaimmasta suoritetusta toistosta tai asetetaan käsin. RIR = (V − MVT) / nopeuskustannus per toisto (sarjan oma kulmakerroin tai 0,06 / 0,05 / 0,05 m/s).
+- **Harjoitustavoite → VL-katkaisuraja** (kyykky / penkki / maastaveto):
+  - **Piikkaus** (85–95 % 1RM): 10 / 10 / 5 %
+  - **Kehittävä maksimivoima** (78–86 % 1RM, oletus): 15 / 18 / 15 %
+  - **Perusvoima / voima-hypertrofia v2.1** (70–80 % 1RM): porrastettu kuorma-alueittain kyykyssä/penkissä (**70–75 %**: 24/25 %, **76–80 %**: 20/20 %, **> 80 %**: 15/16 %), maastaveto 20 %
+  - Äänimerkki ja valinnainen automaattinen sarjan lopetus rajalla.
+- **MVT (failure-raja) ja RIR-arvio**: oletus 0,25 / 0,20 / 0,155 m/s (lattia 0,15 / 0,14 / 0,08 m/s), opitaan automaattisesti hitaimmasta suoritetusta toistosta tai asetetaan käsin. RIR = (V − MVT) / nopeuskustannus per toisto (sarjan oma kulmakerroin tai oletus 0,055 / 0,060 / 0,038 m/s).
+- **Kyykyn re-rack -suodatus**: sarjan viimeisen toiston alhainen laskunopeus (`< 0,20 m/s`) tulkitaan telineeseen laskuksi eikä sakota laskunopeus-/RQI-arviossa.
 - **Laatupisteet 0–100**: laadukkaat toistot (50), intensiteetti tavoitteeseen (20), VL-hallinta (15), ROM-tasaisuus (10), hallittu lasku (5). Lämmittelysarjat (< 65 % 1RM) tunnistetaan.
 - **Kuorma–nopeusprofiili ja VBT-e1RM** (lineaarinen regressio, R²), tavoitenopeudet ja -kuormat, e1RM-trendi, päivän valmius samalla kuormalla aiempiin sessioihin verrattuna.
 - **Touch-and-go -tunnistus** maastavedossa (tauko < 0,8 s), **MV/MPV**-valinta.
+- **Vakaus & suorituskyky**: O(1)-välimuisti VBT-laskennalle ja `localStorage`-tallennustilan vikasietoisuus.
 - CSV-vientiin lisätty toisto- ja sarjakohtaiset VBT-sarakkeet (vanhat sarakkeet ennallaan).
 
 ### Gpath Pin -raakadata (80 Hz, `0xA4`)
@@ -59,16 +64,29 @@ Anturimalli (validoitu btsnoop-kaappauksista, fuusio toistaa firmwaren pystykiih
 Täydellinen protokollakuvaus löytyy tiedostosta [`tools/PROTOCOL.md`](tools/PROTOCOL.md).
 
 
-### Päivän suositus (Prilepin + VBT)
+### Päivän suositus (VBT + perusvoima v2.1 / Prilepin)
 
-Kun päivän aikana on tehty **viitesarja ~65–82 % 1RM** (nousevan lämmittelyn raskain sarja ennen työsarjoja, maksimaalisella tahdolla), sovellus laskee:
+Kun päivän aikana on tehty **viitesarja (ankkurisarja)** ~65–82 % 1RM ennen työsarjoja maksimaalisella tahdolla, sovellus laskee:
 
-1. **Päivän e1RM**: viitesarjan V_best ja oma kuorma–nopeuskulma aiemmista treeneistä (tai väestötaulukko), + päivän profiili jos ≥ 3 kuormaa (R² ≥ 0,9).
-2. **Valmius**: päivän e1RM vs. 3 viimeisimmän treenin mediaani (42 pv). ≤ −5 % ⇒ intensiteetti −2,5 %-yks. ja volyymi Prilepinin alarajalle.
-3. **Kuorma**: progressio edellisestä treenistä (onnistunut = työsarjat VL-rajan sisällä ja RQI ≥ 65 ⇒ +5 kg kyykky/mave, +2,5 kg penkki; liian väsyneet ⇒ −1 askel), rajattuna päivän tavoitealueeseen (esim. 80–90 % päivän e1RM:stä).
-4. **Volyymi**: Prilepinin taulukko (70–80 %: 3–6 / 18; 80–90 %: 2–4 / 15; 90+ %: 1–2 / 7).
-5. **Toistot/sarja** = min(Prilepin, ennuste VL-rajaan, RIR ≥ 2). Nopeuskustannus/toisto = (V₀ − MVT) / maksimitoistot (Epley-käänteis), keskiarvoistettuna omien sarjojen kanssa.
-6. **Sarjojen välinen säätö**: jos työsarjan V_best on > 0,06 m/s alle ennusteen ⇒ −5 %; yli ennusteen ⇒ +1 askel.
+1. **Päivän e1RM**: ankkurisarjan V_best ja oma kuorma–nopeuskulma aiemmista treeneistä (tai kalibroitu taulukko), + päivän profiili jos ≥ 2–3 kuormaa.
+2. **Valmius (`% e1RM` -skaalassa, v2.1)**: ensisijaisesti suora 90 pv saman kuorman `Δv` muunnettuna L–V-kulmakertoimella `% e1RM` -yksikköön; varalla oma L–V-profiili + puhdistettu 42 pv e1RM-baseline. Valmiusarviossa priorisoidaan ankkurisarja ja ≥ 70 % 1RM sarjat (pitkät kevyet lämmittelyt eivät vääristä arviota).
+3. **Harjoitusmalli tavoitteen mukaan**:
+   - **Maksimivoima / piikkaus**: Prilepinin taulukko (70–80 %: 3–6 / 18; 80–90 %: 2–4 / 15; 90+ %: 1–2 / 7) ∩ VL-raja ∩ RIR-varmuus.
+   - **Perusvoima v2.1 (ei Prilepin-kattoa)**: volyymia ohjataan työsarjoilla ja kuorma-alueen toistoikkunoilla (RIR 2–4, maastavedossa 2–3):
+
+     | % e1RM | Toistot (kyykky/penkki) | Kyykky VL (pun.) | Penkki VL (pun.) | Maastaveto |
+     |---|---|---|---|---|
+     | 70–75 % | 6–8 | 24 % (28 %) | 25 % (30 %) | 3–6 toistoa, VL 20 % (25 %) |
+     | 76–80 % | 4–6 | 20 % (25 %) | 20 % (26 %) | 3–6 toistoa, VL 20 % (25 %) |
+     | > 80 % | 3–5 | 15 % (20 %) | 16 % (22 %) | 3–5 toistoa, VL 20 % (25 %) |
+
+     Kevennyksessä VL-raja on 12–15 %.
+4. **Hyvän / huonon päivän autoregulaatio**:
+   - **Hyvä päivä (`≥ +3 % e1RM`)**: kyykyssä/penkissä perusvoimassa ensisijaisesti +1 toisto/sarja (klikattavina vaihtoehtoina kuormakorotus tai +1 työsarja); jos toistoikkuna on täynnä, +1 työsarja (katto 5). Maastavedossa askellataus 3 → 4 → 5 sarjaa ja +5 kg korotus valmiuden ollessa ≥ +3,5 % (tai kevyiden edellisten sarjojen oikopolulla).
+   - **Huono päivä (`≤ −4 % e1RM`)**: kyykyssä/penkissä **MEV-ylläpitotreeni** (−7 % kuorma, 3–4 sarjaa, lopetus kun tavoite täynnä tai RIR ≤ 2 / VL ≥ 20 %); maastavedossa kevennetty kuorma ja 2–3 työsarjaa.
+   - **Perusvoiman suojaukset**: sarjaa ei lyhennetä alle 3 toiston (sen sijaan suositus −5 % kuorma), ja 1. työsarjan ylitykselle sekä vajaille sarjoille on omat suojauksensa.
+5. **Kalenterivapaa väsymysvahti**: tunnistaa peräkkäiset huonot treenit tai laskevan ankkuritrendin (> 3,5 % lasku) ja ehdottaa yhden kevennystreenin (VL-katto 15 %, ei kuormarangaistusta seuraavaan treeniin). Ehdotuksen voi hyväksyä (−10 % kuorma tai vähemmän sarjoja) tai ohittaa.
+6. **Sarjojen välinen säätö**: jos työsarjan V_best / VL / RIR ylittää tai alittaa tavoitteen, sovellus ehdottaa kuorman tai sarjamäärän säätöä loppupäiväksi.
 
 Työsarjat eivät muuta päivän e1RM:ää, joten suositus pysyy vakaana harjoituksen ajan. "Käytä"-painike täyttää kuorman ja toistot.
 
@@ -112,6 +130,22 @@ Sovellus tukee pysyvästi ilmaista, lepotilatonta pilvisynkronointia **iPhone Bl
    }
    ```
 4. Rekisteröi Web App (`</>`), kopioi `apiKey` ja `projectId` joko `index.html`:n `FIREBASE_CONFIG`-vakioon tai suoraan sovelluksen **Analyysi → ⚙ Asetukset → Firebase-projektin asetukset** -kohtaan.
+
+### Gpath Dashboard (`dashboard.html`)
+
+Erillinen analytiikkanäkymä, johon pääsee suoraan `index.html`:n valikosta (tai osoitteesta **`https://nalkamaa.github.io/GPProbe/dashboard.html`**). Toimii samalla Firebase-kirjautumisella ja paikallisella datalla.
+
+- **Viikkotason volyymi & voima**: tonnaasi, toistot, laskennallinen 1RM ja käytetyt kuormat.
+- **Treenisykli**: päivien määrä treenien välissä liikkeittäin.
+- **Kuorma–nopeusprofiili (L–V)** ja porautuminen treenipäiviin sekä yksittäisten sarjojen VBT-erittelyyn (käyttää samaa `baseStrength` v2.1 -vyöhyke- ja VL-logiikkaa sekä `meanVelocity`/`propulsiveVelocity` -nopeuslukuja).
+- **Interaktiivinen termiopas**: *Termit & statistiikkaopas* sekä inline-selitykset kaikille keskeisille mittareille ja tunnusluvuille.
+
+### Testit (ei ulkoisia riippuvuuksia)
+
+```bash
+node tools/test_vbt.mjs        # VBT- ja baseStrength v2.1 -regressiotestit (index.html)
+node tools/test_dashboard.mjs  # Gpath Dashboard -yksikkötestit (dashboard.html)
+```
 
 ### Poistetut näkymät (korvattu uusilla)
 
