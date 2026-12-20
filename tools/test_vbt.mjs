@@ -351,7 +351,10 @@ function loadApp(opts = {}) {
       saveJSON, loadJSON,
       detectMergedReps, splitCurveReps, historyMedianRom, flagSuspectReps,
       analyzeSet, ownVelocityCost, computeDailyPlan, planAltHTML,
-      readinessForDate, sessionProfile, recentProfile, e1rmTrend, weeklyVolume,
+      readinessForDate, computeSessionReadiness, evaluateFatigueGuard,
+      getEffectiveLvSlopePerPct1RM, velocityDeltaToReadinessPct, getBaseStrengthZone, getCutoffPct, getRedVlPct,
+      getPlanOverride, setPlanOverride, isSessionDeloadActive, handleDailyPlanClick,
+      sessionProfile, recentProfile, e1rmTrend, weeklyVolume,
       extraRepHint, extraRepSetContext, isReferenceSetContext, liveExtraRepHint,
       setRepCount, setRepCountOverride, setTouchAndGo, isLiveTouchAndGo, planRepsOf,
       snapshotCurrentSetMeta, commitCurrentSetToWorkouts, renderContextAndSteppers,
@@ -821,10 +824,11 @@ test('5. Rep progression: 2026-11-25 squat progresses reps, bench falls back to 
 
   const bp = api.computeDailyPlan('Sotilaspenkkipunnerrus', '2026-11-25');
   assert.equal(bp.stage, 'plan');
-  assert.equal(bp.progression.mode, 'load', 'Bench must fall back to load progression when +1 rep exceeds VL cap');
-  assert.equal(bp.load, 90);
-  assert.equal(bp.reps, 3);
-  assert.equal(bp.alt, null);
+  // v2.1: Bench 87.5 kg (~74.5 % 1RM) is in 70-75% band (6-8 reps, VL 25%, RIR 2-4) -> cleanly progresses 3 -> 4 reps with 90 kg load alt
+  assert.equal(bp.progression.mode, 'reps', 'Bench 70-75% with 25% VL cutoff progresses reps 3 -> 4');
+  assert.equal(bp.load, 87.5);
+  assert.equal(bp.reps, 4);
+  assert.ok(bp.alt && bp.alt.kind === 'load' && bp.alt.load === 90);
 
   // Peaking must never offer rep progression alternative
   api.vbtSettings.goal = 'peaking';
@@ -4837,12 +4841,12 @@ test('33. 2026-12-08 Jalkakyykky baseStrength replay: 70% anchor guard, RIR 3-4 
   assert.equal(pAfter1.stage, 'needRef', '5x110 kg (~66% 1RM) must stay in needRef and request an anchor set');
   assert.ok(pAfter1.refLoad >= 117.5 && pAfter1.refLoad <= 127.5, `Expected ~75% anchor recommendation, got ${pAfter1.refLoad}`);
 
-  // 2. With clean 3x125 kg anchor after 5x110, baseStrength uses rirMin=3 (RIR 3-4 target) and prescribes <=5 reps (not 6!)
+  // 2. With clean 3x125 kg anchor after 5x110, baseStrength v2.1 uses rirMin=2 (RIR 2-4 target) and stays within 76-80% window (4-6 reps)
   api.workouts = [w1029, w1111, w1121, { date: '2026-12-08', sets: [s1_110x5, sAnchor_125x3] }];
   const pAfterAnchor = api.computeDailyPlan('Jalkakyykky', '2026-12-08');
   assert.equal(pAfterAnchor.stage, 'plan');
-  assert.equal(pAfterAnchor.rirMin, 3, 'baseStrength must use rirMin=3 (RIR 3-4 target)');
-  assert.ok(pAfterAnchor.reps <= 5, `After 3x125 anchor, must not prescribe 6 reps, got ${pAfterAnchor.reps}`);
+  assert.equal(pAfterAnchor.rirMin, 2, 'baseStrength v2.1 must use rirMin=2 (RIR 2-4 target)');
+  assert.ok(pAfterAnchor.reps >= 3 && pAfterAnchor.reps <= 6, `After 3x125 anchor, reps must fit 76-80% window, got ${pAfterAnchor.reps}`);
 
   // 3. Replaying actual session: Set 2 (6x125, VL 27.4%, RIR 1) without prior anchor must NOT lock 4x6x125!
   api.workouts = [w1029, w1111, w1121, { date: '2026-12-08', sets: [s1_110x5, s2_125x6] }];
@@ -4850,7 +4854,8 @@ test('33. 2026-12-08 Jalkakyykky baseStrength replay: 70% anchor guard, RIR 3-4 
   assert.equal(pAfter2.stage, 'plan');
   assert.equal(pAfter2.doneSets, 1, 'Fatigued 6x125 set must count in doneSets');
   assert.equal(pAfter2.doneReps, 6, 'Fatigued 6x125 set must count in doneReps');
-  assert.ok(pAfter2.volume <= 18, `Red set must not lock volume to 24, got ${pAfter2.volume}`);
+  assert.equal(pAfter2.sets, 4, 'baseStrength v2.1 set-based target stays 4 sets (no Prilepin 24-rep inflation)');
+  assert.equal(pAfter2.remainingSets, 3, 'remainingSets = max(0, 4 - 1) = 3');
   assert.ok(pAfter2.adjust && pAfter2.adjust.repDropOption, 'Set 2 (VL 27.4%, RIR 1) must suggest autoregulation');
   assert.equal(pAfter2.adjust.repDropOption.reps, 4, 'Option B after Set 2 must suggest 4x125');
   assert.ok(pAfter2.reps < 6, `Plan headline reps must dynamically scale down from 6, got ${pAfter2.reps}`);
@@ -4860,11 +4865,12 @@ test('33. 2026-12-08 Jalkakyykky baseStrength replay: 70% anchor guard, RIR 3-4 
   api.workouts = [w1029, w1111, w1121, { date: '2026-12-08', sets: [s1_110x5, s2_125x6, s3_125x4] }];
   const pAfter3 = api.computeDailyPlan('Jalkakyykky', '2026-12-08');
   assert.ok(!pAfter3.adjust || pAfter3.adjust.type !== 'down', 'Clean Set 3 (VL 9.9%, RIR 5) must clear Set 2 fatigue and never drop to 3 reps');
-  assert.equal(pAfter3.adjust && pAfter3.adjust.type, 'up', 'baseStrength RIR 5 set must nudge next set toward RIR 3-4');
+  assert.equal(pAfter3.adjust && pAfter3.adjust.type, 'up', 'baseStrength RIR 5 set must nudge next set toward RIR 2-4');
   assert.equal(pAfter3.adjust.kind, 'reps');
   assert.ok(pAfter3.reps >= 4 && pAfter3.reps <= 5, `Next target reps after RIR 5 4x125 should stay in 4-5 range, got ${pAfter3.reps}`);
   const htmlAfter3 = api.buildDailyPlanHTML(pAfter3, { withButtons: true, dateStr: '2026-12-08' });
-  assert.ok(htmlAfter3.includes('tavoite RIR 3–4'), 'Compact plan UI must explain RIR 3-4 rep nudge instead of weight-increase text');
+  assert.ok(htmlAfter3.includes('tavoite RIR 2–4'), 'Compact plan UI must explain RIR 2-4 rep nudge instead of weight-increase text');
+  assert.ok(!htmlAfter3.includes('Prilepin'), 'baseStrength v2.1 UI card must not mention Prilepin');
 
   // 5. During Set 4 (3x125, VL 8.7%, RIR 5): mid-session work set MUST trigger "+1 toisto" voice cue
   api.workouts = [w1029, w1111, w1121, { date: '2026-12-08', sets: [s1_110x5, s2_125x6, s3_125x4] }];
@@ -4878,13 +4884,14 @@ test('33. 2026-12-08 Jalkakyykky baseStrength replay: 70% anchor guard, RIR 3-4 
   api.currentReps = s5_125x3.reps;
   assert.equal(api.liveExtraRepHint(3), null, 'Set 5 (3x125, VL 12.6% >= 10%) must NOT trigger "+1 toisto" cue');
 
-  // 7. After Set 5 (RIR 5, VL 12.6% < 14%), plan suggests stepping back up from 3 -> 4 reps (RIR 3-4)
-  api.workouts = [w1029, w1111, w1121, { date: '2026-12-08', sets: [s1_110x5, s2_125x6, s3_125x4, s4_125x3, s5_125x3] }];
-  const pAfter5 = api.computeDailyPlan('Jalkakyykky', '2026-12-08');
-  assert.equal(pAfter5.adjust && pAfter5.adjust.type, 'up');
-  assert.equal(pAfter5.reps, 4, 'After RIR 5 3x125 set, next target must rise to 4x125');
+  // 7. After Set 4 (3 done of 4 -> 1 remaining set): RIR 5 nudges reps 3 -> 4 (RIR 2-4), and after Set 5 (4 done of 4) work sets are complete
+  api.workouts = [w1029, w1111, w1121, { date: '2026-12-08', sets: [s1_110x5, s2_125x6, s3_125x4, s4_125x3] }];
+  const pAfter4 = api.computeDailyPlan('Jalkakyykky', '2026-12-08');
+  assert.equal(pAfter4.remainingSets, 1, 'After 3 of 4 work sets, remainingSets = 1');
+  assert.equal(pAfter4.adjust && pAfter4.adjust.type, 'up');
+  assert.equal(pAfter4.reps, 4, 'After RIR 5 3x125 set, next target must rise to 4x125');
 
-  // 8. During Set 6 (3x125, VL 4.3%, RIR 6): MUST trigger "+1 toisto" cue (and cap at +2 reps max)
+  // 8. During Set 6 (4th work set, 3 done): MUST trigger "+1 toisto" cue (and cap at +2 reps max)
   api.currentReps = s6_125x3.reps;
   const hint6 = api.liveExtraRepHint(3);
   assert.ok(hint6, 'Set 6 (3x125, VL 4.3%, RIR 6) must trigger "+1 toisto" cue');
@@ -5741,62 +5748,64 @@ test('42. 2026-12-20 Jalkakyykky replay: velocity readiness, bad/good day progre
   assert.ok(csv1.includes('0.149,RERACK'), 'Squat last-rep re-rack lowering must export as RERACK instead of RED');
   assert.equal(api.computeDailyPlan('Jalkakyykky', '2026-12-20').stage, 'needRef');
 
-  // 42b. Set 2 (127.5x3 anchor): detects BAD DAY (-7.9% same-load velocity), drops load ~7% (117.5 kg), bypasses Prilepin cap with minVol >= 25
-  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [s1_110x5, s2_1275x3] }];
+  // 42b. Set 2 (127.5x3 anchor): v2.1 normalizes deltaV to % e1RM via personal L-V slope (~0.0116 m/s per 1% 1RM);
+  // 0.493 vs 0.535 (-0.042 m/s) + 110 kg (-0.051 m/s) is right at -4.0% borderline, while 0.485 (-0.050 m/s) triggers MEV bad day!
+  const s2_1275x3_bad = { exercise: 'Jalkakyykky', weightKg: 127.5, targetReps: 3, reps: [
+    makeRep(0.480, 65.3, { low: 0.605 }), makeRep(0.460, 66.4, { low: 0.628 }), makeRep(0.440, 67.5, { low: 0.200 })
+  ] };
+  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [s1_110x5, s2_1275x3_bad] }];
   const p2 = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
   assert.equal(p2.stage, 'plan');
-  assert.equal(p2.dayState, 'bad', '2026-12-20 anchor (-7.9% slower) must be classified as bad day');
+  assert.equal(p2.dayState, 'bad', 'Clearly slowed anchor (<= -4% e1RM) must be classified as bad day');
   assert.equal(p2.isBadDay, true);
-  assert.ok(p2.readiness <= -4, `Expected negative velocity readiness <= -4%, got ${p2.readiness}`);
+  assert.ok(p2.readiness <= -4, `Expected negative e1RM readiness <= -4%, got ${p2.readiness}`);
   assert.equal(p2.load, 117.5, 'Bad day must drop load ~7% from 125 kg -> 117.5 kg');
-  assert.ok(p2.reps <= 5, `Bad day reps per set must not over-prescribe 6, got ${p2.reps}`);
-  assert.equal(p2.badMinVol, 25, 'Bad day minVol must use previous work reps (25, excluding 110x5 warmup)');
+  assert.equal(p2.sets, 3, 'v2.1 MEV bad day targets 3 work sets (never > 4)');
 
-  // 42c. Early RIR <= 2 on bad day (S3 & S4): drops weight -5% WITHOUT shortening reps/sets
-  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [s1_110x5, s2_1275x3, s3_120x6, s4_120x3] }];
+  // 42c. Early RIR <= 2 or VL >= 20% on bad day (S3 & S4): v2.1 MEV stops cleanly — NO forced -5% drop, NO volume marathon!
+  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [s1_110x5, s2_1275x3_bad, s3_120x6, s4_120x3] }];
   const p4 = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
-  assert.equal(p4.adjust && p4.adjust.kind, 'badDayDrop', 'Early RIR <= 2 on bad day must trigger -5% load drop');
-  assert.equal(p4.adjust.repDropOption, undefined, 'Bad day early RIR <= 2 must NOT shorten reps');
-  assert.equal(p4.adjust.load, 115, '120 kg * 0.95 -> 115 kg load drop');
-  assert.equal(p4.reps, p2.reps, 'Bad day rep target must remain unchanged on early fatigue');
+  assert.equal(p4.badDayDone, true, 'v2.1 MEV bad day must stop cleanly on RIR <= 2 / VL >= 20%');
+  assert.equal(p4.remainingSets, 0);
+  assert.equal(p4.adjust && p4.adjust.kind, 'badDayDone');
+  assert.ok(p4.adjust.text.includes('Ylläpitotyö tehty'));
+  assert.equal(p4.adjust.backoffOption, undefined, 'Bad day must NEVER recommend forced load drop to continue after RIR <= 2');
 
-  // 42d. S5 (2x120, rep 2 faster): ownVelocityCost lift floor prevents RIR 10/9 spike AND volume never collapses to 8!
+  // 42d. S5 (2x120, rep 2 faster): ownVelocityCost lift floor prevents RIR 10/9 spike AND set-based volume stays protected!
   api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [s1_110x5, s2_1275x3, s3_120x6, s4_120x3, s5_120x2] }];
   const a5 = api.analyzeSet(s5_120x2.reps, 'Jalkakyykky', 120, { dateStr: '2026-12-20' });
   assert.ok(a5.rirEnd <= 7, `S5 RIR with lift floor must be realistic (~6), not 9-10, got ${a5.rirEnd}`);
   assert.ok(a5.cost >= 0.044, `S5 squat ownVelocityCost must respect lift floor (~0.045), got ${a5.cost}`);
   const p5 = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
-  assert.ok(p5.volume >= 25, `Volume must never collapse to 8 after S5, got ${p5.volume}`);
-  assert.ok(p5.remainingSets > 0, 'Remaining sets must stay > 0 after S5');
+  assert.equal(p5.sets, 4, 'baseStrength v2.1 set target stays 4 (short 2-rep set never distorts set count)');
+  assert.equal(p5.remainingSets, 1, 'After 3 work sets of 4, remainingSets = 1');
 
-  // 42e. Bad day open-ended continuation & "Tämä riittää" completion when doneReps >= badMinVol & RIR <= 2 (or 8 sets cap)
+  // 42e. Bad day MEV cap: 3 clean sets complete MEV cleanly (never recommends > 4 sets!)
   const clean4x117 = { exercise: 'Jalkakyykky', weightKg: 117.5, targetReps: 4, reps: [makeRep(0.555, 66), makeRep(0.540, 66), makeRep(0.525, 66), makeRep(0.510, 66)] };
-  const rir2_4x117 = { exercise: 'Jalkakyykky', weightKg: 117.5, targetReps: 4, reps: [makeRep(0.545, 66), makeRep(0.500, 66), makeRep(0.455, 66), makeRep(0.410, 66)] };
-  // 7 clean sets = 28 reps (>= 25 minVol), RIR still >= 3 -> continue +1 set
-  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [s1_110x5, s2_1275x3, clean4x117, clean4x117, clean4x117, clean4x117, clean4x117, clean4x117, clean4x117] }];
-  const pBadCont = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
-  assert.equal(pBadCont.adjust && pBadCont.adjust.kind, 'badDayContinue', 'Once minVol reached with RIR >= 3, continue +1 set');
-  assert.equal(pBadCont.remainingSets, 1);
-  // Final set hits RIR <= 2 after minVol -> "Tämä riittää" & remainingSets = 0
-  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [s1_110x5, s2_1275x3, clean4x117, clean4x117, clean4x117, clean4x117, clean4x117, clean4x117, rir2_4x117] }];
+  api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [s1_110x5, s2_1275x3_bad, clean4x117, clean4x117, clean4x117] }];
   const pBadDone = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
   assert.equal(pBadDone.badDayDone, true);
+  assert.equal(pBadDone.sets, 3, 'Bad day MEV stops at 3 work sets');
   assert.equal(pBadDone.remainingSets, 0);
   assert.equal(pBadDone.adjust && pBadDone.adjust.kind, 'badDayDone');
-  assert.ok(pBadDone.adjust.text.includes('Tämä riittää'));
+  assert.ok(pBadDone.adjust.text.includes('Ylläpitotyö tehty'));
 
-  // 42f. Good day (>= +3% fast anchor) after >7d old fatigued session: primary load increase (+5 kg) + clickable +1 rep & +1 set alternatives
-  const fast110 = { exercise: 'Jalkakyykky', weightKg: 110, targetReps: 5, reps: [makeRep(0.680, 66), makeRep(0.675, 66), makeRep(0.668, 66), makeRep(0.660, 66), makeRep(0.655, 66)] };
-  const fast1275 = { exercise: 'Jalkakyykky', weightKg: 127.5, targetReps: 3, reps: [makeRep(0.575, 66), makeRep(0.562, 66), makeRep(0.550, 66)] };
+  // 42f. Good day (>= +3% e1RM fast anchor) after >7d old fatigued session:
+  // v2.1 baseStrength prioritizes +1 rep/set first (when window has room), with +5 kg load & +1 set always clickable right beside it!
+  const fast110 = { exercise: 'Jalkakyykky', weightKg: 110, targetReps: 5, reps: [makeRep(0.695, 66), makeRep(0.688, 66), makeRep(0.680, 66), makeRep(0.672, 66), makeRep(0.665, 66)] };
+  const fast1275 = { exercise: 'Jalkakyykky', weightKg: 127.5, targetReps: 3, reps: [makeRep(0.585, 66), makeRep(0.572, 66), makeRep(0.560, 66)] };
   api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [fast110, fast1275] }];
   const pGood = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
-  assert.equal(pGood.dayState, 'good', 'Fast anchor (+6% velocity) must be classified as good day');
-  assert.equal(pGood.load, 130, 'Good day must ignore >7d old fatigued session and progress load 125 -> 130 kg');
-  assert.ok(Array.isArray(pGood.alts) && pGood.alts.some((a) => a.kind === 'sets'), 'Good day must offer clickable +1 set alternative');
+  assert.equal(pGood.dayState, 'good', 'Fast anchor (>= +3% e1RM) must be classified as good day');
+  assert.equal(pGood.progression.mode, 'good-reps', 'baseStrength v2.1 good day defaults to +1 rep/set when window allows');
+  assert.equal(pGood.load, 125, 'Good day +1 rep keeps 125 kg');
+  assert.equal(pGood.reps, 5, 'Prev 4 reps/set -> +1 rep = 5 reps/set');
+  assert.ok(Array.isArray(pGood.alts) && pGood.alts[0] && pGood.alts[0].kind === 'load' && pGood.alts[0].load === 130, 'Good day must show +5 kg load bump right next to primary');
+  assert.ok(pGood.alts.some((a) => a.kind === 'sets'), 'Good day must also offer clickable +1 set alternative');
   const altHtml = api.planAltHTML(pGood, { withButtons: true });
   assert.ok(altHtml.includes('data-plan-apply='), 'planAltHTML must render clickable apply buttons for good-day alternatives');
 
-  // 42g. Normal day baseStrength autoregulation: never drops below 3 reps (3-rep set over VL -> -5% load drop instead of 2 reps) & volume never collapses on 2-rep set
+  // 42g. Normal day baseStrength autoregulation: never drops below 3 reps (3-rep set over VL -> -5% load drop instead of 2 reps) & set count stays protected on 2-rep set
   const norm110 = { exercise: 'Jalkakyykky', weightKg: 110, targetReps: 5, reps: [makeRep(0.642, 66), makeRep(0.635, 66), makeRep(0.628, 66), makeRep(0.620, 66), makeRep(0.618, 66)] };
   const norm1275 = { exercise: 'Jalkakyykky', weightKg: 127.5, targetReps: 3, reps: [makeRep(0.535, 66), makeRep(0.520, 66), makeRep(0.505, 66)] };
   const fatigued3x125 = { exercise: 'Jalkakyykky', weightKg: 125, targetReps: 3, reps: [makeRep(0.545, 66), makeRep(0.540, 66), makeRep(0.425, 66)] };
@@ -5811,12 +5820,251 @@ test('42. 2026-12-20 Jalkakyykky replay: velocity readiness, bad/good day progre
   assert.equal(pNormFat3.adjust.repDropOption, undefined, 'baseStrength 3-rep set over VL must NOT drop to 2 reps');
   assert.ok(pNormFat3.adjust.backoffOption && pNormFat3.adjust.backoffOption.load < 125 && pNormFat3.adjust.backoffOption.reps === 3, 'Must recommend -5% load drop keeping 3 reps');
 
-  // Even if lifter manually logs a clean 2-rep set after fatigue, volume must NOT collapse to 4x2=8!
+  // Even if lifter manually logs a clean 2-rep set after fatigue, remainingSets stays protected (4 - 3 = 1)!
   const clean2x125 = { exercise: 'Jalkakyykky', weightKg: 125, targetReps: 2, reps: [makeRep(0.530, 66), makeRep(0.542, 66)] };
   api.workouts = [w1029, w1111, w1121, w1208, { date: '2026-12-20', sets: [norm110, norm1275, s3_120x6, fatigued3x125, clean2x125] }];
   const pNormNoCollapse = api.computeDailyPlan('Jalkakyykky', '2026-12-20');
-  assert.ok(pNormNoCollapse.volume >= 18, `Volume must stay protected (>= 18), not collapse to 8, got ${pNormNoCollapse.volume}`);
-  assert.ok(pNormNoCollapse.remainingSets > 0, 'Remaining sets must stay > 0 after short 2-rep set');
+  assert.equal(pNormNoCollapse.sets, 4, 'Set target stays 4 after short 2-rep set');
+  assert.equal(pNormNoCollapse.remainingSets, 1, 'Remaining sets must stay 1 (4 - 3) after short 2-rep set');
+});
+
+test('43. VBT baseStrength v2.1: e1RM readiness normalization, MEV + confirmation set, tiered VL/RIR 2-4, set-based volume, DL +3.5% & fatigue guard', async () => {
+  // --- 43a. Readiness unit normalization to % e1RM ---
+  const { api, els } = loadApp();
+  api.vbtSettings.goal = 'baseStrength';
+  api.vbtSettings.mode = 'guided';
+
+  assert.equal(api.getEffectiveLvSlopePerPct1RM('Jalkakyykky', null).value, 0.010, 'Squat default slope = 0.010 m/s per 1% 1RM');
+  assert.equal(api.getEffectiveLvSlopePerPct1RM('Penkkipunnerrus', null).value, 0.0085, 'Bench default slope = 0.0085 m/s per 1% 1RM');
+  assert.equal(api.getEffectiveLvSlopePerPct1RM('Maastaveto', null).value, 0.0085, 'Deadlift default slope = 0.0085 m/s per 1% 1RM');
+
+  // Concrete checklist verification: Squat vRef=0.55, slope=0.010 -> vToday=0.53 => -2.0% (normal); vToday=0.51 => -4.0% (bad)
+  const rdMinus2 = api.velocityDeltaToReadinessPct(0.53, 0.55, 0.010);
+  const rdMinus4 = api.velocityDeltaToReadinessPct(0.51, 0.55, 0.010);
+  const rdPlus3 = api.velocityDeltaToReadinessPct(0.58, 0.55, 0.010);
+  assert.ok(Math.abs(rdMinus2 - (-2.0)) < 1e-6, `Expected -2.0%, got ${rdMinus2}`);
+  assert.ok(Math.abs(rdMinus4 - (-4.0)) < 1e-6, `Expected -4.0%, got ${rdMinus4}`);
+  assert.ok(Math.abs(rdPlus3 - 3.0) < 1e-6, `Expected +3.0%, got ${rdPlus3}`);
+
+  // End-to-end sameLoad readiness classification without personal L-V profile (uses default slope 0.010)
+  const sqHistRef = {
+    date: '2026-12-10',
+    sets: [
+      { exercise: 'Jalkakyykky', weightKg: 120, targetReps: 6, reps: [makeRep(0.550, 66), makeRep(0.530, 66), makeRep(0.510, 66), makeRep(0.490, 66), makeRep(0.470, 66), makeRep(0.450, 66)] },
+      { exercise: 'Jalkakyykky', weightKg: 120, targetReps: 6, reps: [makeRep(0.545, 66), makeRep(0.525, 66), makeRep(0.505, 66), makeRep(0.485, 66), makeRep(0.465, 66), makeRep(0.445, 66)] }
+    ]
+  };
+  api.workouts = [sqHistRef, { date: '2026-12-14', sets: [{ exercise: 'Jalkakyykky', weightKg: 120, targetReps: 3, reps: [makeRep(0.530, 66), makeRep(0.515, 66), makeRep(0.500, 66)] }] }];
+  const pSqNormal = api.computeDailyPlan('Jalkakyykky', '2026-12-14');
+  assert.ok(Math.abs(pSqNormal.readiness - (-2.0)) < 0.05, `0.53 vs 0.55 @ slope 0.010 must be -2.0% e1RM, got ${pSqNormal.readiness}`);
+  assert.equal(pSqNormal.dayState, 'normal', '-2.0% e1RM must stay normal (not bad day)');
+  assert.ok(Math.abs(pSqNormal.readinessDeltaV - (-0.02)) < 0.001);
+
+  api.workouts = [sqHistRef, { date: '2026-12-14', sets: [{ exercise: 'Jalkakyykky', weightKg: 120, targetReps: 3, reps: [makeRep(0.510, 66), makeRep(0.495, 66), makeRep(0.480, 66)] }] }];
+  const pSqBad = api.computeDailyPlan('Jalkakyykky', '2026-12-14');
+  assert.ok(Math.abs(pSqBad.readiness - (-4.0)) < 0.05, `0.51 vs 0.55 @ slope 0.010 must be -4.0% e1RM, got ${pSqBad.readiness}`);
+  assert.equal(pSqBad.dayState, 'bad', '-4.0% e1RM must classify as bad day');
+  assert.equal(pSqBad.isBadDay, true);
+  assert.equal(pSqBad.sets, 3, 'MEV bad day starts at 3 work sets');
+  const badCardHtml = api.buildDailyPlanHTML(pSqBad, { withButtons: true, dateStr: '2026-12-14' });
+  assert.ok(badCardHtml.includes('Δv') && badCardHtml.includes('% e1RM'), 'UI card must show both deltaV and % e1RM readiness');
+  assert.ok(!badCardHtml.includes('Prilepin'), 'baseStrength card must not mention Prilepin');
+
+  // --- 43b. Bad day 1st work set confirmation rule (1-click return to normal) ---
+  const fastWorkSet1 = {
+    exercise: 'Jalkakyykky', weightKg: 112.5, targetReps: 6,
+    reps: [makeRep(0.665, 66), makeRep(0.655, 66), makeRep(0.648, 66), makeRep(0.640, 66), makeRep(0.632, 66), makeRep(0.625, 66)]
+  };
+  api.workouts = [sqHistRef, { date: '2026-12-14', sets: [{ exercise: 'Jalkakyykky', weightKg: 120, targetReps: 3, reps: [makeRep(0.510, 66), makeRep(0.495, 66), makeRep(0.480, 66)] }, fastWorkSet1] }];
+  const pBadConfirm = api.computeDailyPlan('Jalkakyykky', '2026-12-14');
+  assert.equal(pBadConfirm.isBadDay, true);
+  assert.ok(pBadConfirm.badDayConfirmNormal, 'Fast/light 1st work set on bad day must offer 1-click return to normal plan');
+  const confirmHtml = api.buildDailyPlanHTML(pBadConfirm, { withButtons: true, dateStr: '2026-12-14' });
+  assert.ok(confirmHtml.includes('data-plan-override="normal"'), 'Card must render 1-click normal-day override button');
+  els.get('workoutDate').value = '2026-12-14';
+  els.get('exerciseSelect').value = 'Jalkakyykky';
+  els.get('dailyPlanCard').innerHTML = confirmHtml;
+  const normBtn = els.get('dailyPlanCard').querySelector('[data-plan-override="normal"]');
+  await els.get('dailyPlanCard').dispatch('click', { target: normBtn });
+  const pAfterConfirm = api.computeDailyPlan('Jalkakyykky', '2026-12-14');
+  assert.equal(pAfterConfirm.isBadDay, false, 'Clicking confirmation button must switch to normal day plan');
+  assert.equal(pAfterConfirm.dayState, 'normal');
+  assert.equal(pAfterConfirm.sets, 4, 'Normal baseStrength plan uses 4 work sets');
+  api.setPlanOverride('Jalkakyykky', '2026-12-14', null);
+
+  // --- 43c. Intensity-tiered VL & redVl, 70-75% x 6-8 (no Prilepin 6-rep cap!), RIR 2 allowed ---
+  assert.deepEqual({ ...api.getBaseStrengthZone('squat', 73) }, { band: '70-75', label: '70–75 %', repsMin: 6, repsMax: 8, cutoff: 24, redVl: 28 });
+  assert.deepEqual({ ...api.getBaseStrengthZone('squat', 78) }, { band: '76-80', label: '76–80 %', repsMin: 4, repsMax: 6, cutoff: 20, redVl: 25 });
+  assert.deepEqual({ ...api.getBaseStrengthZone('squat', 83) }, { band: '>80', label: '> 80 %', repsMin: 3, repsMax: 5, cutoff: 15, redVl: 20 });
+  assert.deepEqual({ ...api.getBaseStrengthZone('bench', 73) }, { band: '70-75', label: '70–75 %', repsMin: 6, repsMax: 8, cutoff: 25, redVl: 30 });
+  assert.deepEqual({ ...api.getBaseStrengthZone('bench', 78) }, { band: '76-80', label: '76–80 %', repsMin: 4, repsMax: 6, cutoff: 20, redVl: 26 });
+  assert.deepEqual({ ...api.getBaseStrengthZone('bench', 83) }, { band: '>80', label: '> 80 %', repsMin: 3, repsMax: 5, cutoff: 16, redVl: 22 });
+
+  // Verify 70-75% squat allows 7-8 reps (NOT cut at old Prilepin repsMax=6) & extraRepHint allows rep 7!
+  const aSq72 = api.analyzeSet(
+    [makeRep(0.65, 66), makeRep(0.64, 66), makeRep(0.63, 66), makeRep(0.62, 66), makeRep(0.61, 66), makeRep(0.60, 66)],
+    'Jalkakyykky', 115, { dateStr: '2026-12-14' }
+  );
+  assert.equal(aSq72.cutoffPct, 24, '70-75% squat must use 24% VL cutoff');
+  assert.equal(aSq72.redVl, 28, '70-75% squat must use 28% redVl');
+  const hint7th = api.extraRepHint(aSq72, 6, 6, { isRef: false, isWorkSet: true, isLastWorkSet: false });
+  assert.ok(hint7th && hint7th.max === 8, '70-75% squat extraRepHint must allow up to 8 reps (not capped at Prilepin 6)');
+
+  // Verify RIR 2 on last work set (VL 22% <= redVl 25%, RQI >= 65) does NOT block next session progression
+  const sqPrevRir2 = {
+    date: '2026-12-10',
+    sets: [
+      { exercise: 'Jalkakyykky', weightKg: 125, targetReps: 5, reps: [makeRep(0.56, 66), makeRep(0.54, 66), makeRep(0.52, 66), makeRep(0.50, 66), makeRep(0.47, 66)] },
+      { exercise: 'Jalkakyykky', weightKg: 125, targetReps: 5, reps: [makeRep(0.55, 66), makeRep(0.53, 66), makeRep(0.51, 66), makeRep(0.49, 66), makeRep(0.46, 66)] },
+      { exercise: 'Jalkakyykky', weightKg: 125, targetReps: 5, reps: [makeRep(0.55, 66), makeRep(0.52, 66), makeRep(0.49, 66), makeRep(0.46, 66), makeRep(0.43, 66)] }
+    ]
+  };
+  const lastSetCheck = api.analyzeSet(sqPrevRir2.sets[2].reps, 'Jalkakyykky', 125, { dateStr: '2026-12-10' });
+  assert.ok(lastSetCheck.rirEnd >= 2 && lastSetCheck.vlFinal <= lastSetCheck.redVl && lastSetCheck.score >= 65);
+  api.workouts = [sqPrevRir2, { date: '2026-12-14', sets: [{ exercise: 'Jalkakyykky', weightKg: 125, targetReps: 3, reps: [makeRep(0.56, 66), makeRep(0.54, 66), makeRep(0.52, 66)] }] }];
+  const pAfterRir2 = api.computeDailyPlan('Jalkakyykky', '2026-12-14');
+  assert.equal(pAfterRir2.lastInfo.ok, true, 'RIR 2 final set with RQI >= 65 and VL <= redVl must allow next-session progression');
+  assert.ok(pAfterRir2.load >= 125 && (pAfterRir2.reps > 5 || pAfterRir2.load > 125), 'Must progress reps or load after clean RIR 2 session');
+
+  // Verify 70-75% good day progresses 6 -> 7 reps (breaking past old Prilepin 6-rep cap!) with +5 kg load & +1 set alts right beside it
+  const sqHist72 = {
+    date: '2026-12-10',
+    sets: [
+      { exercise: 'Jalkakyykky', weightKg: 115, targetReps: 6, reps: [makeRep(0.610, 66), makeRep(0.595, 66), makeRep(0.580, 66), makeRep(0.565, 66), makeRep(0.550, 66), makeRep(0.535, 66)] },
+      { exercise: 'Jalkakyykky', weightKg: 115, targetReps: 6, reps: [makeRep(0.605, 66), makeRep(0.590, 66), makeRep(0.575, 66), makeRep(0.560, 66), makeRep(0.545, 66), makeRep(0.530, 66)] }
+    ]
+  };
+  api.workouts = [sqHist72, { date: '2026-12-14', sets: [{ exercise: 'Jalkakyykky', weightKg: 115, targetReps: 3, reps: [makeRep(0.655, 66), makeRep(0.645, 66), makeRep(0.635, 66)] }] }];
+  const pGood7 = api.computeDailyPlan('Jalkakyykky', '2026-12-14');
+  assert.equal(pGood7.dayState, 'good');
+  assert.equal(pGood7.zone.band, '70-75', '115 kg @ 0.655 m/s must sit in 70-75% zone');
+  assert.equal(pGood7.progression.mode, 'good-reps', 'Good day at 70-75% x 6 must prioritize +1 rep -> 7 reps');
+  assert.equal(pGood7.reps, 7, 'Must progress 6 -> 7 reps without Prilepin 6-rep ceiling');
+  assert.equal(pGood7.sets, 4);
+  assert.equal(pGood7.alts[0].kind, 'load', '+5 kg load bump must be first clickable alternative');
+  assert.equal(pGood7.alts[0].load, 120);
+  assert.ok(pGood7.alts.some((a) => a.kind === 'sets' && a.sets === 5), '+1 set (5 sets) must be second clickable alternative');
+
+  // Verify 76-80% good day when rep window (4-6) is FULL (prev 6 reps) -> Priority #2: +1 set (5 sets) with +5 kg load alt!
+  api.workouts = [sqHistRef, { date: '2026-12-14', sets: [{ exercise: 'Jalkakyykky', weightKg: 120, targetReps: 3, reps: [makeRep(0.590, 66), makeRep(0.580, 66), makeRep(0.570, 66)] }] }];
+  const pGoodFullWin = api.computeDailyPlan('Jalkakyykky', '2026-12-14');
+  assert.equal(pGoodFullWin.dayState, 'good');
+  assert.equal(pGoodFullWin.zone.band, '76-80');
+  assert.equal(pGoodFullWin.progression.mode, 'good-sets', 'When rep window (4-6) is full, good day prioritizes +1 work set');
+  assert.equal(pGoodFullWin.sets, 5, '+1 work set caps at 5 sets');
+  assert.equal(pGoodFullWin.alts[0].kind, 'load', '+5 kg load bump must still be clickable right beside it');
+  assert.equal(pGoodFullWin.alts[0].load, 125);
+
+  // --- 43d. Deadlift good-day threshold raised to >= +3.5% & light+rising-e1RM shortcut ---
+  const dlPrev1 = { date: '2026-11-28', sets: [{ exercise: 'Maastaveto', weightKg: 130, targetReps: 4, reps: [makeRep(0.42, 42), makeRep(0.40, 42), makeRep(0.38, 42), makeRep(0.36, 42)] }] };
+  const dlPrev2 = {
+    date: '2026-12-05',
+    sets: [
+      { exercise: 'Maastaveto', weightKg: 130, targetReps: 4, reps: [makeRep(0.46, 42), makeRep(0.42, 42), makeRep(0.38, 42), makeRep(0.34, 42)] },
+      { exercise: 'Maastaveto', weightKg: 130, targetReps: 4, reps: [makeRep(0.45, 42), makeRep(0.41, 42), makeRep(0.37, 42), makeRep(0.33, 42)] },
+      { exercise: 'Maastaveto', weightKg: 130, targetReps: 4, reps: [makeRep(0.44, 42), makeRep(0.40, 42), makeRep(0.36, 42), makeRep(0.32, 42)] }
+    ]
+  };
+  // Anchor 130 @ 0.465 vs avg(0.42, 0.46)=0.44 -> deltaV = +0.025 -> +0.025 / 0.0085 = +2.94% (< +3.5%!) -> must STAY on step loading 3 -> 4 sets!
+  api.workouts = [dlPrev1, dlPrev2, { date: '2026-12-12', sets: [{ exercise: 'Maastaveto', weightKg: 130, targetReps: 3, reps: [makeRep(0.465, 42), makeRep(0.43, 42), makeRep(0.40, 42)] }] }];
+  const pDlBelow35 = api.computeDailyPlan('Maastaveto', '2026-12-12');
+  assert.ok(pDlBelow35.readiness >= 2.0 && pDlBelow35.readiness < 3.5, `Expected DL readiness between +2.0% and +3.5%, got ${pDlBelow35.readiness}`);
+  assert.equal(pDlBelow35.progression.mode, 'dl-sets', 'DL readiness < +3.5% must stay on 3 -> 4 set step loading (no early +5 kg jump)');
+  assert.equal(pDlBelow35.load, 130);
+  assert.equal(pDlBelow35.sets, 4);
+
+  // Anchor 130 @ 0.475 vs 0.44 -> deltaV = +0.035 -> +4.12% (>= +3.5%!) -> +5 kg load progression!
+  api.workouts = [dlPrev1, dlPrev2, { date: '2026-12-12', sets: [{ exercise: 'Maastaveto', weightKg: 130, targetReps: 3, reps: [makeRep(0.475, 42), makeRep(0.44, 42), makeRep(0.41, 42)] }] }];
+  const pDlAbove35 = api.computeDailyPlan('Maastaveto', '2026-12-12');
+  assert.ok(pDlAbove35.readiness >= 3.5, `Expected DL readiness >= +3.5%, got ${pDlAbove35.readiness}`);
+  assert.equal(pDlAbove35.progression.mode, 'dl-load', 'DL readiness >= +3.5% with ok prev session triggers +5 kg');
+  assert.equal(pDlAbove35.load, 135);
+
+  // Secondary shortcut: prev work sets clearly light (RIR >= 4, VL < 12%) + 3-session rolling e1RM rising -> allows +5 kg even at normal readiness!
+  const dlRise1 = { date: '2026-11-21', sets: [{ exercise: 'Maastaveto', weightKg: 125, targetReps: 3, reps: [makeRep(0.41, 42), makeRep(0.39, 42), makeRep(0.37, 42)] }] };
+  const dlRise2 = {
+    date: '2026-11-28',
+    sets: [
+      { exercise: 'Maastaveto', weightKg: 130, targetReps: 4, reps: [makeRep(0.46, 42), makeRep(0.45, 42), makeRep(0.43, 42), makeRep(0.42, 42)] },
+      { exercise: 'Maastaveto', weightKg: 130, targetReps: 4, reps: [makeRep(0.46, 42), makeRep(0.45, 42), makeRep(0.43, 42), makeRep(0.42, 42)] },
+      { exercise: 'Maastaveto', weightKg: 130, targetReps: 4, reps: [makeRep(0.46, 42), makeRep(0.44, 42), makeRep(0.43, 42), makeRep(0.42, 42)] }
+    ]
+  };
+  api.workouts = [dlRise1, dlRise2, { date: '2026-12-05', sets: [{ exercise: 'Maastaveto', weightKg: 130, targetReps: 3, reps: [makeRep(0.47, 42), makeRep(0.45, 42), makeRep(0.43, 42)] }] }];
+  const pDlLightShortcut = api.computeDailyPlan('Maastaveto', '2026-12-05');
+  assert.ok(pDlLightShortcut.readiness < 3.5, `Shortcut must work below +3.5%, got ${pDlLightShortcut.readiness}`);
+  assert.equal(pDlLightShortcut.progression.mode, 'dl-load', 'Light prev sets (RIR >= 4, VL < 12%) + rising rolling e1RM must unlock +5 kg shortcut');
+  assert.equal(pDlLightShortcut.load, 135);
+
+  // --- 43e. Calendar-free session-based fatigue guard (2 consecutive bad sessions OR 3-session anchor e1RM drop > 3.5%) ---
+  const fgBase = {
+    date: '2026-11-20',
+    sets: [
+      { exercise: 'Jalkakyykky', weightKg: 120, targetReps: 5, reps: [makeRep(0.60, 66), makeRep(0.58, 66), makeRep(0.56, 66), makeRep(0.54, 66), makeRep(0.52, 66)] },
+      { exercise: 'Jalkakyykky', weightKg: 120, targetReps: 5, reps: [makeRep(0.59, 66), makeRep(0.57, 66), makeRep(0.55, 66), makeRep(0.53, 66), makeRep(0.51, 66)] }
+    ]
+  };
+  const fgBad1 = {
+    date: '2026-11-27',
+    sets: [{ exercise: 'Jalkakyykky', weightKg: 120, targetReps: 3, reps: [makeRep(0.55, 66), makeRep(0.53, 66), makeRep(0.51, 66)] }]
+  };
+  const fgBad2 = {
+    date: '2026-12-04',
+    sets: [{ exercise: 'Jalkakyykky', weightKg: 120, targetReps: 3, reps: [makeRep(0.52, 66), makeRep(0.50, 66), makeRep(0.48, 66)] }]
+  };
+  api.workouts = [fgBase, fgBad1, fgBad2];
+  const pFg = api.computeDailyPlan('Jalkakyykky', '2026-12-04');
+  assert.ok(pFg.fatigueGuard && pFg.fatigueGuard.triggered, '2 consecutive bad sessions (<= -4% e1RM) must trigger fatigue guard');
+  assert.equal(pFg.fatigueGuard.status, 'suggested');
+  assert.ok(pFg.fatigueGuard.loadOption.load <= 110 && pFg.fatigueGuard.loadOption.cutoff === 15);
+  assert.equal(pFg.fatigueGuard.setsOption.sets, 2);
+
+  // Accept -10% load deload with 1 click -> applies VL cap 15%, 3 sets, -10% load
+  const fgHtml = api.buildDailyPlanHTML(pFg, { withButtons: true, dateStr: '2026-12-04' });
+  assert.ok(fgHtml.includes('data-plan-override="deload-load"') && fgHtml.includes('data-plan-override="deload-dismiss"'));
+  els.get('workoutDate').value = '2026-12-04';
+  els.get('dailyPlanCard').innerHTML = fgHtml;
+  await els.get('dailyPlanCard').dispatch('click', { target: els.get('dailyPlanCard').querySelector('[data-plan-override="deload-load"]') });
+  const pFgAccepted = api.computeDailyPlan('Jalkakyykky', '2026-12-04');
+  assert.equal(pFgAccepted.isSessionDeload, true);
+  assert.equal(pFgAccepted.cutoff, 15, 'Accepted session deload must enforce 15% VL cap');
+  assert.equal(pFgAccepted.sets, 3);
+  assert.equal(pFgAccepted.load, 107.5, '-10% from 120 kg -> 107.5 kg');
+
+  // Next session after accepted deload: NO load penalty (skips deload day in last lookup!) and fatigue streak is reset!
+  const fgDeloadDone = {
+    date: '2026-12-04',
+    sets: [
+      { exercise: 'Jalkakyykky', weightKg: 107.5, targetReps: 5, reps: [makeRep(0.60, 66), makeRep(0.58, 66), makeRep(0.56, 66), makeRep(0.54, 66), makeRep(0.52, 66)] },
+      { exercise: 'Jalkakyykky', weightKg: 107.5, targetReps: 5, reps: [makeRep(0.60, 66), makeRep(0.58, 66), makeRep(0.56, 66), makeRep(0.54, 66), makeRep(0.52, 66)] }
+    ]
+  };
+  const fgRecovered = {
+    date: '2026-12-11',
+    sets: [{ exercise: 'Jalkakyykky', weightKg: 120, targetReps: 3, reps: [makeRep(0.60, 66), makeRep(0.58, 66), makeRep(0.56, 66)] }]
+  };
+  api.workouts = [fgBase, fgBad1, fgDeloadDone, fgRecovered];
+  const pPostDeload = api.computeDailyPlan('Jalkakyykky', '2026-12-11');
+  assert.equal(pPostDeload.lastInfo.load, 120, 'Next session after accepted deload must ignore 107.5 kg deload weight (no load penalty)');
+  assert.ok(!pPostDeload.fatigueGuard, 'Accepted deload must reset fatigue guard streak');
+
+  // Trigger 2: 3-session anchor e1RM declining trend > 3.5% (even if no 2 consecutive bad days) + 1-click dismiss
+  const fgTrend1 = { date: '2026-11-01', sets: [{ exercise: 'Penkkipunnerrus', weightKg: 90, targetReps: 3, reps: [makeRep(0.50, 30), makeRep(0.48, 30), makeRep(0.46, 30)] }] };
+  const fgTrend2 = { date: '2026-11-08', sets: [{ exercise: 'Penkkipunnerrus', weightKg: 90, targetReps: 3, reps: [makeRep(0.45, 30), makeRep(0.43, 30), makeRep(0.41, 30)] }] };
+  const fgTrend3 = { date: '2026-11-15', sets: [{ exercise: 'Penkkipunnerrus', weightKg: 90, targetReps: 3, reps: [makeRep(0.40, 30), makeRep(0.38, 30), makeRep(0.36, 30)] }] };
+  api.workouts = [fgTrend1, fgTrend2, fgTrend3];
+  const pFgTrend = api.computeDailyPlan('Penkkipunnerrus', '2026-11-15');
+  assert.ok(pFgTrend.fatigueGuard && pFgTrend.fatigueGuard.triggered, '3-session anchor e1RM drop > 3.5% must trigger fatigue guard');
+  assert.ok(pFgTrend.fatigueGuard.anchorDropPct < -3.5, `Expected anchorDropPct < -3.5%, got ${pFgTrend.fatigueGuard.anchorDropPct}`);
+  els.get('workoutDate').value = '2026-11-15';
+  els.get('exerciseSelect').value = 'Penkkipunnerrus';
+  els.get('dailyPlanCard').innerHTML = api.buildDailyPlanHTML(pFgTrend, { withButtons: true, dateStr: '2026-11-15' });
+  await els.get('dailyPlanCard').dispatch('click', { target: els.get('dailyPlanCard').querySelector('[data-plan-override="deload-dismiss"]') });
+  const pFgDismissed = api.computeDailyPlan('Penkkipunnerrus', '2026-11-15');
+  assert.equal(pFgDismissed.fatigueGuard.status, 'dismissed', 'Clicking Ohita must dismiss fatigue guard cleanly');
+  assert.equal(pFgDismissed.isSessionDeload, false);
+  const dismissedHtml = api.buildDailyPlanHTML(pFgDismissed, { withButtons: true, dateStr: '2026-11-15' });
+  assert.ok(!dismissedHtml.includes('Kevennysehdotus'), 'Dismissed fatigue guard must not keep showing deload banner');
 });
 
 let failed = 0;

@@ -7380,15 +7380,15 @@
     // lv = kalibroitu kuorma–nopeustaulukko [ %1RM, keskinopeus m/s ]
     const LIFT_ANALYSIS = {
       squat: {
-        id: 'squat', name: 'Jalkakyykky', mvt: 0.25, mvtFloor: 0.15, repCost: 0.055, minRomCm: 35, redVl: 25, stickFail: 0.24, stickStep: 0.065,
+        id: 'squat', name: 'Jalkakyykky', mvt: 0.25, mvtFloor: 0.15, repCost: 0.055, minRomCm: 35, redVl: 25, stickFail: 0.24, stickStep: 0.065, lvSlopePerPct: 0.010,
         lv: [[50, 0.825], [60, 0.745], [70, 0.665], [75, 0.625], [80, 0.560], [85, 0.490], [90, 0.395], [95, 0.320], [100, 0.250]]
       },
       bench: {
-        id: 'bench', name: 'Penkkipunnerrus', mvt: 0.20, mvtFloor: 0.14, repCost: 0.060, minRomCm: 20, redVl: 28, stickFail: 0.17, stickStep: 0.075,
+        id: 'bench', name: 'Penkkipunnerrus', mvt: 0.20, mvtFloor: 0.14, repCost: 0.060, minRomCm: 20, redVl: 28, stickFail: 0.17, stickStep: 0.075, lvSlopePerPct: 0.0085,
         lv: [[50, 0.680], [60, 0.580], [70, 0.500], [75, 0.470], [80, 0.430], [85, 0.380], [90, 0.310], [95, 0.250], [100, 0.200]]
       },
       deadlift: {
-        id: 'deadlift', name: 'Maastaveto', mvt: 0.155, mvtFloor: 0.08, repCost: 0.038, minRomCm: 25, redVl: 25, stickFail: 0.14, stickStep: 0.060,
+        id: 'deadlift', name: 'Maastaveto', mvt: 0.155, mvtFloor: 0.08, repCost: 0.038, minRomCm: 25, redVl: 25, stickFail: 0.14, stickStep: 0.060, lvSlopePerPct: 0.0085,
         lv: [[60, 0.660], [70, 0.535], [75, 0.465], [80, 0.405], [85, 0.335], [90, 0.275], [95, 0.220], [100, 0.155]]
       }
     };
@@ -7414,7 +7414,8 @@
         refMax: {},
         barAxis: 'auto',
         mode: 'guided',
-        cycle: null
+        cycle: null,
+        planOverrides: {}
       },
       loadJSON(KEY_VBT_SETTINGS, {}) || {}
     );
@@ -7422,6 +7423,7 @@
     if (vbtSettings.audioMode !== 'loud' && vbtSettings.audioMode !== 'ambient') vbtSettings.audioMode = 'loud';
     if (!vbtSettings.mvtOverride || typeof vbtSettings.mvtOverride !== 'object' || Array.isArray(vbtSettings.mvtOverride)) vbtSettings.mvtOverride = {};
     if (!vbtSettings.refMax || typeof vbtSettings.refMax !== 'object' || Array.isArray(vbtSettings.refMax)) vbtSettings.refMax = {};
+    if (!vbtSettings.planOverrides || typeof vbtSettings.planOverrides !== 'object' || Array.isArray(vbtSettings.planOverrides)) vbtSettings.planOverrides = {};
     Object.keys(DEFAULT_REF_MAX).forEach((k) => {
       if (!(k in vbtSettings.refMax)) {
         vbtSettings.refMax[k] = { ...DEFAULT_REF_MAX[k] };
@@ -7503,10 +7505,115 @@
       const ck = (typeof cycleGoalKey === 'function') ? cycleGoalKey() : null;
       return VBT_GOALS[ck || vbtSettings.goal] || VBT_GOALS.maxStrength;
     }
-    function getCutoffPct(exerciseName) {
+    function planOverrideKey(exerciseName, dateStr) {
+      return `${exerciseName || ''}|${dateStr || ''}`;
+    }
+    function getPlanOverride(exerciseName, dateStr) {
+      if (!exerciseName || !dateStr || !vbtSettings.planOverrides) return {};
+      const o = vbtSettings.planOverrides[planOverrideKey(exerciseName, dateStr)];
+      return (o && typeof o === 'object') ? o : {};
+    }
+    function setPlanOverride(exerciseName, dateStr, patch) {
+      if (!exerciseName || !dateStr) return;
+      if (!vbtSettings.planOverrides || typeof vbtSettings.planOverrides !== 'object' || Array.isArray(vbtSettings.planOverrides)) {
+        vbtSettings.planOverrides = {};
+      }
+      const key = planOverrideKey(exerciseName, dateStr);
+      if (patch === null) {
+        delete vbtSettings.planOverrides[key];
+      } else {
+        vbtSettings.planOverrides[key] = Object.assign({}, getPlanOverride(exerciseName, dateStr), patch);
+      }
+      // Karsi vanhat (>45 pv) ohitukset
+      const cutoffIso = (typeof addDaysIso === 'function') ? addDaysIso(dateStr, -45) : null;
+      if (cutoffIso) {
+        Object.keys(vbtSettings.planOverrides).forEach((k) => {
+          const dPart = k.split('|')[1];
+          if (dPart && /^\d{4}-\d{2}-\d{2}$/.test(dPart) && dPart < cutoffIso) {
+            delete vbtSettings.planOverrides[k];
+          }
+        });
+      }
+      saveVbtSettings();
+      invalidateVbtCaches();
+    }
+    function isSessionDeloadActive(exerciseName, dateStr) {
+      const ov = getPlanOverride(exerciseName, dateStr);
+      return (ov.deload === 'load' || ov.deload === 'sets') ? ov.deload : false;
+    }
+    function getEffectiveLvSlopePerPct1RM(exerciseName, prof) {
+      const cfg = getLiftCfg(exerciseName);
+      const defSlope = cfg ? (cfg.lvSlopePerPct || 0.010) : 0.010;
+      if (prof && prof.valid && prof.slope < 0 && prof.e1RM > 0 && prof.r2 >= 0.80 && Array.isArray(prof.points) && prof.points.length >= 3) {
+        const s = Math.abs(prof.slope) * (prof.e1RM / 100);
+        if (Number.isFinite(s) && s >= 0.005 && s <= 0.020) {
+          return { value: s, source: 'profile' };
+        }
+      }
+      return { value: defSlope, source: 'default' };
+    }
+    function velocityDeltaToReadinessPct(vToday, vRef, slopePerPct1RM) {
+      if (!Number.isFinite(vToday) || !Number.isFinite(vRef) || !(Math.abs(slopePerPct1RM) > 0)) return null;
+      return (vToday - vRef) / Math.abs(slopePerPct1RM);
+    }
+    function getBaseStrengthZone(liftKey, pct1RM) {
+      const isBench = liftKey === 'bench';
+      const isSquat = liftKey === 'squat';
+      const isDl = liftKey === 'deadlift';
+      const pct = Number.isFinite(pct1RM) ? pct1RM : 77;
+      if (pct < 75.5) {
+        return {
+          band: '70-75',
+          label: '70–75 %',
+          repsMin: isDl ? 3 : 6,
+          repsMax: isDl ? 6 : 8,
+          cutoff: isBench ? 25 : (isSquat ? 24 : 20),
+          redVl: isBench ? 30 : (isSquat ? 28 : 25)
+        };
+      }
+      if (pct <= 80.0) {
+        return {
+          band: '76-80',
+          label: '76–80 %',
+          repsMin: isDl ? 3 : 4,
+          repsMax: 6,
+          cutoff: 20,
+          redVl: isBench ? 26 : 25
+        };
+      }
+      return {
+        band: '>80',
+        label: '> 80 %',
+        repsMin: 3,
+        repsMax: 5,
+        cutoff: isBench ? 16 : (isSquat ? 15 : 20),
+        redVl: isBench ? 22 : (isSquat ? 20 : 25)
+      };
+    }
+    function getCutoffPct(exerciseName, pct1RM, opts = {}) {
       const g = getGoal();
       const k = getLiftKey(exerciseName);
-      return Math.max(5, g.vl[k || 'generic'] + cutoffWaveDelta());
+      const dateStr = opts && opts.dateStr ? opts.dateStr : null;
+      const waveDelta = cutoffWaveDelta(dateStr);
+      const sessionDeload = !!(opts && opts.deload) || (dateStr ? !!isSessionDeloadActive(exerciseName, dateStr) : false);
+      if (g.key === 'baseStrength' && (k === 'squat' || k === 'bench') && Number.isFinite(pct1RM)) {
+        const z = getBaseStrengthZone(k, pct1RM);
+        if (sessionDeload) return Math.min(15, z.cutoff);
+        if (waveDelta < 0) return Math.min(15, Math.max(12, z.cutoff + waveDelta));
+        return z.cutoff;
+      }
+      let cut = Math.max(5, g.vl[k || 'generic'] + waveDelta);
+      if (g.key === 'baseStrength' && waveDelta < 0) cut = Math.min(15, Math.max(12, cut));
+      if (sessionDeload) cut = Math.min(15, cut);
+      return cut;
+    }
+    function getRedVlPct(exerciseName, pct1RM) {
+      const g = getGoal();
+      const cfg = getLiftCfg(exerciseName);
+      if (g.key === 'baseStrength' && cfg && (cfg.id === 'squat' || cfg.id === 'bench') && Number.isFinite(pct1RM)) {
+        return getBaseStrengthZone(cfg.id, pct1RM).redVl;
+      }
+      return cfg ? cfg.redVl : GENERIC_RED_VL;
     }
     function isFreeMode() { return vbtSettings.mode === 'free'; }
     function repV(r) {
@@ -7596,7 +7703,8 @@
         recentProf: new Map(),
         e1rmTrend: new Map(),
         dailyPlan: new Map(),
-        readiness: new Map()
+        readiness: new Map(),
+        sessionReadiness: new Map()
       };
     }
     function getVbtCaches() {
@@ -7806,7 +7914,9 @@
       const cycSig = cyc
         ? `${cyc.startDate || ''}|${(cyc.blocks || []).map((b) => `${b.phase}${b.weeks}`).join(',')}|${(cyc.inserts || []).join(',')}|${getContextDate()}`
         : '';
-      return `${workoutsVersion}|${vbtSettings.velocityMetric}|${vbtSettings.goal}|${rmSig}|${moSig}|${cycSig}`;
+      const ov = vbtSettings.planOverrides || {};
+      const ovSig = Object.keys(ov).sort().map((k) => `${k}:${ov[k] && ov[k].forceNormal ? 1 : 0}:${ov[k] && ov[k].deload || ''}`).join(',');
+      return `${workoutsVersion}|${vbtSettings.velocityMetric}|${vbtSettings.goal}|${rmSig}|${moSig}|${cycSig}|${ovSig}`;
     }
     function learnedMvt(liftKey) {
       const caches = getVbtCaches();
@@ -7856,8 +7966,6 @@
     function analyzeSet(reps, exercise, weightKg, opts = {}) {
       reps = reps || [];
       const cfg = getLiftCfg(exercise);
-      const cutoffPct = getCutoffPct(exercise);
-      const redVl = cfg ? cfg.redVl : GENERIC_RED_VL;
       const mvtInfo = getEffectiveMvt(exercise);
       const mvt = mvtInfo ? mvtInfo.value : null;
       const anchor1RM = getAnchor1RM(exercise);
@@ -7943,7 +8051,12 @@
         } else {
           pctVel = pctRaw;
         }
+      } else if (vBest === null && weightKg > 0 && anchor1RM > 0) {
+        pctVel = Math.max(20, Math.min(105, (weightKg / anchor1RM) * 100));
+        pctSource = 'anchor';
       }
+      const cutoffPct = getCutoffPct(exercise, pctVel, { dateStr: effDate, deload: opts.deload });
+      const redVl = getRedVlPct(exercise, pctVel);
 
       // Velocity cost per rep: combine observed set drop (best -> last & regression) with lift minimum floor
       const isDl = !!(cfg && cfg.id === 'deadlift');
@@ -8425,6 +8538,8 @@
       const prev = [];
       prevByDate.forEach((list) => { prev.push(...freshAscendingSets(list)); });
       const isDl = getLiftKey(exercise) === 'deadlift';
+      const histProfRd = recentProfile(exercise, addDaysIso(dateStr, -1));
+      const slopeInfoRd = getEffectiveLvSlopePerPct1RM(exercise, histProfRd);
       let best = null;
       today.forEach(({ set }) => {
         const tng = !!set.touchAndGo;
@@ -8440,13 +8555,24 @@
         const base = same.reduce((a, b) => a + b, 0) / same.length;
         const pct = anchor1RM > 0 ? (set.weightKg / anchor1RM) * 100 : null;
         const tier = pct !== null ? ((pct >= 65 && pct <= 83) ? 2 : ((pct >= 60 && pct <= 85) ? 1 : 0)) : 0;
-        const cand = { weight: set.weightKg, today: vT, baseline: base, deltaPct: (vT - base) / base * 100, nPrev: same.length, tier };
+        const deltaV = vT - base;
+        const readinessPct = velocityDeltaToReadinessPct(vT, base, slopeInfoRd.value);
+        const cand = {
+          weight: set.weightKg, today: vT, baseline: base,
+          deltaV, deltaPct: (vT - base) / base * 100, readinessPct,
+          slopePerPct1RM: slopeInfoRd.value, slopeSource: slopeInfoRd.source,
+          nPrev: same.length, tier
+        };
         const better = !best
           || cand.tier > best.tier
           || (cand.tier === best.tier && (cand.weight > best.weight || (cand.weight === best.weight && cand.nPrev > best.nPrev)));
         if (better) best = cand;
       });
-      const res = best ? { weight: best.weight, today: best.today, baseline: best.baseline, deltaPct: best.deltaPct, nPrev: best.nPrev } : null;
+      const res = best ? {
+        weight: best.weight, today: best.today, baseline: best.baseline,
+        deltaV: best.deltaV, deltaPct: best.deltaPct, readinessPct: best.readinessPct,
+        slopePerPct1RM: best.slopePerPct1RM, slopeSource: best.slopeSource, nPrev: best.nPrev
+      } : null;
       caches.readiness.set(key, res);
       return res;
     }
@@ -8764,10 +8890,12 @@
       const last = a.valid[a.valid.length - 1];
       if (!last || last.idx !== a.n - 1 || a.pct1RM === null || a.mvt === null || last.rir === null) return null;
       const vl = last.vl === null ? 0 : last.vl;
-      const max = prilepinRow(a.pct1RM).repsMax;
       const isLast = opts.isLastWorkSet === true;
       const goalKey = getGoal().key;
       const isDl = a.cfg.id === 'deadlift';
+      const max = goalKey === 'baseStrength'
+        ? getBaseStrengthZone(a.cfg.id, a.pct1RM).repsMax
+        : prilepinRow(a.pct1RM).repsMax;
       const rirMin = isDl
         ? (goalKey === 'peaking' ? (isLast ? 2 : 3) : (isLast ? 2 : 3))
         : (goalKey === 'peaking' ? (isLast ? 2 : 3) : (isLast ? 3 : 4));
@@ -9111,15 +9239,22 @@
           <td class="${a.isWarmup ? '' : a.gradeClass}">${a.isWarmup ? 'LÄ' : a.score} <span style="color:var(--muted);">›</span></td></tr>`;
       }).join('');
 
+      const readyVal = ready ? (ready.readinessPct ?? ready.deltaPct) : null;
+      const readyDvTxt = ready && Number.isFinite(ready.deltaV)
+        ? `Δv ${ready.deltaV >= 0 ? '+' : ''}${ready.deltaV.toFixed(2)} m/s (${fmtV(ready.today)} vs ${fmtV(ready.baseline)})`
+        : (ready ? `${fmtV(ready.today)} vs ${fmtV(ready.baseline)}` : '');
+      const readyTitle = ready && Number.isFinite(ready.deltaV)
+        ? `Δv = ${ready.deltaV >= 0 ? '+' : ''}${ready.deltaV.toFixed(3)} m/s · kulmakerroin ${ready.slopePerPct1RM.toFixed(4)} m/s / 1 % 1RM (${ready.slopeSource === 'profile' ? 'oma profiili' : 'oletus'}) → ${readyVal >= 0 ? '+' : ''}${readyVal.toFixed(1)} % e1RM`
+        : '';
       const readyHtml = ready
-        ? `<div class="stat-pill"><span class="stat-pill-label">Päivän valmius @ ${ready.weight} kg</span><span class="stat-pill-val ${ready.deltaPct >= 3 ? 'green' : ready.deltaPct <= -5 ? 'red' : ready.deltaPct < -2 ? 'amber' : ''}" style="font-size:13px;">${ready.deltaPct >= 0 ? '+' : ''}${ready.deltaPct.toFixed(1)} % <span style="color:var(--muted); font-weight:500;">(${fmtV(ready.today)} vs ${fmtV(ready.baseline)})</span></span></div>`
+        ? `<div class="stat-pill" title="${escHtml(readyTitle)}"><span class="stat-pill-label">Päivän valmius @ ${ready.weight} kg</span><span class="stat-pill-val ${readyVal >= 3 ? 'green' : readyVal <= -4 ? 'red' : readyVal < -2 ? 'amber' : ''}" style="font-size:13px;">${readyVal >= 0 ? '+' : ''}${readyVal.toFixed(1)} % e1RM <span style="color:var(--muted); font-weight:500;">(${readyDvTxt})</span></span></div>`
         : `<div class="stat-pill"><span class="stat-pill-label">Päivän valmius</span><span class="stat-pill-val" style="font-size:12px; color:var(--muted);">Ei vertailukuormaa</span></div>`;
 
       let readinessAdvice = '';
-      if (ready) {
-        if (ready.deltaPct <= -5) readinessAdvice = 'Nopeus on selvästi tavallista alempi samalla kuormalla → keskushermosto/palautuminen vajaa. Harkitse kuorman pudottamista 5–10 % tai sarjojen vähentämistä.';
-        else if (ready.deltaPct >= 5) readinessAdvice = 'Nopeus on tavallista korkeampi → hyvä päivä. Kuormaa voi nostaa 2,5–5 % tavoitealueen sisällä.';
-        else readinessAdvice = 'Valmius normaali – toteuta suunniteltu ohjelma.';
+      if (ready && readyVal !== null) {
+        if (readyVal <= -4) readinessAdvice = `Valmius alhaalla (${readyVal.toFixed(1)} % e1RM, ${readyDvTxt}) → keskushermosto/palautuminen vajaa. Toteuta huonon päivän ylläpitotyö (MEV: −7 % kuorma, 3–4 sarjaa, stop RIR ≤ 2 tai VL ≥ 20 %).`;
+        else if (readyVal >= 3) readinessAdvice = `Valmius korkea (+${readyVal.toFixed(1)} % e1RM, ${readyDvTxt}) → hyvä päivä. Voit edetä toistoilla, sarjalla tai kuormalla tavoitealueen sisällä.`;
+        else readinessAdvice = `Valmius normaali (${readyVal >= 0 ? '+' : ''}${readyVal.toFixed(1)} % e1RM, ${readyDvTxt}) – toteuta suunniteltu ohjelma.`;
       }
 
       const stickWork = work.map((x) => x.a.stickSummary).filter(Boolean);
@@ -9168,15 +9303,25 @@
 
       renderAnaSetDetailCard(sets);
 
-      // Daily plan (Prilepin + VBT)
+      // Daily plan (VBT / Prilepin)
       if (planEl) {
         const plan = cfg ? computeDailyPlan(anaExercise, anaDate) : null;
-        planEl.innerHTML = plan ? buildDailyPlanHTML(plan, { fullDetails: true }) + `
-          <details class="details-toggle"><summary>▸ Prilepinin taulukko</summary>
+        const refTableHtml = plan && plan.goal.key === 'baseStrength'
+          ? `<details class="details-toggle"><summary>▸ Perusvoiman VBT-taulukko (v2.1)</summary>
+            <table class="ana-table" style="margin-top:4px;"><thead><tr><th>% e1RM</th><th>Toistot</th><th>Kyykky VL (pun.)</th><th>Penkki VL (pun.)</th><th>RIR</th></tr></thead>
+            <tbody>
+              <tr><td>70–75 %</td><td>6–8</td><td>24 % (28 %)</td><td>25 % (30 %)</td><td>2–4</td></tr>
+              <tr><td>76–80 %</td><td>4–6</td><td>20 % (25 %)</td><td>20 % (26 %)</td><td>2–4</td></tr>
+              <tr><td>&gt; 80 %</td><td>3–5</td><td>15 % (20 %)</td><td>16 % (22 %)</td><td>2–4</td></tr>
+            </tbody></table>
+            <div style="font-size:11px; color:var(--muted); margin-top:4px; line-height:1.4;">Perusvoimakaudella volyymia ohjataan työsarjoilla (kyykky &amp; penkki 4 sarjaa, hyvänä päivänä +1, huonona päivänä MEV 3–4 sarjaa; maastaveto 3 → 4 → 5 sarjaa, RIR 2–3). Kevennyksessä VL-raja 12–15 %.</div>
+          </details>`
+          : `<details class="details-toggle"><summary>▸ Prilepinin taulukko</summary>
             <table class="ana-table" style="margin-top:4px;"><thead><tr><th>%1RM</th><th>Toistot/sarja</th><th>Optimi</th><th>Väli</th></tr></thead>
             <tbody>${PRILEPIN.map((r) => `<tr><td>${r.label}</td><td>${r.repsMin}–${r.repsMax}</td><td>${r.opt}</td><td>${r.rangeLo}–${r.rangeHi}</td></tr>`).join('')}</tbody></table>
             <div style="font-size:11px; color:var(--muted); margin-top:4px; line-height:1.4;">%1RM lasketaan päivän nopeuspohjaisesta e1RM:stä, ei vanhasta testimaksimista. Toistot/sarja rajataan lisäksi VL-katkaisurajalla ja RIR-varmuudella, joten nopeasti väsyvä nostaja saa automaattisesti lyhyempiä sarjoja ja enemmän sarjoja.</div>
-          </details>` : '';
+          </details>`;
+        planEl.innerHTML = plan ? buildDailyPlanHTML(plan, { fullDetails: true, withButtons: true, dateStr: anaDate }) + refTableHtml : '';
       }
 
       // L–V profile
@@ -9246,13 +9391,14 @@
         const ex = c.id === 'squat' ? 'Jalkakyykky' : c.id === 'bench' ? 'Penkkipunnerrus' : 'Maastaveto';
         const eff = getEffectiveMvt(ex);
         const learned = learnedMvt(c.id);
+        const baseVlLbl = c.id === 'squat' ? '24/20/15' : (c.id === 'bench' ? '25/20/16' : String(VBT_GOALS.baseStrength.vl[c.id]));
         return `<tr>
           <td>${c.id === 'bench' ? 'Penkki' : c.name}</td>
           <td>${fmtV(c.mvt)}</td>
           <td>${learned !== null ? fmtV(learned) : '--'}</td>
           <td><input type="number" step="0.01" min="0.05" max="0.6" inputmode="decimal" data-mvt-lift="${c.id}" value="${vbtSettings.mvtOverride[c.id] || ''}" placeholder="auto" style="width:56px; padding:5px 3px; font-size:12px;"></td>
           <td><strong>${fmtV(eff.value)}</strong></td>
-          <td style="white-space:nowrap;">${VBT_GOALS.peaking.vl[c.id]}/${VBT_GOALS.maxStrength.vl[c.id]}/${VBT_GOALS.baseStrength.vl[c.id]}</td>
+          <td style="white-space:nowrap;">${VBT_GOALS.peaking.vl[c.id]}/${VBT_GOALS.maxStrength.vl[c.id]}/${baseVlLbl}</td>
         </tr>`;
       }).join('');
       const refMaxRows = Object.values(LIFT_ANALYSIS).map((c) => {
@@ -9689,6 +9835,238 @@
       return o > 0 ? Math.round(o) : (x.a.completedCount ?? x.a.valid.length);
     }
 
+    function computeSessionReadiness(exercise, dateStr) {
+      const cfg = getLiftCfg(exercise);
+      if (!cfg || !exercise || !dateStr) return null;
+      const caches = getVbtCaches();
+      const cacheKey = `${exercise}|${dateStr}`;
+      if (caches.sessionReadiness.has(cacheKey)) return caches.sessionReadiness.get(cacheKey);
+
+      const isDl = cfg.id === 'deadlift';
+      const g = getGoal();
+      const mvt = getEffectiveMvt(exercise).value;
+      const cutoffBase = getCutoffPct(exercise, null, { dateStr });
+      const anchor1RM = getAnchor1RM(exercise);
+      const histProf = recentProfile(exercise, addDaysIso(dateStr, -1));
+      const slopeInfo = getEffectiveLvSlopePerPct1RM(exercise, histProf);
+
+      // Puhdistettu 42 pv baseline (ilman punaisia sarjoja ja hyväksyttyjä kevennyssessioita)
+      const cleanTrend = [...new Set(setsForExercise(exercise, (d) => d < dateStr && d >= addDaysIso(dateStr, -42)).map((x) => x.date))]
+        .filter((d) => !isSessionDeloadActive(exercise, d))
+        .sort()
+        .map((d) => {
+          const allWork = setsForExercise(exercise, (x) => x === d)
+            .map(({ set }) => analyzeSet(set.reps, exercise, set.weightKg, { dateStr: d, touchAndGo: !!set.touchAndGo }))
+            .filter((a) => a.e1RM && !a.isWarmup);
+          if (!allWork.length) return null;
+          const clean = allWork.filter((a) => (a.rirEnd === null || a.rirEnd >= 2) && (a.vlFinal === null || a.vlFinal < a.redVl));
+          const use = clean.length ? clean : allWork;
+          return { date: d, e1RM: vbtMedian(use.map((a) => a.e1RM)) };
+        })
+        .filter(Boolean);
+      const trendMed = cleanTrend.length ? vbtMedian(cleanTrend.slice(-3).map((t) => t.e1RM)) : null;
+      const baseline = trendMed && anchor1RM ? 0.65 * trendMed + 0.35 * anchor1RM : (trendMed || anchor1RM);
+
+      const prevE1rm = (histProf && histProf.valid) ? histProf.e1RM : (baseline || anchor1RM);
+      const dlRefLoad = (isDl && prevE1rm) ? plateRound(prevE1rm * 0.75) : null;
+      const dlMinRefWeight = dlRefLoad !== null ? Math.max(0, dlRefLoad - 2.5) : null;
+      const today = setsForExercise(exercise, (d) => d === dateStr)
+        .map(({ set, sIdx }) => ({ set, sIdx, a: analyzeSet(set.reps, exercise, set.weightKg, { profile: histProf, dateStr, touchAndGo: !!set.touchAndGo }) }))
+        .filter((x) => x.a.vBest || x.a.completedCount > 0);
+      const dlIsAnchorCandidate = (x) => {
+        if (x.set.isAnchor === true) return x.a.vBest > 0 && x.a.valid.length > 0;
+        if (!(x.a.vBest > 0) || !(x.a.valid.length > 0) || x.a.pct1RM === null) return false;
+        if (dlMinRefWeight !== null) return x.set.weightKg >= dlMinRefWeight && x.a.pct1RM >= 65 && x.a.pct1RM <= REF_PCT_MAX;
+        return !x.a.isWarmup && x.a.pct1RM >= 75 && x.a.pct1RM <= REF_PCT_MAX;
+      };
+      const todayWeightCounts = new Map();
+      today.forEach((x) => todayWeightCounts.set(x.set.weightKg, (todayWeightCounts.get(x.set.weightKg) || 0) + 1));
+      const refsAll = [];
+      for (const x of today) {
+        if (!(x.a.vBest > 0) || !(x.a.valid.length > 0)) continue;
+        if (isDl) {
+          if (!dlIsAnchorCandidate(x)) continue;
+        } else {
+          if (x.a.pct1RM === null || x.a.isWarmup || x.a.pct1RM < REF_PCT_MIN) continue;
+        }
+        if (refsAll.length > 0) {
+          const prevRefW = refsAll[refsAll.length - 1].set.weightKg;
+          const isRepeatedWorkWeight = (todayWeightCounts.get(x.set.weightKg) || 0) >= 2;
+          const isHighFatigue = isDl
+            ? (x.a.rirEnd !== null && x.a.rirEnd <= 2)
+            : (x.a.vlFinal !== null && x.a.vlFinal > (x.a.cutoffPct || cutoffBase) + 5);
+          if (x.set.weightKg <= prevRefW || isRepeatedWorkWeight || x.a.pct1RM > 79 || isHighFatigue) break;
+        }
+        if (x.set.isAnchor === true || (x.a.pct1RM !== null && x.a.pct1RM <= REF_PCT_MAX)) refsAll.push(x);
+      }
+      if (!refsAll.length) {
+        const firstValid = isDl
+          ? today.find(dlIsAnchorCandidate)
+          : today.find((x) => x.a.vBest > 0 && x.a.valid.length > 0 && !x.a.isWarmup && x.a.pct1RM !== null && x.a.pct1RM >= REF_PCT_MIN && x.a.pct1RM <= REF_PCT_MAX);
+        if (firstValid) refsAll.push(firstValid);
+      }
+      const refs = refsAll.sort((x, y) => y.set.weightKg - x.set.weightKg);
+      if (!refs.length) {
+        caches.sessionReadiness.set(cacheKey, null);
+        return null;
+      }
+
+      const ref = refs[0];
+      let e1RM = ref.a.e1RM || anchor1RM || (ref.set.weightKg / 0.75);
+      const sp = buildLVProfile(today.slice(0, today.indexOf(ref) + 1).filter((x) => x.a.vBest > 0 && x.a.valid.length > 0).map((x) => ({ load: x.set.weightKg, v: x.a.vBest, date: dateStr })), exercise);
+      if (sp.valid && sp.r2 >= 0.85 && sp.points.length >= 2) {
+        e1RM = 0.55 * e1RM + 0.45 * sp.e1RM;
+      }
+      if (anchor1RM) {
+        e1RM = Math.max(anchor1RM * 0.85, Math.min(anchor1RM * 1.12, e1RM));
+      }
+
+      const refTodayIdx = today.indexOf(ref);
+      const freshAsc = today.slice(0, refTodayIdx + 1).filter((x) => {
+        if (!(x.a.vBest > 0) || !(x.a.valid.length > 0)) return false;
+        if (x === ref) return true;
+        return !x.a.isWarmup && (x.a.pct1RM === null || x.a.pct1RM >= 65);
+      });
+      const prev90Raw = setsForExercise(exercise, (d) => d < dateStr && d >= addDaysIso(dateStr, -90));
+      const prev90ByDate = new Map();
+      prev90Raw.forEach((p) => {
+        if (!prev90ByDate.has(p.date)) prev90ByDate.set(p.date, []);
+        prev90ByDate.get(p.date).push(p);
+      });
+      const prev90Fresh = [];
+      const workThrKg = anchor1RM ? anchor1RM * 0.65 : 0;
+      prev90ByDate.forEach((list) => {
+        const seenW = [];
+        let maxW = 0;
+        for (const item of list) {
+          const w = Number(item.set.weightKg) || 0;
+          if (!(w > 0)) continue;
+          if (w < maxW - 0.5) break;
+          if (seenW.some((sw) => Math.abs(sw - w) < 0.6)) {
+            if (workThrKg > 0 && w >= workThrKg) break;
+            continue;
+          }
+          prev90Fresh.push(item);
+          seenW.push(w);
+          if (w > maxW) maxW = w;
+        }
+      });
+
+      const sameLoadObs = [];
+      const profObs = [];
+      freshAsc.forEach((x) => {
+        const vT = x.a.vBest;
+        const tngX = !!x.set.touchAndGo;
+        const samePrev = prev90Fresh
+          .filter((p) => Math.abs(p.set.weightKg - x.set.weightKg) < 0.6 && (!isDl || !!p.set.touchAndGo === tngX))
+          .map((p) => analyzeSet(p.set.reps, exercise, p.set.weightKg, { dateStr: p.date, touchAndGo: !!p.set.touchAndGo }))
+          .filter((aP) => aP.valid.length > 0 && aP.vBest > 0)
+          .map((aP) => aP.vBest);
+        if (samePrev.length) {
+          const baseV = samePrev.reduce((a, b) => a + b, 0) / samePrev.length;
+          if (baseV > 0) {
+            const deltaV = vT - baseV;
+            const rdPct = velocityDeltaToReadinessPct(vT, baseV, slopeInfo.value);
+            if (rdPct !== null) {
+              sameLoadObs.push({ weight: x.set.weightKg, vToday: vT, vRef: baseV, deltaV, readinessPct: rdPct, nPrev: samePrev.length });
+            }
+          }
+        }
+        if (histProf && histProf.valid) {
+          const vExpH = histProf.intercept + histProf.slope * x.set.weightKg;
+          if (vExpH > (mvt || 0.15) + 0.05) {
+            const deltaV = vT - vExpH;
+            const rdPct = velocityDeltaToReadinessPct(vT, vExpH, slopeInfo.value);
+            if (rdPct !== null) {
+              profObs.push({ weight: x.set.weightKg, vToday: vT, vRef: vExpH, deltaV, readinessPct: rdPct });
+            }
+          }
+        }
+      });
+
+      const e1rmDelta = baseline ? (e1RM - baseline) / baseline * 100 : null;
+      let readiness = null;
+      let readinessSrc = null;
+      let detail = null;
+      if (sameLoadObs.length) {
+        readiness = vbtMedian(sameLoadObs.map((o) => o.readinessPct));
+        readinessSrc = 'sameLoad';
+        const pick = sameLoadObs.slice().sort((a, b) => b.weight - a.weight || b.nPrev - a.nPrev)[0];
+        detail = { ...pick, readinessPct: readiness, slopePerPct1RM: slopeInfo.value, slopeSource: slopeInfo.source };
+      } else if (profObs.length) {
+        const profMed = vbtMedian(profObs.map((o) => o.readinessPct));
+        readiness = e1rmDelta !== null ? (0.45 * profMed + 0.55 * e1rmDelta) : profMed;
+        readinessSrc = 'profile';
+        const pick = profObs.slice().sort((a, b) => b.weight - a.weight)[0];
+        detail = { ...pick, readinessPct: readiness, slopePerPct1RM: slopeInfo.value, slopeSource: slopeInfo.source };
+      } else if (e1rmDelta !== null) {
+        readiness = e1rmDelta;
+        readinessSrc = 'e1rm';
+        detail = { weight: ref.set.weightKg, vToday: ref.a.vBest, vRef: null, deltaV: null, readinessPct: e1rmDelta, slopePerPct1RM: slopeInfo.value, slopeSource: slopeInfo.source };
+      }
+
+      const out = {
+        date: dateStr,
+        anchorE1RM: e1RM,
+        baseline,
+        readiness,
+        readinessSrc,
+        deltaV: detail ? detail.deltaV : null,
+        slopePerPct1RM: slopeInfo.value,
+        slopeSource: slopeInfo.source,
+        detail
+      };
+      caches.sessionReadiness.set(cacheKey, out);
+      return out;
+    }
+
+    function evaluateFatigueGuard(exercise, dateStr, todayRd) {
+      const priorDates = [...new Set(setsForExercise(exercise, (d) => d < dateStr && d >= addDaysIso(dateStr, -60)).map((x) => x.date))]
+        .sort()
+        .reverse();
+      const priorSeq = [];
+      for (const d of priorDates.slice(0, 6)) {
+        if (isSessionDeloadActive(exercise, d)) {
+          // Hyväksytty kevennystreeni nollaa väsymysputken
+          break;
+        }
+        const rd = computeSessionReadiness(exercise, d);
+        if (rd) priorSeq.push(rd);
+        if (priorSeq.length >= 3) break;
+      }
+      const seq = priorSeq.reverse();
+      if (todayRd) seq.push(todayRd);
+
+      const reasons = [];
+      let consecBadCount = 0;
+      for (let i = seq.length - 1; i >= 0; i--) {
+        if (seq[i].readiness !== null && seq[i].readiness <= -4) consecBadCount++;
+        else break;
+      }
+      if (consecBadCount >= 2) {
+        const last2 = seq.slice(-2);
+        reasons.push(`2 peräkkäistä huonon valmiuden treeniä (${last2.map((x) => x.readiness.toFixed(1) + ' %').join(', ')} e1RM)`);
+      }
+
+      let anchorDropPct = null;
+      const withE1 = seq.filter((x) => x.anchorE1RM > 0);
+      if (withE1.length >= 3) {
+        const last3 = withE1.slice(-3);
+        const dropPct = (last3[2].anchorE1RM - last3[0].anchorE1RM) / last3[0].anchorE1RM * 100;
+        anchorDropPct = dropPct;
+        if (dropPct < -3.5 && last3[2].anchorE1RM <= last3[1].anchorE1RM + 0.25 && last3[1].anchorE1RM <= last3[0].anchorE1RM + 0.25) {
+          reasons.push(`3 viimeisen treenin ankkuri-e1RM laskenut ${dropPct.toFixed(1)} % (${last3.map((x) => x.anchorE1RM.toFixed(0) + ' kg').join(' → ')})`);
+        }
+      }
+
+      return {
+        triggered: reasons.length > 0,
+        reasons,
+        consecBadCount,
+        anchorDropPct
+      };
+    }
+
     function computeDailyPlan(exercise, dateStr) {
       const cfg = getLiftCfg(exercise);
       if (!cfg || !exercise) return null;
@@ -9702,14 +10080,24 @@
 
     function _computeDailyPlanImpl(exercise, dateStr, cfg) {
       const g = getGoal();
+      const isBaseStrength = g.key === 'baseStrength';
+      const isDl = cfg.id === 'deadlift';
       const [pLo, pHi] = g.pctRange;
       const mvt = getEffectiveMvt(exercise).value;
-      const cutoff = getCutoffPct(exercise);
+      const override = getPlanOverride(exercise, dateStr);
+      const sessionDeloadMode = isSessionDeloadActive(exercise, dateStr); // 'load' | 'sets' | false
+      const cst = getCycleState(dateStr);
+      const wave = cst && !cst.finished && !cst.notStarted ? cst.wave : 'opt';
+      const isDeloadWave = wave === 'deload' || wave === 'taper' || wave === 'test';
+      const isAnyDeload = isDeloadWave || !!sessionDeloadMode;
       const anchor1RM = getAnchor1RM(exercise);
       const histProf = recentProfile(exercise, addDaysIso(dateStr, -1)); // vain aiemmat päivät
+      const slopeInfo = getEffectiveLvSlopePerPct1RM(exercise, histProf);
+      const baseCutoff = getCutoffPct(exercise, null, { dateStr, deload: !!sessionDeloadMode });
 
       // --- historia: e1RM-lähtötaso (42 pv puhdistetut sarjat + kalibrointiankkuri) ja edellinen sessio ---
       const cleanTrend = [...new Set(setsForExercise(exercise, (d) => d < dateStr && d >= addDaysIso(dateStr, -42)).map((x) => x.date))]
+        .filter((d) => !isSessionDeloadActive(exercise, d))
         .sort()
         .map((d) => {
           const allWork = setsForExercise(exercise, (x) => x === d)
@@ -9726,7 +10114,9 @@
       const baseline = trendMed && anchor1RM ? 0.65 * trendMed + 0.35 * anchor1RM : (trendMed || anchor1RM);
       const prevDates = [...new Set(setsForExercise(exercise, (d) => d < dateStr).map((x) => x.date))].sort().reverse();
       let last = null;
-      for (const d of prevDates.slice(0, 8)) {
+      for (const d of prevDates.slice(0, 10)) {
+        // Hyväksytty kevennystreeni ei aiheuta kuormarangaistusta seuraavaan treeniin
+        if (isSessionDeloadActive(exercise, d)) continue;
         const work = setsForExercise(exercise, (x) => x === d)
           .map(({ set }) => ({ set, a: analyzeSet(set.reps, exercise, set.weightKg, { profile: recentProfile(exercise, d), dateStr: d, touchAndGo: !!set.touchAndGo }) }))
           .filter((x) => !x.a.isWarmup && x.a.valid.length > 0 && x.a.pct1RM !== null && x.a.pct1RM >= pLo - 7.5);
@@ -9738,12 +10128,11 @@
         .filter((a) => a.costSource === 'set' && !a.isWarmup).map((a) => a.cost);
 
       // --- tämän päivän sarjat & viitesarja ---
-      const isDl = cfg.id === 'deadlift';
       const prevE1rm = (histProf && histProf.valid) ? histProf.e1RM : (baseline || anchor1RM);
       const dlRefLoad = (isDl && prevE1rm) ? plateRound(prevE1rm * 0.75) : null;
       const dlMinRefWeight = dlRefLoad !== null ? Math.max(0, dlRefLoad - 2.5) : null;
       const today = setsForExercise(exercise, (d) => d === dateStr)
-        .map(({ set, sIdx }) => ({ set, sIdx, a: analyzeSet(set.reps, exercise, set.weightKg, { profile: histProf, dateStr, touchAndGo: !!set.touchAndGo }) }))
+        .map(({ set, sIdx }) => ({ set, sIdx, a: analyzeSet(set.reps, exercise, set.weightKg, { profile: histProf, dateStr, touchAndGo: !!set.touchAndGo, deload: !!sessionDeloadMode }) }))
         .filter((x) => x.a.vBest || x.a.completedCount > 0);
       const dlIsAnchorCandidate = (x) => {
         if (x.set.isAnchor === true) return x.a.vBest > 0 && x.a.valid.length > 0;
@@ -9768,7 +10157,7 @@
           const isRepeatedWorkWeight = (todayWeightCounts.get(x.set.weightKg) || 0) >= 2;
           const isHighFatigue = isDl
             ? (x.a.rirEnd !== null && x.a.rirEnd <= 2)
-            : (x.a.vlFinal !== null && x.a.vlFinal > cutoff + 5);
+            : (x.a.vlFinal !== null && x.a.vlFinal > (x.a.cutoffPct || baseCutoff) + 5);
           if (x.set.weightKg <= prevRefW || isRepeatedWorkWeight || x.a.pct1RM > 79 || isHighFatigue) break;
         }
         if (x.set.isAnchor === true || (x.a.pct1RM !== null && x.a.pct1RM <= REF_PCT_MAX)) refsAll.push(x);
@@ -9782,7 +10171,16 @@
       const refs = refsAll.sort((x, y) => y.set.weightKg - x.set.weightKg);
 
       if (!refs.length) {
-        const plan = { stage: 'needRef', exercise, cfg, goal: g, prevE1rm, baseline, last, todayCount: today.length };
+        const fgNeedRef = !isDeloadWave ? evaluateFatigueGuard(exercise, dateStr, null) : { triggered: false, reasons: [] };
+        const fgStatus = sessionDeloadMode || (override.deload === 'dismissed' ? 'dismissed' : (fgNeedRef.triggered ? 'suggested' : null));
+        const fatigueGuard = (fgNeedRef.triggered || sessionDeloadMode) ? {
+          triggered: true,
+          reasons: fgNeedRef.reasons.length ? fgNeedRef.reasons : ['Kevennystreeni aktivoitu manuaalisesti'],
+          status: fgStatus || 'suggested',
+          consecBadCount: fgNeedRef.consecBadCount || 0,
+          anchorDropPct: fgNeedRef.anchorDropPct ?? null
+        } : null;
+        const plan = { stage: 'needRef', exercise, cfg, goal: g, prevE1rm, baseline, last, todayCount: today.length, fatigueGuard, isSessionDeload: !!sessionDeloadMode };
         if (prevE1rm) {
           plan.refLoad = plateRound(prevE1rm * 0.75);
           plan.refRange = [plateRound(prevE1rm * 0.70), plateRound(prevE1rm * 0.80)];
@@ -9825,119 +10223,74 @@
         return tableV;
       };
 
-      // --- valmius suhteessa aiempiin treeneihin ---
-      // Ensisijaisesti suora nopeusero tuoreista nousu-/ankkurisarjoista (sama kuorma 90 pv + oma L–V-profiili),
-      // varalla puhdistettu päivän e1RM vs. baseline.
-      const velSignals = [];
-      const refTodayIdx = today.indexOf(ref);
-      const freshAsc = today.slice(0, refTodayIdx + 1).filter((x) => {
-        if (!(x.a.vBest > 0) || !(x.a.valid.length > 0)) return false;
-        if (x === ref) return true;
-        // Älä anna kevyiden lämmittelysarjojen (<65 % 1RM, isWarmup) määrittää päivän valmiutta
-        return !x.a.isWarmup && (x.a.pct1RM === null || x.a.pct1RM >= 65);
-      });
-      const prev90Raw = setsForExercise(exercise, (d) => d < dateStr && d >= addDaysIso(dateStr, -90));
-      const prev90ByDate = new Map();
-      prev90Raw.forEach((p) => {
-        if (!prev90ByDate.has(p.date)) prev90ByDate.set(p.date, []);
-        prev90ByDate.get(p.date).push(p);
-      });
-      const prev90Fresh = [];
-      const workThrKg = anchor1RM ? anchor1RM * 0.65 : 0;
-      prev90ByDate.forEach((list) => {
-        const seenW = [];
-        let maxW = 0;
-        for (const item of list) {
-          const w = Number(item.set.weightKg) || 0;
-          if (!(w > 0)) continue;
-          if (w < maxW - 0.5) break;
-          if (seenW.some((sw) => Math.abs(sw - w) < 0.6)) {
-            if (workThrKg > 0 && w >= workThrKg) break;
-            continue;
-          }
-          prev90Fresh.push(item);
-          seenW.push(w);
-          if (w > maxW) maxW = w;
-        }
-      });
-      freshAsc.forEach((x) => {
-        const vT = x.a.vBest;
-        const tngX = !!x.set.touchAndGo;
-        const samePrev = prev90Fresh
-          .filter((p) => Math.abs(p.set.weightKg - x.set.weightKg) < 0.6 && (!isDl || !!p.set.touchAndGo === tngX))
-          .map((p) => analyzeSet(p.set.reps, exercise, p.set.weightKg, { dateStr: p.date, touchAndGo: !!p.set.touchAndGo }))
-          .filter((aP) => aP.valid.length > 0 && aP.vBest > 0)
-          .map((aP) => aP.vBest);
-        if (samePrev.length) {
-          const baseV = samePrev.reduce((a, b) => a + b, 0) / samePrev.length;
-          if (baseV > 0) velSignals.push((vT - baseV) / baseV * 100);
-        }
-        if (histProf && histProf.valid) {
-          const vExpH = histProf.intercept + histProf.slope * x.set.weightKg;
-          if (vExpH > (mvt || 0.15) + 0.05) {
-            velSignals.push((vT - vExpH) / vExpH * 100);
-          }
-        }
-      });
-      const velRdDetail = readinessForDate(exercise, dateStr);
-      let readiness = null;
-      let readinessSrc = null;
-      const e1rmDelta = baseline ? (e1RM - baseline) / baseline * 100 : null;
-      if (velSignals.length) {
-        const velMed = vbtMedian(velSignals);
-        const hasSameLoad = freshAsc.some((x) => prev90Fresh.some((p) => Math.abs(p.set.weightKg - x.set.weightKg) < 0.6 && (!isDl || !!p.set.touchAndGo === !!x.set.touchAndGo)));
-        if (hasSameLoad) {
-          readiness = velMed;
-          readinessSrc = 'sameLoad';
-        } else {
-          // Pelkkä yksittäisen treenin regressioprofiili (ei samaa kuormaa historiassa) sisältää regressiokohinaa → painota maltillisesti e1RM-eron kanssa
-          readiness = e1rmDelta !== null ? (0.45 * velMed + 0.55 * e1rmDelta) : velMed;
-          readinessSrc = 'profile';
-        }
-      } else if (e1rmDelta !== null) {
-        readiness = e1rmDelta;
-        readinessSrc = 'e1rm';
-      }
-      const cst = getCycleState(dateStr);
-      const wave = cst && !cst.finished && !cst.notStarted ? cst.wave : 'opt';
-      const isDeloadWave = wave === 'deload' || wave === 'taper' || wave === 'test';
-      const dayState = (isDeloadWave || readiness === null)
+      // --- valmius e1RM-%-skaalassa (v2.1) ---
+      // Ensisijaisesti suora 90 pv saman kuorman Δv muunnettuna henkilökohtaisen L–V-kulmakertoimen (tai oletuskulmakertoimen) avulla % e1RM -yksikköön;
+      // varalla oma L–V-profiili (samassa % e1RM -yksikössä) + puhdistettu 42 pv e1RM-baseline.
+      const todayRdObj = computeSessionReadiness(exercise, dateStr);
+      const readiness = todayRdObj ? todayRdObj.readiness : null;
+      const readinessSrc = todayRdObj ? todayRdObj.readinessSrc : null;
+      const readinessDeltaV = todayRdObj ? todayRdObj.deltaV : null;
+      const readinessSlope = todayRdObj ? todayRdObj.slopePerPct1RM : slopeInfo.value;
+      const readinessSlopeSrc = todayRdObj ? todayRdObj.slopeSource : slopeInfo.source;
+      const readinessDetail = todayRdObj ? todayRdObj.detail : null;
+
+      // Kalenterivapaa sessiopohjainen väsymysvahti
+      const fgRaw = !isDeloadWave ? evaluateFatigueGuard(exercise, dateStr, todayRdObj) : { triggered: false, reasons: [], consecBadCount: 0, anchorDropPct: null };
+
+      const rawDayState = (isAnyDeload || readiness === null)
         ? 'normal'
         : (readiness >= 3 ? 'good' : (readiness <= -4 ? 'bad' : 'normal'));
-      let isBadDay = !isDl && !isDeloadWave && dayState === 'bad';
-      const isGoodDaySqB = !isDl && !isDeloadWave && dayState === 'good';
+      const forcedNormal = !!override.forceNormal && rawDayState === 'bad';
+      const dayState = forcedNormal ? 'normal' : rawDayState;
+      let isBadDay = !isDl && !isAnyDeload && dayState === 'bad';
+      const isDlBadDay = isDl && !isAnyDeload && dayState === 'bad';
+      const isGoodDaySqB = !isDl && !isAnyDeload && dayState === 'good';
 
       let targetPct = (pLo + pHi) / 2;
       let hiPct = pHi;
       const notes = [];
-      const rdBasisTxt = readinessSrc === 'sameLoad' && velRdDetail
-        ? `nopeus ${velRdDetail.weight} kg: ${fmtV(velRdDetail.today)} vs. ${fmtV(velRdDetail.baseline)} m/s`
-        : (readinessSrc === 'profile' ? 'ankkurin nopeus vs. oma L–V-profiili' : (baseline ? `e1RM vs. ${baseline.toFixed(0)} kg` : ''));
-      if (isBadDay) {
+      const dvStr = Number.isFinite(readinessDeltaV)
+        ? `Δv ${readinessDeltaV >= 0 ? '+' : ''}${readinessDeltaV.toFixed(2)} m/s`
+        : '';
+      const rdBasisTxt = readinessSrc === 'sameLoad' && readinessDetail
+        ? `${readinessDetail.weight} kg: ${fmtV(readinessDetail.vToday)} vs. ${fmtV(readinessDetail.vRef)} m/s (${dvStr}, kulma ${readinessSlope.toFixed(4)} m/s/%1RM)`
+        : (readinessSrc === 'profile' && readinessDetail
+          ? `ankkurin nopeus vs. L–V-profiili (${dvStr}, kulma ${readinessSlope.toFixed(4)} m/s/%1RM)`
+          : (baseline ? `e1RM vs. ${baseline.toFixed(0)} kg` : ''));
+      if (sessionDeloadMode) {
+        notes.push(`Kevennystreeni aktivoitu (${sessionDeloadMode === 'load' ? '−10 % kuorma' : '−40 % sarjat'}, VL-katto 15 %, ei kuormarangaistusta seuraavaan treeniin).`);
+      } else if (forcedNormal) {
+        notes.push(`1. työsarjan vahvistus: palattu normaalin päivän suunnitelmaan (alkuperäinen valmius ${readiness.toFixed(1)} % e1RM, ${rdBasisTxt}).`);
+      } else if (isBadDay) {
         targetPct = Math.max(65, targetPct - 5);
-        notes.push(`Huono päivä (valmius ${readiness.toFixed(1)} %, ${rdBasisTxt}) → kevennetään kuormaa ~7 % ja rakennetaan progressio toistomäärää kasvattamalla (Prilepin-yläraja ohitettu, jatka kunnes RIR ≤ 2).`);
-      } else if (isDl && readiness !== null && readiness <= -5) {
-        targetPct -= 2.5; hiPct = (pLo + pHi) / 2;
-        notes.push(`Päivän valmius on ${readiness.toFixed(1)} % (${rdBasisTxt}) → intensiteetti −2,5 %-yks. ja volyymi Prilepinin alarajalle.`);
+        notes.push(`Huono päivä (valmius ${readiness.toFixed(1)} % e1RM, ${rdBasisTxt}) → MEV-ylläpitotreeni: −7 % kuorma, 3–4 sarjaa (katto 4 sarjaa), lopeta kun tavoite täynnä tai RIR ≤ 2 / VL ≥ 20 %.`);
+      } else if (isDlBadDay) {
+        targetPct = Math.max(65, targetPct - 5);
+        hiPct = (pLo + pHi) / 2;
+        notes.push(`Huono päivä maastavedossa (valmius ${readiness.toFixed(1)} % e1RM, ${rdBasisTxt}) → kevennetään kuormaa ja rajataan volyymi 2–3 työsarjaan palautumisen suojaamiseksi.`);
       } else if (readiness !== null && readiness >= 3) {
-        notes.push(`Hyvä päivä (valmius +${readiness.toFixed(1)} %, ${rdBasisTxt}) → ankkurissa hyvät nopeudet, ensisijaisesti kuorma- tai volyymiprogressio.`);
+        notes.push(`Hyvä päivä (valmius +${readiness.toFixed(1)} % e1RM, ${rdBasisTxt}) → ankkurissa hyvät nopeudet${isBaseStrength && !isDl ? ', perusvoimassa ensisijaisesti +1 toisto/sarja (vaihtoehdot: kuormakorotus tai +1 sarja)' : ', ensisijaisesti kuorma- tai volyymiprogressio'}.`);
       } else if (readiness !== null) {
-        notes.push(`Valmius normaali (${readiness >= 0 ? '+' : ''}${readiness.toFixed(1)} %, ${rdBasisTxt}).`);
+        notes.push(`Valmius normaali (${readiness >= 0 ? '+' : ''}${readiness.toFixed(1)} % e1RM, ${rdBasisTxt}).`);
       } else {
         notes.push('Ei aiempaa vertailudataa – suositus perustuu viitesarjaan.');
       }
 
-      // --- toistokapasiteetti kuormalle L: Prilepin ∩ VL-raja ∩ RIR-varmuus ---
-      const rirMin = g.key === 'peaking' ? 1 : (isDl ? 2 : (g.key === 'baseStrength' ? 3 : 2));
-      // Laskee toistokapasiteetin kuormalle L. Nopeuskustannus: omat sarjat (paino 0,75) + malli (0,25), rajattu liikkeen alarajaan;
-      // jos omia havaintoja < 2, aiempi malli + (42 pv) omien sarjojen yhdistelmä.
-      const calcRepsFor = (L) => {
+      // --- toistokapasiteetti kuormalle L ---
+      // Perusvoima (v2.1): RIR 2–4 (mave 2–3), kuorma-alueen toistoikkuna (6–8 / 4–6 / 3–5) & porrastettu VL-raja (ei Prilepinia).
+      // Maksimivoima / piikkaus: Prilepin ∩ VL-raja ∩ RIR-varmuus.
+      const rirMin = g.key === 'peaking' ? 1 : 2;
+      const calcRepsFor = (L, optsRc = {}) => {
         const pctL = L / e1RM * 100;
         const rowL = prilepinRow(pctL);
+        const zoneL = getBaseStrengthZone(cfg.id, pctL);
+        const cutL = getCutoffPct(exercise, pctL, { dateStr, deload: optsRc.deload !== undefined ? optsRc.deload : !!sessionDeloadMode });
+        const redVlL = getRedVlPct(exercise, pctL);
         const v0L = predV(L);
         const maxRepsL = Math.max(1, 30 * (100 / pctL - 1));
-        const costEpley = Math.max(0.025, (v0L - mvt) / maxRepsL);
-        const costBase = Math.max(costEpley, cfg.repCost * 0.58);
+        const costEpley = Math.max(0.022, (v0L - mvt) / maxRepsL);
+        const nonDlBaseFactor = isBaseStrength && pctL < 75.5 ? 0.48 : 0.58;
+        const costBase = Math.max(costEpley, cfg.repCost * nonDlBaseFactor);
         const own = ownVelocityCost(exercise, dateStr, pctL, 2);
         let costL, costSrcL;
         if (own) {
@@ -9953,20 +10306,28 @@
           const dlCeilL = pctL < 82 ? 0.037 : 0.045;
           costL = Math.min(dlCeilL, Math.max(dlFloorL, costL));
         } else {
-          const nonDlFloorL = pctL >= 66 ? cfg.repCost * 0.65 : cfg.repCost * 0.50;
+          const nonDlFloorL = isBaseStrength
+            ? (pctL < 75.5 ? cfg.repCost * 0.48 : cfg.repCost * 0.60)
+            : (pctL >= 66 ? cfg.repCost * 0.65 : cfg.repCost * 0.50);
           costL = Math.min(0.12, Math.max(nonDlFloorL, costL));
         }
-        const vCutL = v0L * (1 - cutoff / 100);
-        const repsVLL = Math.max(1, Math.floor((v0L - vCutL) / costL + 1e-9) + 1);
+        const vCutL = v0L * (1 - cutL / 100);
+        const rawRepsVL = Math.max(1, Math.floor((v0L - vCutL) / costL + 1e-9) + 1);
+        const repsVLL = (isBaseStrength && !isDl && !isAnyDeload && pctL < 75.5) ? rawRepsVL + 1 : rawRepsVL;
         const repsRIRL = Math.max(1, Math.floor((v0L - mvt) / costL + 1e-9) + 1 - rirMin);
+        const maxWinL = isBaseStrength ? zoneL.repsMax : rowL.repsMax;
+        const minWinL = isBaseStrength ? zoneL.repsMin : rowL.repsMin;
         if (isDl && g.key !== 'peaking') {
           const pcL = Math.min(100, pctL);
           const maxRepsAtPctL = 0.5 * (30 * (100 / pcL - 1) + Math.max(1, 37 - 0.36 * pcL));
           const repsPctRIR = Math.max(1, Math.round(maxRepsAtPctL - rirMin));
           const repsRIRCombined = Math.max(1, Math.min(repsRIRL, repsPctRIR));
-          return { pct: pctL, row: rowL, v0: v0L, vCut: vCutL, cost: costL, costSrc: costSrcL, ownCost: own, repsVL: repsVLL, repsRIR: repsRIRCombined, cap: Math.max(1, Math.min(rowL.repsMax, repsRIRCombined)) };
+          const cap = Math.max(1, Math.min(maxWinL, repsRIRCombined));
+          return { pct: pctL, row: rowL, zone: zoneL, cutoff: cutL, redVl: redVlL, repsMin: minWinL, repsMax: maxWinL, v0: v0L, vCut: vCutL, cost: costL, costSrc: costSrcL, ownCost: own, repsVL: repsVLL, repsRIR: repsRIRCombined, cap };
         }
-        return { pct: pctL, row: rowL, v0: v0L, vCut: vCutL, cost: costL, costSrc: costSrcL, ownCost: own, repsVL: repsVLL, repsRIR: repsRIRL, cap: Math.max(1, Math.min(rowL.repsMax, repsVLL, repsRIRL)) };
+        let cap = Math.max(1, Math.min(maxWinL, repsVLL, repsRIRL));
+        if (isBaseStrength && !isDl) cap = Math.max(3, Math.min(maxWinL, Math.max(cap, Math.min(3, repsRIRL))));
+        return { pct: pctL, row: rowL, zone: zoneL, cutoff: cutL, redVl: redVlL, repsMin: minWinL, repsMax: maxWinL, v0: v0L, vCut: vCutL, cost: costL, costSrc: costSrcL, ownCost: own, repsVL: repsVLL, repsRIR: repsRIRL, cap };
       };
 
       // --- kuorma: progressio edellisestä treenistä, rajattuna päivän tavoitealueeseen ---
@@ -9979,17 +10340,24 @@
       let dlTargetSets = null;
       let dlTargetReps = null;
       let goodTargetReps = null;
+      let goodTargetSets = null;
       let badMinVol = null;
-      const BAD_MAX_SETS = 8;
+      const BAD_TARGET_SETS = isDl ? (readiness !== null && readiness <= -5 ? 2 : 3) : 3;
+      const BAD_MAX_SETS = isDl ? 3 : 4;
       const daysSinceLast = last ? Math.round((new Date(dateStr + 'T12:00:00') - new Date(last.date + 'T12:00:00')) / 864e5) : null;
       const staleLastFatigue = daysSinceLast !== null && daysSinceLast > 7;
+      let lastMainLoad = null;
+      let lastPrevSets = null;
+
       if (last) {
         const byLoad = new Map();
         last.work.forEach(({ set, a }) => byLoad.set(set.weightKg, (byLoad.get(set.weightKg) || 0) + planRepsOf({ set, a })));
         const lastLoad = [...byLoad.entries()].sort((x, y) => y[1] - x[1] || y[0] - x[0])[0][0];
+        lastMainLoad = lastLoad;
         const lastReps = last.work.reduce((s, x) => s + planRepsOf(x), 0);
         const lastLoadSets = last.work.filter((x) => Math.abs(x.set.weightKg - lastLoad) < 0.6);
         const prevSets = Math.max(1, lastLoadSets.length);
+        lastPrevSets = prevSets;
         const prevPerSet = lastLoadSets.length ? lastLoadSets.reduce((s, x) => s + planRepsOf(x), 0) / lastLoadSets.length : lastReps / last.work.length;
         const prevReps = Math.max(1, Math.round(prevPerSet));
         const scores = last.work.map((x) => x.a.score);
@@ -10000,41 +10368,54 @@
           const tooFatigued = last.work.some((x) => (x.a.rirEnd !== null && x.a.rirEnd <= 1)
             || (x.a.vlFinal !== null && x.a.vlFinal > x.a.redVl && (x.a.rirEnd === null || x.a.rirEnd <= 3))) || meanScore < 50;
           const ok = !tooFatigued && meanScore >= 60;
-          const isVeryHeavyDay = readiness !== null && readiness <= -5;
-          const isGoodDay = readiness !== null && readiness >= 2.0;
+          const isGoodDayDl = readiness !== null && readiness >= 3.5;
+          const prevAllClearlyLight = lastLoadSets.length > 0
+            && lastLoadSets.every((x) => x.a.rirEnd !== null && x.a.rirEnd >= 4 && (x.a.vlFinal === null || x.a.vlFinal < 12));
+          const trendWithToday = [...cleanTrend.map((t) => t.e1RM), e1RM];
+          const pts3 = trendWithToday.slice(-3);
+          const dlRollingE1rmRising = pts3.length === 3 && pts3[2] > pts3[0] + 0.5 && pts3[2] >= pts3[1] - 0.5;
+          const dlLightShortcut = !isGoodDayDl && prevAllClearlyLight && dlRollingE1rmRising;
+          const canDlLoadShortcut = ok && (isGoodDayDl || dlLightShortcut);
           const maxProgLoad = (lastLoad >= hiLoad - 2.5 && ok)
             ? Math.max(hiLoad, plateRound(e1RM * Math.min(88, hiPct + 8) / 100))
             : Math.max(hiLoad, plateRound(e1RM * 0.85));
           const clampProg = (L) => Math.min(maxProgLoad, Math.max(loLoad, L));
           lastInfo = { date: last.date, load: lastLoad, reps: lastReps, sets: last.work.length, meanScore, ok, tooFatigued, progLoad: clampProg(lastLoad), repsPerSet: prevPerSet };
 
-          if (isVeryHeavyDay || isDeloadWave || tooFatigued) {
-            load = clampProg(tooFatigued ? lastLoad - inc : autoLoad);
+          if (isDlBadDay || isAnyDeload || tooFatigued) {
+            load = isDlBadDay
+              ? Math.max(plateRound(e1RM * 0.65), Math.min(hiLoad, plateRound(lastLoad * 0.93)))
+              : clampProg(tooFatigued ? lastLoad - inc : autoLoad);
+            dlTargetSets = isAnyDeload ? 2 : (isDlBadDay ? (readiness !== null && readiness <= -5 ? 2 : Math.min(3, Math.max(2, prevSets - 1))) : null);
             lastInfo.progLoad = load;
-            notes.push(`Edellinen treeni ${fmtDateFi(last.date)}: ${prevSets} × ${prevReps} @ ${lastLoad} kg → päivän kuorma määritellään ankkurin RIR 2–3 -kapasiteetin mukaan (${load} kg).`);
+            notes.push(`Edellinen treeni ${fmtDateFi(last.date)}: ${prevSets} × ${prevReps} @ ${lastLoad} kg → päivän kuorma ${load} kg${dlTargetSets ? ` (${dlTargetSets} työsarjaa, RIR 2–3)` : ' ankkurin RIR 2–3 -kapasiteetin mukaan'}.`);
           } else if (prevSets < 2) {
-            const baseCand = isGoodDay && ok ? clampProg(lastLoad + inc) : clampProg(lastLoad);
+            const baseCand = canDlLoadShortcut ? clampProg(lastLoad + inc) : clampProg(lastLoad);
             let useLoad = baseCand;
             while (calcRepsFor(useLoad).cap < prevReps && useLoad - inc >= loLoad) useLoad -= inc;
             load = useLoad;
+            dlTargetSets = 3;
             lastInfo.progLoad = load;
-            notes.push(`Edellinen treeni ${fmtDateFi(last.date)}: ${lastInfo.sets} työsarjaa @ ${lastLoad} kg → kuorma ${load} kg päivän ankkurin ja Prilepin-volyymin mukaan.`);
-          } else if (isGoodDay && ok) {
+            notes.push(`Edellinen treeni ${fmtDateFi(last.date)}: ${lastInfo.sets} työsarjaa @ ${lastLoad} kg → kuorma ${load} kg, tavoite 3 työsarjaa (RIR 2–3).`);
+          } else if (canDlLoadShortcut) {
             const candLoad = clampProg(lastLoad + inc);
             const rcCand = calcRepsFor(candLoad);
-            if (candLoad > lastLoad && rcCand.cap >= Math.min(prevReps, rcCand.row.repsMin)) {
+            if (candLoad > lastLoad && rcCand.cap >= Math.min(prevReps, rcCand.repsMin)) {
               load = candLoad;
-              dlTargetReps = Math.max(Math.min(rcCand.row.repsMin, rcCand.cap), Math.min(prevReps, rcCand.cap));
+              dlTargetReps = Math.max(Math.min(rcCand.repsMin, rcCand.cap), Math.min(prevReps, rcCand.cap));
               dlTargetSets = Math.max(2, Math.min(5, prevSets));
               progression = { mode: 'dl-load', lastLoad, prevSets, prevReps: dlTargetReps, prevPerSet, loadAlt: clampProg(lastLoad), setsAlt: Math.min(5, prevSets + 1), ok, tooFatigued };
               lastInfo.progLoad = load;
-              notes.push(`Hyvä päivä (valmius +${readiness.toFixed(1)} %) · edellinen ${prevSets} × ${prevReps} @ ${lastLoad} kg → kuormaprogressio ${dlTargetSets} × ${dlTargetReps} @ ${load} kg (RIR 2–3).`);
+              const whyDl = isGoodDayDl
+                ? `Hyvä päivä (valmius +${readiness.toFixed(1)} % e1RM ≥ +3,5 %)`
+                : 'Edellinen treeni kevyt (RIR ≥ 4, VL < 12 %) ja 3 treenin e1RM nousussa';
+              notes.push(`${whyDl} · edellinen ${prevSets} × ${prevReps} @ ${lastLoad} kg → kuormaprogressio ${dlTargetSets} × ${dlTargetReps} @ ${load} kg (RIR 2–3).`);
             } else {
               let useLoad = clampProg(lastLoad);
               while (calcRepsFor(useLoad).cap < prevReps && useLoad - inc >= loLoad) useLoad -= inc;
               const rcUse = calcRepsFor(useLoad);
               load = useLoad;
-              dlTargetReps = Math.max(Math.min(rcUse.row.repsMin, rcUse.cap), Math.min(prevReps, rcUse.cap));
+              dlTargetReps = Math.max(Math.min(rcUse.repsMin, rcUse.cap), Math.min(prevReps, rcUse.cap));
               dlTargetSets = prevSets < 5 ? prevSets + 1 : prevSets;
               progression = { mode: 'dl-sets', lastLoad: useLoad, prevSets, prevReps: dlTargetReps, prevPerSet, loadAlt: clampProg(useLoad + inc), ok, tooFatigued };
               lastInfo.progLoad = load;
@@ -10046,16 +10427,16 @@
             const rcCand = calcRepsFor(candLoad);
             if (prevSets < 5) {
               load = candLoad;
-              dlTargetReps = Math.max(Math.min(rcCand.row.repsMin, rcCand.cap), Math.min(prevReps, rcCand.cap));
+              dlTargetReps = Math.max(Math.min(rcCand.repsMin, rcCand.cap), Math.min(prevReps, rcCand.cap));
               dlTargetSets = prevSets + 1;
               progression = { mode: 'dl-sets', lastLoad: candLoad, prevSets, prevReps: dlTargetReps, prevPerSet, loadAlt: clampProg(candLoad + inc), ok, tooFatigued };
               lastInfo.progLoad = load;
-              notes.push(`Normaali/raskas päivä · edellinen ${prevSets} × ${prevReps} @ ${lastLoad} kg → sarjaprogressio (+1 sarja): ${dlTargetSets} × ${dlTargetReps} @ ${load} kg (RIR 2–3).`);
+              notes.push(`Normaali päivä · edellinen ${prevSets} × ${prevReps} @ ${lastLoad} kg → sarjaprogressio (+1 sarja): ${dlTargetSets} × ${dlTargetReps} @ ${load} kg (RIR 2–3).`);
             } else {
               const nextLoad = clampProg(candLoad + inc);
               const rcNext = calcRepsFor(nextLoad);
               load = nextLoad;
-              dlTargetReps = Math.max(Math.min(rcNext.row.repsMin, rcNext.cap), Math.min(prevReps, rcNext.cap));
+              dlTargetReps = Math.max(Math.min(rcNext.repsMin, rcNext.cap), Math.min(prevReps, rcNext.cap));
               dlTargetSets = 3;
               progression = { mode: 'dl-load', lastLoad: candLoad, prevSets: 3, prevReps: dlTargetReps, prevPerSet, loadAlt: candLoad, setsAlt: prevSets, ok, tooFatigued };
               lastInfo.progLoad = load;
@@ -10069,45 +10450,80 @@
             notes.push(`Edellinen treeni ${fmtDateFi(last.date)}: ${prevSets} × ${prevReps} @ ${lastLoad} kg → säilytä ${dlTargetSets} × ${dlTargetReps} @ ${load} kg.`);
           }
         } else {
-          const overVl = last.work.filter((x) => x.a.vlFinal !== null && x.a.vlFinal > x.a.cutoffPct + 2).length;
-          const tooFatigued = last.work.some((x) => x.a.vlFinal !== null && x.a.vlFinal > x.a.redVl) || meanScore < 50;
+          // Kyykky & penkki: perusvoimassa RIR 2 on sallittu (kun RQI >= 65 ja porrastettu redVl ei ylity), RIR <= 1 / > redVl on punainen
+          const hasRedSet = last.work.some((x) => (x.a.rirEnd !== null && x.a.rirEnd === 0)
+            || (x.a.rirEnd !== null && x.a.rirEnd <= 1 && (x.a.vlFinal === null || x.a.vlFinal >= (x.a.cutoffPct || 15) * 0.75))
+            || (x.a.vlFinal !== null && x.a.vlFinal > x.a.redVl));
+          const overVl = last.work.filter((x) => x.a.vlFinal !== null && x.a.vlFinal > x.a.cutoffPct + 2
+            && !(isBaseStrength && (x.a.rirEnd === null || x.a.rirEnd >= 2) && x.a.vlFinal <= x.a.redVl && x.a.score >= 65)).length;
+          const tooFatigued = (isBaseStrength ? hasRedSet : last.work.some((x) => x.a.vlFinal !== null && x.a.vlFinal > x.a.redVl)) || meanScore < 50;
           const effectiveTooFatigued = tooFatigued && !staleLastFatigue;
-          const ok = overVl === 0 && meanScore >= 65;
+          const ok = !hasRedSet && overVl === 0 && meanScore >= 65;
           const lastWorkOnlySets = last.work.filter((x) => x.set.weightKg >= lastLoad - 7.5);
           const lastWorkOnlyReps = (lastWorkOnlySets.length ? lastWorkOnlySets : last.work).reduce((s, x) => s + planRepsOf(x), 0);
 
           if (isBadDay) {
-            // Huono päivä (kyykky/penkki): kevennä kuormaa ~7 % ja rakenna progressio volyymilla (min. max(Prilepin-optimi, edellisen treenin työsarjatoistot))
+            // Huono päivä (v2.1 MEV): kevennä kuormaa ~7 % (alaraja ~65 % e1RM), 3 työsarjaa (katto 4), lopeta kun MEV täynnä tai RIR <= 2 / VL >= 20 %
             load = Math.max(plateRound(e1RM * 0.65), Math.min(hiLoad, plateRound(lastLoad * 0.93)));
-            const rowBad = prilepinRow(load / e1RM * 100);
-            badMinVol = Math.max(rowBad.opt, Math.min(30, lastWorkOnlyReps));
-            progression = { mode: 'bad-volume', lastLoad, prevSets, prevReps, prevPerSet, loadAlt: load, ok: false, tooFatigued: false };
+            progression = { mode: 'bad-mev', lastLoad, prevSets, prevReps, prevPerSet, loadAlt: load, ok: false, tooFatigued: false };
             lastInfo = { date: last.date, load: lastLoad, reps: lastWorkOnlyReps, sets: lastWorkOnlySets.length || last.work.length, meanScore, ok, tooFatigued, progLoad: load, repsPerSet: prevPerSet };
-            notes.push(`Edellinen treeni ${fmtDateFi(last.date)}: ${lastInfo.sets} työsarjaa @ ${lastLoad} kg (${lastWorkOnlyReps} toistoa) → huonona päivänä −7 % = ${load} kg ja volyymitavoite vähintään ${badMinVol} toistoa (jatka kunnes RIR ≤ 2, max ${BAD_MAX_SETS} sarjaa).`);
+            notes.push(`Edellinen treeni ${fmtDateFi(last.date)}: ${lastInfo.sets} työsarjaa @ ${lastLoad} kg → huonona päivänä MEV −7 % = ${load} kg, tavoite ${BAD_TARGET_SETS} työsarjaa (ehdoton katto ${BAD_MAX_SETS} sarjaa, lopeta jos RIR ≤ 2 tai VL ≥ 20 %).`);
           } else if (isGoodDaySqB) {
-            // Hyvä päivä (kyykky/penkki): ensisijaisesti kuorman nosto (+inc, sama toistomäärä) jos RIR 3–4 sallii;
-            // kortissa näytetään lisäksi vaihtoehdot: sama kuorma +1 toisto/sarja ja sama kuorma +1 sarja.
             const maxGoodLoad = Math.max(hiLoad, plateRound(e1RM * Math.min(85, hiPct + 5) / 100));
             const clampGood = (L) => Math.min(maxGoodLoad, Math.max(loLoad, L));
             const candLoad = clampGood(lastLoad + inc);
             const rcCand = calcRepsFor(candLoad);
             const rcSame = calcRepsFor(lastLoad);
-            const canLoadProg = !effectiveTooFatigued && candLoad > lastLoad && rcCand.cap >= Math.min(prevReps, rcCand.row.repsMin);
-            const canRepProg = prevReps < rcSame.row.repsMax && rcSame.cap >= prevReps + 1;
-            if (canLoadProg) {
-              load = candLoad;
-              goodTargetReps = Math.max(Math.min(rcCand.row.repsMin, rcCand.cap), Math.min(prevReps, rcCand.cap));
-              progression = { mode: 'good-load', lastLoad, prevSets, prevReps, prevPerSet, loadAlt: candLoad, ok: true, tooFatigued: false };
-              notes.push(`Hyvä päivä · edellinen ${fmtDateFi(last.date)} @ ${lastLoad} kg (${prevReps}/sarja) → kuormaprogressio ${load} kg × ${goodTargetReps} (+${inc} kg; vaihtoehdot: sama kuorma +1 toisto tai +1 sarja).`);
-            } else if (canRepProg) {
-              load = clampGood(lastLoad);
-              goodTargetReps = Math.min(rcSame.cap, prevReps + 1);
-              progression = { mode: 'good-reps', lastLoad, prevSets, prevReps, prevPerSet, loadAlt: candLoad, ok: true, tooFatigued: false };
-              notes.push(`Hyvä päivä · RIR-raja rajoittaa kuorman nostoa → toistoprogressio ${load} kg × ${goodTargetReps} (+1 toisto/sarja).`);
+            const canLoadProg = !effectiveTooFatigued && candLoad > lastLoad && rcCand.cap >= Math.min(prevReps, rcCand.repsMin);
+            const canRepProg = prevReps < rcSame.repsMax && rcSame.cap >= prevReps + 1;
+
+            if (isBaseStrength) {
+              // Perusvoimakausi v2.1 hyvän päivän prioriteetti:
+              // 1) +1 toisto/sarja samalla kuormalla (jos toistoikkunassa tilaa & RIR 2–4 sallii)
+              // 2) +1 työsarja (max 5 sarjaa) kun toistoikkuna täynnä (tai +inc kg jos 5 sarjaa jo tehty)
+              // +2,5–5 kg kuormakorotus aina vieressä klikattavana vaihtoehtona!
+              if (canRepProg) {
+                load = clampGood(lastLoad);
+                goodTargetReps = Math.min(rcSame.cap, prevReps + 1);
+                goodTargetSets = 4;
+                progression = { mode: 'good-reps', lastLoad, prevSets, prevReps, prevPerSet, loadAlt: candLoad, ok: true, tooFatigued: false };
+                notes.push(`Hyvä päivä · edellinen ${fmtDateFi(last.date)} @ ${lastLoad} kg (${prevReps}/sarja) → ensisijaisesti +1 toisto/sarja: 4 × ${goodTargetReps} @ ${load} kg (RIR 2–4; vaihtoehdot: +${inc} kg kuormakorotus tai +1 sarja).`);
+              } else if (prevSets < 5) {
+                load = clampGood(lastLoad);
+                goodTargetReps = Math.max(3, Math.min(rcSame.cap, prevReps));
+                goodTargetSets = Math.min(5, Math.max(4, prevSets) + 1);
+                progression = { mode: 'good-sets', lastLoad, prevSets, prevReps, prevPerSet, loadAlt: candLoad, ok: true, tooFatigued: false };
+                notes.push(`Hyvä päivä · toistoikkuna täynnä @ ${load} kg → +1 työsarja: ${goodTargetSets} × ${goodTargetReps} @ ${load} kg (vaihtoehto: +${inc} kg kuormakorotus).`);
+              } else if (canLoadProg) {
+                load = candLoad;
+                goodTargetReps = Math.max(Math.min(rcCand.repsMin, rcCand.cap), Math.min(prevReps, rcCand.cap));
+                goodTargetSets = 4;
+                progression = { mode: 'good-load', lastLoad, prevSets, prevReps, prevPerSet, loadAlt: candLoad, ok: true, tooFatigued: false };
+                notes.push(`Hyvä päivä · toistoikkuna ja sarjakatto (5 sarjaa) täynnä → kuormaprogressio ${goodTargetSets} × ${goodTargetReps} @ ${load} kg (+${inc} kg).`);
+              } else {
+                load = clampGood(lastLoad);
+                goodTargetReps = Math.max(3, Math.min(rcSame.cap, prevReps));
+                goodTargetSets = 5;
+                progression = { mode: 'good-sets', lastLoad, prevSets, prevReps, prevPerSet, loadAlt: candLoad, ok: true, tooFatigued: false };
+                notes.push(`Hyvä päivä · pidetään kuorma ${load} kg ja tehdään 5 työsarjaa.`);
+              }
             } else {
-              load = clampGood(lastLoad);
-              progression = { mode: 'good-sets', lastLoad, prevSets, prevReps, prevPerSet, loadAlt: candLoad, ok: true, tooFatigued: false };
-              notes.push(`Hyvä päivä · pidetään kuorma ${load} kg ja kasvatetaan volyymia (+1 työsarja).`);
+              // Maksimivoima / piikkaus: kuormaprogressio ensisijainen
+              if (canLoadProg) {
+                load = candLoad;
+                goodTargetReps = Math.max(Math.min(rcCand.repsMin, rcCand.cap), Math.min(prevReps, rcCand.cap));
+                progression = { mode: 'good-load', lastLoad, prevSets, prevReps, prevPerSet, loadAlt: candLoad, ok: true, tooFatigued: false };
+                notes.push(`Hyvä päivä · edellinen ${fmtDateFi(last.date)} @ ${lastLoad} kg (${prevReps}/sarja) → kuormaprogressio ${load} kg × ${goodTargetReps} (+${inc} kg; vaihtoehdot: sama kuorma +1 toisto tai +1 sarja).`);
+              } else if (canRepProg) {
+                load = clampGood(lastLoad);
+                goodTargetReps = Math.min(rcSame.cap, prevReps + 1);
+                progression = { mode: 'good-reps', lastLoad, prevSets, prevReps, prevPerSet, loadAlt: candLoad, ok: true, tooFatigued: false };
+                notes.push(`Hyvä päivä · RIR-raja rajoittaa kuorman nostoa → toistoprogressio ${load} kg × ${goodTargetReps} (+1 toisto/sarja).`);
+              } else {
+                load = clampGood(lastLoad);
+                progression = { mode: 'good-sets', lastLoad, prevSets, prevReps, prevPerSet, loadAlt: candLoad, ok: true, tooFatigued: false };
+                notes.push(`Hyvä päivä · pidetään kuorma ${load} kg ja kasvatetaan volyymia (+1 työsarja).`);
+              }
             }
             lastInfo = { date: last.date, load: lastLoad, reps: lastWorkOnlyReps, sets: lastWorkOnlySets.length || last.work.length, meanScore, ok, tooFatigued: effectiveTooFatigued, progLoad: load, repsPerSet: prevPerSet };
           } else {
@@ -10115,15 +10531,16 @@
             const maxProgLoad = (lastLoad >= hiLoad - 2.5 && ok) ? Math.max(hiLoad, plateRound(e1RM * Math.min(85, hiPct + 5) / 100)) : hiLoad;
             const progLoad = ok ? lastLoad + inc : (effectiveTooFatigued ? lastLoad - inc : lastLoad);
             const clampProg = (L) => Math.min(maxProgLoad, Math.max(loLoad, L));
-            let repMode = g.key === 'baseStrength' && ok && !effectiveTooFatigued && prevPerSet < prilepinRow(lastLoad / e1RM * 100).repsMax - 1e-9;
+            const rcSameNorm = calcRepsFor(lastLoad);
+            let repMode = isBaseStrength && ok && !effectiveTooFatigued && prevPerSet < rcSameNorm.repsMax - 1e-9;
             if (repMode && clampProg(lastLoad) !== lastLoad) repMode = false;
-            if (repMode && calcRepsFor(lastLoad).cap <= Math.round(prevPerSet)) repMode = false;
+            if (repMode && rcSameNorm.cap <= Math.round(prevPerSet)) repMode = false;
             progression = { mode: repMode ? 'reps' : 'load', lastLoad, prevPerSet, loadAlt: clampProg(progLoad), ok, tooFatigued: effectiveTooFatigued };
             load = clampProg(repMode ? lastLoad : progLoad);
             lastInfo = { date: last.date, load: lastLoad, reps: lastReps, sets: last.work.length, meanScore, ok, tooFatigued: effectiveTooFatigued, progLoad, repsPerSet: prevPerSet };
-            const why = repMode ? `työsarjat VL-rajan sisällä ja RQI ka. ${meanScore.toFixed(0)}, toistoja ${prevPerSet.toFixed(1)}/sarja < Prilepin ${prilepinRow(lastLoad / e1RM * 100).repsMax} → toistoprogressio: sama kuorma, +1 toisto`
-              : ok ? `kaikki työsarjat VL-rajan sisällä ja RQI ka. ${meanScore.toFixed(0)} → +${inc} kg`
-              : effectiveTooFatigued ? `sarjat menivät liian väsyneiksi (RQI ka. ${meanScore.toFixed(0)}) → −${inc} kg`
+            const why = repMode ? `työsarjat tavoiterajoissa ja RQI ka. ${meanScore.toFixed(0)}, toistoja ${prevPerSet.toFixed(1)}/sarja < ikkuna ${rcSameNorm.repsMax} → toistoprogressio: sama kuorma, +1 toisto`
+              : ok ? `kaikki työsarjat laadukkaita (RQI ka. ${meanScore.toFixed(0)}) → +${inc} kg`
+              : effectiveTooFatigued ? `sarjat menivät liian väsyneiksi (RIR ≤ 1 / yli punaisen VL:n, RQI ka. ${meanScore.toFixed(0)}) → −${inc} kg`
               : (tooFatigued && staleLastFatigue) ? `edellisestä treenistä ${daysSinceLast} pv → pidetään kuorma ${lastLoad} kg`
                 : `${overVl} sarjaa ylitti VL-rajan → sama kuorma`;
             let txt = `Edellinen treeni ${fmtDateFi(last.date)}: ${lastInfo.sets} työsarjaa @ ${lastLoad} kg (${lastReps} toistoa): ${why} = ${repMode ? lastLoad : progLoad} kg.`;
@@ -10135,98 +10552,152 @@
       } else {
         if (isBadDay) {
           load = Math.max(plateRound(e1RM * 0.65), plateRound(autoLoad * 0.93));
-          badMinVol = prilepinRow(load / e1RM * 100).opt;
-          notes.push(`Ei aiempaa työsarjadataa · huono päivä → kuorma −7 % = ${load} kg ja volyymi vähintään ${badMinVol} toistoa (jatka kunnes RIR ≤ 2, max ${BAD_MAX_SETS} sarjaa).`);
+          notes.push(`Ei aiempaa työsarjadataa · huono päivä → MEV −7 % = ${load} kg, tavoite ${BAD_TARGET_SETS} työsarjaa (ehdoton katto ${BAD_MAX_SETS} sarjaa, lopeta jos RIR ≤ 2 tai VL ≥ 20 %).`);
         } else {
           notes.push(`Ei aiempaa työsarjadataa → kuorma = ${Math.round(targetPct)} % päivän e1RM:stä (${loLoad}–${hiLoad} kg).`);
         }
       }
 
-      // Jos nostaja on jo aloittanut työsarjat viitesarjan jälkeen eri työsarjapainolla (esim. 135 kg tai 90–95 kg),
-      // suhteuta sarjamäärä ja Prilepin-alue todelliseen työsarjakuormaan.
-      // Jos itse viitesarja meni jo selvästi työsarjaväsymykseen (VL > raja tai RIR ≤ 1, esim. ankkurisarja ohitettu),
-      // lasketaan se mukaan tehtyihin työsarjoihin.
+      // Hyväksytty sessiopohjainen kevennys (-10 % kuorma tai -40 % sarjat, VL-katto 15 %)
+      const preDeloadLoad = load;
+      const preDeloadBaseSets = isDl ? (dlTargetSets || Math.max(3, Math.min(5, lastPrevSets || 3))) : 4;
+      const deloadLoad10 = Math.max(plateRound(e1RM * 0.60), plateRound((lastMainLoad || preDeloadLoad) * 0.90));
+      const deloadLoadSets = isDl ? 2 : 3;
+      const deloadReducedSets = isDl ? 2 : Math.max(2, Math.round(preDeloadBaseSets * 0.6));
+      if (sessionDeloadMode === 'load') {
+        load = deloadLoad10;
+        progression = null;
+        dlTargetSets = deloadLoadSets;
+        goodTargetSets = deloadLoadSets;
+        goodTargetReps = null;
+        dlTargetReps = null;
+      } else if (sessionDeloadMode === 'sets') {
+        load = lastMainLoad ? Math.min(hiLoad, Math.max(loLoad, lastMainLoad)) : preDeloadLoad;
+        progression = null;
+        dlTargetSets = deloadReducedSets;
+        goodTargetSets = deloadReducedSets;
+        goodTargetReps = null;
+        dlTargetReps = null;
+      }
+
+      // Jos nostaja on jo aloittanut työsarjat viitesarjan jälkeen eri työsarjapainolla,
+      // suhteuta sarjamäärä ja kuorma-alue todelliseen työsarjakuormaan.
       const refIdx = today.indexOf(ref);
       const refIsWorkSet = isDl
         ? (ref.a.rirEnd !== null && ref.a.rirEnd <= 2)
-        : ((ref.a.vlFinal !== null && ref.a.vlFinal > cutoff) || (ref.a.rirEnd !== null && ref.a.rirEnd <= 1));
+        : ((ref.a.vlFinal !== null && ref.a.vlFinal > (ref.a.cutoffPct || baseCutoff)) || (ref.a.rirEnd !== null && ref.a.rirEnd <= 1));
       const postRefWork = today.filter((x, i) => (i > refIdx || (i === refIdx && refIsWorkSet)) && !x.a.isWarmup && x.set.weightKg >= Math.min(loLoad, load) - 2.5);
       if (postRefWork.length) {
         const wCounts = new Map();
         postRefWork.forEach((x) => wCounts.set(x.set.weightKg, (wCounts.get(x.set.weightKg) || 0) + 1));
         const activeLoad = [...wCounts.entries()].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0][0];
-        const minActiveLoad = isBadDay ? plateRound(e1RM * 0.60) : (loLoad - 2.5);
+        const minActiveLoad = isBadDay || isAnyDeload ? plateRound(e1RM * 0.60) : (loLoad - 2.5);
         if (Math.abs(activeLoad - load) >= 2.5 && activeLoad >= minActiveLoad && activeLoad <= e1RM * 0.90) {
-          // Jos nostaja ohittaa huonon päivän kevennyksen selvästi raskaammilla työsarjoilla (≥ +5 kg ja ≥ 78 % e1RM),
-          // ei pidetä kevyen kuorman korkean volyymin (max 8 sarjaa) huonon päivän tilaa päällä raskailla sarjoilla.
           if (isBadDay && activeLoad >= load + 5 && (activeLoad / e1RM * 100) >= 78) {
             isBadDay = false;
-            badMinVol = null;
           }
           load = activeLoad;
           progression = null;
-          dlTargetSets = null;
+          dlTargetSets = sessionDeloadMode ? dlTargetSets : null;
           dlTargetReps = null;
           goodTargetReps = null;
+          goodTargetSets = sessionDeloadMode ? goodTargetSets : null;
         }
       }
 
       const pct = load / e1RM * 100;
       const row = prilepinRow(pct);
-
-      // --- volyymi (Prilepin) valmiuden mukaan ---
-      let volume = isBadDay ? (badMinVol || row.opt) : waveVolume(row, wave);
-      if (cst && !cst.finished && !cst.notStarted && !isBadDay) notes.push(`Jakso: ${cst.phase.label}, viikko ${cst.weekInBlock}/${cst.weeks} → Prilepin-${WAVE_LABELS[wave]} = ${volume} toistoa.`);
-      if (!isBadDay) {
-        if (isDl && readiness !== null && readiness <= -5) volume = Math.min(volume, row.rangeLo);
-        else if (isDl && readiness !== null && readiness < -2) volume = Math.min(volume, Math.round((row.rangeLo + row.opt) / 2));
-      }
-
-      // --- toistot / sarja ---
+      const zone = getBaseStrengthZone(cfg.id, pct);
       const rc = calcRepsFor(load);
       const { v0, vCut, cost, costSrc, repsVL, repsRIR } = rc;
+      const cutoff = rc.cutoff;
+      const redVl = rc.redVl;
+      const repsMaxActive = isBaseStrength ? zone.repsMax : row.repsMax;
+      const repsMinActive = isBaseStrength ? zone.repsMin : row.repsMin;
+
+      // --- toistot / sarja ---
       let reps = dlTargetReps !== null ? dlTargetReps : (goodTargetReps !== null ? goodTargetReps : rc.cap);
       if (progression && progression.mode === 'reps') {
-        reps = Math.max(1, Math.min(Math.round(progression.prevPerSet) + 1, rc.cap));
+        reps = Math.max(isBaseStrength && !isDl ? 3 : 1, Math.min(Math.round(progression.prevPerSet) + 1, rc.cap));
+        const capLbl = isBaseStrength ? `ikkuna ${zone.repsMax}` : `Prilepin ${rc.row.repsMax}`;
         notes.push(reps > Math.round(progression.prevPerSet)
-          ? `Toistoprogressio: sama kuorma ${load} kg, ${Math.round(progression.prevPerSet)} → ${reps} toistoa/sarja (raja min(Prilepin ${rc.row.repsMax}, VL ${repsVL}, RIR ${repsRIR}) = ${rc.cap}).`
-          : `Toistoprogressio: sama kuorma ${load} kg, mutta VL-/RIR-ennuste ei salli lisätoistoa (min(Prilepin ${rc.row.repsMax}, VL ${repsVL}, RIR ${repsRIR}) = ${rc.cap}) → ${reps} toistoa/sarja.`);
+          ? `Toistoprogressio: sama kuorma ${load} kg, ${Math.round(progression.prevPerSet)} → ${reps} toistoa/sarja (raja min(${capLbl}, VL ${repsVL}, RIR ${repsRIR}) = ${rc.cap}).`
+          : `Toistoprogressio: sama kuorma ${load} kg, mutta VL-/RIR-ennuste ei salli lisätoistoa (min(${capLbl}, VL ${repsVL}, RIR ${repsRIR}) = ${rc.cap}) → ${reps} toistoa/sarja.`);
       }
-      reps = Math.max(1, reps);
-      if (reps < row.repsMin) notes.push(`VBT rajoittaa: ennuste ${repsVL} toistoa ennen VL ${cutoff} % -rajaa → ${reps} toistoa/sarja (Prilepin ${row.repsMin}–${row.repsMax}).`);
-      let sets = dlTargetSets !== null
-        ? dlTargetSets
-        : (isBadDay ? Math.min(BAD_MAX_SETS, Math.max(2, Math.ceil(volume / reps))) : Math.max(2, Math.min(8, Math.round(volume / reps))));
-      if (dlTargetSets !== null) volume = sets * reps;
-      let heavyCappedNote = null;
-      // Rajoita raskaiden kolmosten (tai lyhyempien sarjojen, ≥70 % 1RM) oletussarjamäärä realistiseksi (ei huonon päivän volyymiprogressiossa)
-      if (!isBadDay && dlTargetSets === null && reps <= 3 && pct >= 70 && sets > 4) {
-        sets = 4;
-        volume = sets * reps;
-        heavyCappedNote = `Raskaiden ${reps} toiston sarjojen (${Math.round(pct)} % 1RM) maksimisarjamäärä rajattu ${sets} × ${reps} = ${volume} toistoon hermostollisen kuormituksen hallitsemiseksi.`;
-      } else if (!isBadDay && dlTargetSets === null && pct >= 80 && sets > 4) {
-        sets = 4;
-        volume = sets * reps;
+      reps = Math.max(isBaseStrength && !isDl ? 3 : 1, Math.min(reps, repsMaxActive));
+      if (reps < repsMinActive) {
+        notes.push(`VBT rajoittaa: ennuste ${repsVL} toistoa ennen VL ${cutoff} % -rajaa → ${reps} toistoa/sarja (${isBaseStrength ? `ikkuna ${repsMinActive}–${repsMaxActive}` : `Prilepin ${row.repsMin}–${row.repsMax}`}).`);
       }
 
-      // --- tehty tänään ja sarjojen välinen väsymys / autoregulaatio (painon tai toistojen pudotus) ---
+      // --- volyymi & tavoitesarjat ---
+      let targetSets;
+      let volume;
+      let heavyCappedNote = null;
+      if (isBaseStrength) {
+        // Perusvoima v2.1: suora sarjapohjainen volyymi (ei Prilepinia)
+        if (sessionDeloadMode) {
+          targetSets = sessionDeloadMode === 'sets' ? deloadReducedSets : deloadLoadSets;
+        } else if (isDeloadWave) {
+          targetSets = isDl ? 2 : (wave === 'taper' || wave === 'test' ? 2 : 3);
+        } else if (isBadDay) {
+          targetSets = BAD_TARGET_SETS; // 3 työsarjaa (ehdoton katto 4)
+        } else if (isDl) {
+          targetSets = dlTargetSets !== null ? dlTargetSets : (isDlBadDay ? BAD_TARGET_SETS : 3);
+        } else if (goodTargetSets !== null) {
+          targetSets = Math.min(5, Math.max(4, goodTargetSets));
+        } else {
+          targetSets = 4; // Kyykky & penkki perustavoite 4 työsarjaa
+        }
+        if (cst && !cst.finished && !cst.notStarted && !isBadDay && !sessionDeloadMode) {
+          notes.push(`Jakso: ${cst.phase.label}, viikko ${cst.weekInBlock}/${cst.weeks} (${WAVE_LABELS[wave]}) → tavoite ${targetSets} työsarjaa.`);
+        }
+        volume = targetSets * reps;
+      } else {
+        // Maksimivoima / piikkaus: Prilepin-volyymi (huonona päivänä MEV max 4 sarjaa)
+        volume = waveVolume(row, wave);
+        if (cst && !cst.finished && !cst.notStarted && !isBadDay) notes.push(`Jakso: ${cst.phase.label}, viikko ${cst.weekInBlock}/${cst.weeks} → Prilepin-${WAVE_LABELS[wave]} = ${volume} toistoa.`);
+        if (!isBadDay) {
+          if (isDl && readiness !== null && readiness <= -4) volume = Math.min(volume, row.rangeLo);
+          else if (isDl && readiness !== null && readiness < -2) volume = Math.min(volume, Math.round((row.rangeLo + row.opt) / 2));
+        }
+        if (sessionDeloadMode) {
+          targetSets = sessionDeloadMode === 'sets' ? deloadReducedSets : deloadLoadSets;
+          volume = targetSets * reps;
+        } else if (isBadDay) {
+          targetSets = BAD_TARGET_SETS;
+          volume = targetSets * reps;
+        } else {
+          targetSets = dlTargetSets !== null ? dlTargetSets : Math.max(2, Math.min(8, Math.round(volume / reps)));
+          if (dlTargetSets !== null) volume = targetSets * reps;
+          if (dlTargetSets === null && reps <= 3 && pct >= 70 && targetSets > 4) {
+            targetSets = 4;
+            volume = targetSets * reps;
+            heavyCappedNote = `Raskaiden ${reps} toiston sarjojen (${Math.round(pct)} % 1RM) maksimisarjamäärä rajattu ${targetSets} × ${reps} = ${volume} toistoon hermostollisen kuormituksen hallitsemiseksi.`;
+          } else if (dlTargetSets === null && pct >= 80 && targetSets > 4) {
+            targetSets = 4;
+            volume = targetSets * reps;
+          }
+        }
+      }
+      let sets = targetSets;
+
+      // --- tehty tänään ja sarjojen välinen väsymys / autoregulaatio ---
       const work = today.filter((x, i) => (i > refIdx || (i === refIdx && refIsWorkSet)) && !x.a.isWarmup);
       const doneReps = work.reduce((s, x) => s + planRepsOf(x), 0);
       const doneSets = work.length;
       const isCleanWorkSet = (x) => (x.a.rirEnd === null || x.a.rirEnd >= 2)
-        && !(x.a.vlFinal !== null && x.a.vlFinal > cutoff && (!isDl || x.a.rirEnd === null || x.a.rirEnd <= 3));
+        && !(x.a.vlFinal !== null && x.a.vlFinal > (x.a.cutoffPct || cutoff) && (!isDl || x.a.rirEnd === null || x.a.rirEnd <= 3));
       const redSetsCount = work.filter((x) => (x.a.rirEnd !== null && x.a.rirEnd <= 1)
         || (x.a.vlFinal !== null && x.a.vlFinal >= x.a.redVl && (!isDl || x.a.rirEnd === null || x.a.rirEnd <= 3))).length;
-      // Jos nostaja tekee sarjoissa säännöllisesti eri toistomäärää kuin alkuperäinen suositus,
-      // huomioidaan nostajan käyttämä tavoitetoistomäärä – mutta älä koskaan romauta päivän kokonaisvolyymia
-      // (esim. 18 -> 4x2 = 8 toistoa) autoreguloidun lyhyen sarjan takia!
+
+      // Säädä toistomäärä nostajan puhtaiden sarjojen mukaan (volyymisuojaus säilytetty)
       const protectedVolume = volume;
       if (work.length > 0 && !isBadDay) {
         const firstWorkReps = planRepsOf(work[0]);
-        const cappedFirst = Math.min(firstWorkReps, row.repsMax);
+        const cappedFirst = Math.min(firstWorkReps, repsMaxActive);
         if (isCleanWorkSet(work[0]) && cappedFirst > reps && firstWorkReps <= 8) {
           reps = cappedFirst;
-          volume = Math.max(protectedVolume, sets * reps);
+          if (!isBaseStrength) volume = Math.max(protectedVolume, sets * reps);
         } else {
           const cleanWorkReps = work
             .filter((x) => isCleanWorkSet(x)
@@ -10235,32 +10706,48 @@
             .filter((r) => r >= 1 && r <= 8);
           if (cleanWorkReps.length > 0) {
             const maxClean = Math.max(...cleanWorkReps);
-            if (maxClean < reps) {
+            const minAllowed = isBaseStrength && !isDl ? 3 : 1;
+            if (maxClean < reps && maxClean >= minAllowed) {
               reps = maxClean;
-              sets = Math.max(2, Math.min(8, Math.ceil(volume / reps)));
-              // Raskaiden kolmosten 4-sarjakatto vain jos toistoja ≥ 3, 4×reps kattaa Prilepinin alarajan eikä leikkaa tehtyä volyymia
-              if (maxClean >= 3 && ((reps <= 3 && pct >= 70 && sets > 4) || (pct >= 80 && sets > 4)) && 4 * reps >= row.rangeLo && 4 * reps >= doneReps) {
-                sets = 4;
-                volume = sets * reps;
+              if (!isBaseStrength) {
+                sets = Math.max(2, Math.min(8, Math.ceil(volume / reps)));
+                if (maxClean >= 3 && ((reps <= 3 && pct >= 70 && sets > 4) || (pct >= 80 && sets > 4)) && 4 * reps >= row.rangeLo && 4 * reps >= doneReps) {
+                  sets = 4;
+                  volume = sets * reps;
+                }
+                targetSets = sets;
               }
             }
           }
         }
       }
-      reps = Math.max(1, Math.min(reps, row.repsMax));
+      reps = Math.max(isBaseStrength && !isDl ? 3 : 1, Math.min(reps, repsMaxActive));
 
-      // Jos yksikin työsarja meni punaiselle (VL ≥ redVl tai RIR ≤ 1), rajataan kokonaisvolyymi Prilepin-optimiin
-      // (ei huonona päivänä, jolloin volyymitavoite pidetään ja painoa pudotetaan −5 % jos RIR ≤ 2 tulee liian aikaisin).
-      if (redSetsCount > 0 && !isBadDay) {
-        const redCapVol = redSetsCount >= 2 ? Math.round((row.rangeLo + row.opt) / 2) : row.opt;
-        if (volume > redCapVol) {
-          volume = redCapVol;
-          notes.push(`Kova väsymyssarja (VL ≥ punainen / RIR ≤ 1) → päivän kokonaisvolyymi rajattu ${volume} toistoon palautumisen suojaamiseksi.`);
+      // Punaiset sarjat (RIR <= 1 tai VL >= redVl): suojaa palautuminen
+      const severeRedSetsCount = work.filter((x) => (x.a.rirEnd !== null && x.a.rirEnd === 0)
+        || (x.a.vlFinal !== null && x.a.vlFinal >= x.a.redVl && (!isDl || x.a.rirEnd === null || x.a.rirEnd <= 3))).length;
+      if (redSetsCount > 0 && !isBadDay && !isAnyDeload) {
+        if (isBaseStrength) {
+          if (severeRedSetsCount >= 2 && targetSets > 3) {
+            targetSets = Math.max(doneSets, 3);
+            sets = targetSets;
+            notes.push(`Useampi kova väsymyssarja (VL ≥ punainen / RIR 0) → työsarjamäärä rajattu ${targetSets} sarjaan palautumisen suojaamiseksi.`);
+          } else if (targetSets > 4) {
+            targetSets = 4;
+            sets = targetSets;
+            notes.push('Kova väsymyssarja (VL ≥ punainen / RIR ≤ 1) → bonussarja poistettu palautumisen suojaamiseksi.');
+          }
+        } else {
+          const redCapVol = redSetsCount >= 2 ? Math.round((row.rangeLo + row.opt) / 2) : row.opt;
+          if (volume > redCapVol) {
+            volume = redCapVol;
+            notes.push(`Kova väsymyssarja (VL ≥ punainen / RIR ≤ 1) → päivän kokonaisvolyymi rajattu ${volume} toistoon palautumisen suojaamiseksi.`);
+          }
         }
       }
 
       // --- väsymys- ja kevyen päivän tunnistus ---
-      const lightDayByReadiness = !isDeloadWave && readiness !== null && readiness >= 3;
+      const lightDayByReadiness = !isAnyDeload && readiness !== null && readiness >= 3;
       const stickFail = cfg.stickFail || 0.18;
       const inc = liftIncrement(cfg);
       let lastW = null, vExp = null, lastVmin = null;
@@ -10269,13 +10756,14 @@
       let tooLightBaseSet = false;
       if (work.length) {
         lastW = work[work.length - 1];
+        const lastCut = lastW.a.cutoffPct || cutoff;
         vExp = predV(lastW.set.weightKg);
         lastVmin = lastW.a.stickSummary ? lastW.a.stickSummary.vminMin : null;
         const lastDlVlOk = !isDl || lastW.a.rirEnd === null || lastW.a.rirEnd <= 3;
         lastOverRed = lastDlVlOk && lastW.a.vlFinal !== null && lastW.a.vlFinal >= lastW.a.redVl;
-        lastOverCut = lastDlVlOk && lastW.a.vlFinal !== null && lastW.a.vlFinal > cutoff;
+        lastOverCut = lastDlVlOk && lastW.a.vlFinal !== null && lastW.a.vlFinal > lastCut;
         lastNearFail = lastW.a.rirEnd === 0 || (lastOverCut && lastVmin !== null && lastVmin <= stickFail + 0.05);
-        const lastHighVl = lastDlVlOk && lastW.a.vlFinal !== null && lastW.a.vlFinal >= cutoff - 1.5;
+        const lastHighVl = lastDlVlOk && lastW.a.vlFinal !== null && lastW.a.vlFinal >= lastCut - 1.5;
         const lastStickSlow = (lastVmin !== null && lastVmin <= stickFail + 0.05) || (lastW.a.rirEnd !== null && lastW.a.rirEnd <= 1);
         const lastTargetMet = Number(lastW.set.targetReps) > 0 && planRepsOf(lastW) >= Number(lastW.set.targetReps);
         const lastClean = isCleanWorkSet(lastW);
@@ -10284,30 +10772,31 @@
         const hasFirstSameW = work.length >= 2 && Math.abs(work[0].set.weightKg - lastW.set.weightKg) < 0.6
           && work[0].a.vBest > 0 && work[0].a.valid.length > 0;
         vDropBetween = hasLastV && ((hasFirstSameW && (work[0].a.vBest - lastW.a.vBest) >= 0.055) || (lastW.a.vBest < vExp - 0.06));
-        // Väsymystila arvioidaan viimeisimmästä sarjasta ja sarjojen välisestä nopeustrendistä – yksi aiempi kova sarja
-        // ei jää pysyvästi päälle kun seuraavat sarjat kulkevat puhtaasti.
-        hasFatigue = lastOverRed || lastNearFail || missedReps || lastOverCut || vDropBetween
-          || (doneSets >= 2 && (lastHighVl || lastStickSlow));
+        // Perusvoimassa RIR 2 (ilman redVl/cutoff-ylitystä tai kuolokohdan romahdusta) on sallittu ilman väsymysleimaa
+        const lastAcceptableRir2 = isBaseStrength && !isDl && lastW.a.rirEnd === 2 && !lastOverRed && !lastOverCut && !lastNearFail && !missedReps && !vDropBetween;
+        hasFatigue = !lastAcceptableRir2 && (lastOverRed || lastNearFail || missedReps || lastOverCut || vDropBetween
+          || (doneSets >= 2 && (lastHighVl || lastStickSlow)));
 
-        const lastRow = prilepinRow(lastW.set.weightKg / e1RM * 100);
+        const lastZoneMax = isBaseStrength ? getBaseStrengthZone(cfg.id, lastW.set.weightKg / e1RM * 100).repsMax : prilepinRow(lastW.set.weightKg / e1RM * 100).repsMax;
         tooLightBaseSet = isDl
-          ? (!isDeloadWave && !hasFatigue && g.key !== 'peaking'
+          ? (!isAnyDeload && !hasFatigue && g.key !== 'peaking'
             && lastW.a.valid.length >= 2
             && lastW.a.rirEnd !== null && lastW.a.rirEnd >= 4
-            && (planRepsOf(lastW) < lastRow.repsMax || lastW.set.weightKg + inc <= plateRound(e1RM * hiPct / 100)))
-          : (!isDeloadWave && !hasFatigue && g.key === 'baseStrength'
+            && (planRepsOf(lastW) < lastZoneMax || lastW.set.weightKg + inc <= plateRound(e1RM * hiPct / 100)))
+          : (!isAnyDeload && !hasFatigue && isBaseStrength
             && lastW.a.valid.length >= 2
             && lastW.a.rirEnd !== null && lastW.a.rirEnd >= 5
-            && lastW.a.vlFinal !== null && lastW.a.vlFinal < 0.70 * cutoff
-            && (planRepsOf(lastW) < lastRow.repsMax || lastW.set.weightKg + inc <= plateRound(e1RM * hiPct / 100)));
+            && lastW.a.vlFinal !== null && lastW.a.vlFinal < 0.70 * lastCut
+            && (planRepsOf(lastW) < lastZoneMax || lastW.set.weightKg + inc <= plateRound(e1RM * hiPct / 100)));
 
-        if (!isDeloadWave && !hasFatigue && redSetsCount === 0 && !tooLightBaseSet) {
+        if (!isAnyDeload && !hasFatigue && redSetsCount === 0 && !tooLightBaseSet) {
           const lightRirMin = isDl ? 3 : (g.key === 'peaking' ? 2 : 3);
           const isLightWorkSet = (x) => {
             const tReps = Number(x.set.targetReps) > 0 ? Math.min(reps, Number(x.set.targetReps)) : reps;
+            const xCut = x.a.cutoffPct || cutoff;
             return x.a.valid.length >= 1
               && planRepsOf(x) >= tReps
-              && x.a.vlFinal !== null && x.a.vlFinal < 0.5 * cutoff
+              && x.a.vlFinal !== null && x.a.vlFinal < 0.5 * xCut
               && x.a.rirEnd !== null && x.a.rirEnd >= lightRirMin;
           };
           const recentTwoLight = work.length >= 2 && isLightWorkSet(work[work.length - 1]) && isLightWorkSet(work[work.length - 2]);
@@ -10316,22 +10805,32 @@
         }
       }
 
-      // Kevyt päivä (hyvä valmius ≥ +3 % ankkurisarjassa tai työsarjat kulkevat kevyesti): ensisijaisesti lisätään +1 työsarja
-      // (ei huonona päivänä, ei kuormaprogression päälle eikä punaisen sarjan jälkeen)
-      const goodLoadActive = progression && (progression.mode === 'good-load' || progression.mode === 'good-reps');
-      const lightDay = !isDeloadWave && !isBadDay && !hasFatigue && redSetsCount === 0 && !tooLightBaseSet && !goodLoadActive && !(isDl && progression) && (lightDayByReadiness || lightDayByWork);
+      // Kevyt päivä (+1 bonussarja, perusvoimassa katto 5 sarjaa)
+      const goodProgActive = progression && (progression.mode === 'good-load' || progression.mode === 'good-reps' || progression.mode === 'good-sets');
+      const lightDay = !isAnyDeload && !isBadDay && !isDlBadDay && !hasFatigue && redSetsCount === 0 && !tooLightBaseSet && !goodProgActive && !(isDl && progression) && (lightDayByReadiness || lightDayByWork);
       let lightDayBonusSets = 0;
       if (lightDay) {
-        const isHeavyCap = (reps <= 3 && pct >= 70) || pct >= 80;
-        const maxLightSets = isHeavyCap ? 5 : 8;
-        if (sets < maxLightSets && sets * reps < row.rangeHi) {
-          sets += 1;
-          volume = Math.max(volume, sets * reps);
-          lightDayBonusSets = 1;
-          const whyLight = lightDayByReadiness
-            ? `valmius +${readiness.toFixed(1)} %`
-            : 'työsarjat kulkevat kevyesti';
-          notes.push(`Kevyt päivä (${whyLight}) → ensisijaisesti +1 työsarja (${sets} × ${reps} = ${volume} toistoa).`);
+        if (isBaseStrength) {
+          const maxLightSets = 5;
+          if (targetSets < maxLightSets) {
+            targetSets += 1;
+            sets = targetSets;
+            volume = sets * reps;
+            lightDayBonusSets = 1;
+            const whyLight = lightDayByReadiness ? `valmius +${readiness.toFixed(1)} % e1RM` : '2 kevyttä työsarjaa';
+            notes.push(`Kevyt päivä (${whyLight}) → +1 bonussarja (${sets} × ${reps}, katto ${maxLightSets} sarjaa).`);
+          }
+        } else {
+          const isHeavyCap = (reps <= 3 && pct >= 70) || pct >= 80;
+          const maxLightSets = isHeavyCap ? 5 : 8;
+          if (sets < maxLightSets && sets * reps < row.rangeHi) {
+            sets += 1;
+            targetSets = sets;
+            volume = Math.max(volume, sets * reps);
+            lightDayBonusSets = 1;
+            const whyLight = lightDayByReadiness ? `valmius +${readiness.toFixed(1)} % e1RM` : 'työsarjat kulkevat kevyesti';
+            notes.push(`Kevyt päivä (${whyLight}) → ensisijaisesti +1 työsarja (${sets} × ${reps} = ${volume} toistoa).`);
+          }
         }
       }
       if (heavyCappedNote && !lightDayBonusSets) notes.push(heavyCappedNote);
@@ -10339,64 +10838,76 @@
       const baseReps = reps;
       let adjust = null;
       let badDayDone = false;
+      let badDayConfirmNormal = null;
+
       if (work.length && isBadDay) {
-        // Huonon päivän avoin volyymilogiikka (Prilepin-yläraja ohitettu, turvakatto max 8 sarjaa):
-        // - Kun doneReps >= badMinVol JA RIR ≤ 2 (tai 8 sarjaa täynnä) → "Tämä riittää"
-        // - Jos RIR ≤ 2 tulee vastaan ENNEN badMinVol-rajaa → älä muuta sarjoja/toistoja, vaan pudota −5 % painoa
-        // - Jos doneReps >= badMinVol, mutta RIR ≥ 3 (< 8 sarjaa) → jatka +1 sarja kunnes RIR ≤ 2
-        const minTarget = badMinVol || row.opt;
+        // Huonon päivän MEV-tilakone (v2.1):
+        // - Volyymitavoite 3 työsarjaa (ehdoton katto 4 sarjaa).
+        // - Lopeta liike siististi, kun MEV-tavoite täyttyy TAI sarjassa tulee vastaan RIR <= 2 tai VL >= 20 %.
+        // - Älä pudota painoa väkisin lisää sarjojen jatkamiseksi.
+        // - 1. työsarjan vahvistussääntö: jos 1. sarja kulkee selvästi odotettua paremmin, tarjoa 1-klikkauksen paluu normaaliin.
         const lastRir2OrLess = (lastW.a.rirEnd !== null && lastW.a.rirEnd <= 2) || lastOverRed || lastNearFail;
-        const rirTxt = lastW.a.rirEnd !== null ? `RIR ~${lastW.a.rirEnd}` : `VL ${(lastW.a.vlFinal || 0).toFixed(1)} %`;
-        if (doneSets >= BAD_MAX_SETS || (doneReps >= minTarget && lastRir2OrLess)) {
+        const lastVl20OrMore = lastW.a.vlFinal !== null && lastW.a.vlFinal >= 20;
+        const rirTxt = lastW.a.rirEnd !== null ? `RIR ~${lastW.a.rirEnd}` : '';
+        const vlTxt = lastW.a.vlFinal !== null ? `VL ${lastW.a.vlFinal.toFixed(0)} %` : '';
+        const metricsTxt = [rirTxt, vlTxt].filter(Boolean).join(', ');
+
+        if (doneSets >= BAD_TARGET_SETS || doneSets >= BAD_MAX_SETS || lastRir2OrLess || lastVl20OrMore) {
           badDayDone = true;
+          sets = Math.min(doneSets, BAD_MAX_SETS);
+          targetSets = sets;
           volume = doneReps;
-          const whyDone = doneSets >= BAD_MAX_SETS
-            ? `turvakatto (${BAD_MAX_SETS} työsarjaa / ${doneReps} toistoa)`
-            : `${doneSets} sarjaa / ${doneReps} toistoa (minimi ${minTarget}) ja viimeisen sarjan ${rirTxt}`;
+          const whyDone = (lastRir2OrLess || lastVl20OrMore)
+            ? `${doneSets} työsarjaa tehty, ${metricsTxt}`
+            : `MEV-tavoite täynnä (${doneSets}/${BAD_TARGET_SETS} työsarjaa, ${doneReps} toistoa)`;
           adjust = {
             type: 'down',
             kind: 'badDayDone',
             load: lastW.set.weightKg,
             reps,
-            text: `Tämä riittää – huonon päivän volyymitavoite täynnä (${whyDone}). Lopeta liike tähän.`
+            text: `Ylläpitotyö tehty – lopeta liike ja säästä palautuminen seuraavaan treeniin (${whyDone}).`
           };
-          notes.push(`Huonon päivän lopetusehto täyttyi (${whyDone}) → lopeta liike tähän.`);
-        } else if (doneReps < minTarget && lastRir2OrLess) {
-          const dropLoad = Math.max(
-            plateRound(e1RM * 0.60),
-            Math.min(lastW.set.weightKg - inc, plateRound(lastW.set.weightKg * 0.95))
-          );
-          const remBadReps = Math.max(1, minTarget - doneReps);
-          const remBadSets = Math.min(BAD_MAX_SETS - doneSets, Math.max(1, Math.ceil(remBadReps / Math.max(1, baseReps))));
-          adjust = {
-            type: 'down',
-            kind: 'badDayDrop',
-            load: dropLoad,
-            reps: baseReps,
-            backoffOption: { load: dropLoad, reps: baseReps, sets: remBadSets },
-            shortReason: `⚠ ${rirTxt} tuli vastaan ennen volyymitavoitetta (${doneReps}/${minTarget} toistoa) → pudota painoa −5 %`,
-            text: `Huonolla päivällä ${rirTxt} tuli vastaan liian aikaisin (tehty ${doneReps}/${minTarget} toistoa). Älä lyhennä sarjaa – pudota kuormaa −5 %: <strong>${dropLoad} kg × ${baseReps}</strong>.`
-          };
-          notes.push(`Huonon päivän aikainen RIR ≤ 2 (${doneReps}/${minTarget} toistoa) → pudota kuormaa −5 % (${dropLoad} kg × ${baseReps}), älä lyhennä toistoja.`);
-        } else if (doneReps >= minTarget) {
-          // Minimivolyymi täynnä mutta RIR yhä ≥ 3 → jatketaan +1 sarja kerrallaan kunnes RIR ≤ 2 (max 8 sarjaa)
-          volume = Math.max(volume, doneReps + reps);
-          adjust = {
-            type: 'up',
-            kind: 'badDayContinue',
-            load: lastW.set.weightKg,
-            reps,
-            shortBanner: `✓ Minimivolyymi (${doneReps}/${minTarget}) täynnä, ${rirTxt} → jatka +1 sarja kunnes RIR ≤ 2 (max ${BAD_MAX_SETS} sarjaa)`,
-            text: `Minimivolyymi (${doneReps}/${minTarget} toistoa) on täynnä, mutta ${rirTxt} → jatka <strong>${lastW.set.weightKg} kg × ${reps}</strong> kunnes viimeisen sarjan RIR ≤ 2 (turvakatto ${BAD_MAX_SETS} sarjaa).`
-          };
-          notes.push(`Minimivolyymi (${minTarget} toistoa) täynnä, ${rirTxt} → jatketaan +1 sarja kunnes RIR ≤ 2.`);
+          notes.push(`Huonon päivän MEV-lopetusehto täyttyi (${whyDone}) → lopeta liike ja säästä palautuminen.`);
+        } else {
+          // 1. työsarjan vahvistussääntö (confirmation set)
+          const w1 = work[0];
+          const w1Load = w1.set.weightKg;
+          let vNormalExp = null;
+          if (histProf && histProf.valid) {
+            vNormalExp = histProf.intercept + histProf.slope * w1Load;
+          } else {
+            const baseE1 = baseline || anchor1RM || e1RM;
+            const pctBase = w1Load / baseE1 * 100;
+            vNormalExp = velocityFromPctTable(cfg, pctBase) + taperedMvtShift(cfg, mvt, pctBase);
+          }
+          const vMatchesNormal = w1.a.vBest > 0 && vNormalExp > 0 && w1.a.vBest >= vNormalExp - 0.015;
+          const lightFirstSet = w1.a.valid.length >= 2
+            && w1.a.rirEnd !== null && w1.a.rirEnd >= 5
+            && (w1.a.vlFinal === null || w1.a.vlFinal < 12);
+          if ((vMatchesNormal || lightFirstSet) && !hasFatigue) {
+            const normLoad = lastMainLoad ? Math.min(hiLoad, Math.max(loLoad, lastMainLoad)) : autoLoad;
+            const normRc = calcRepsFor(normLoad);
+            const normReps = Math.max(isBaseStrength ? 3 : 1, normRc.cap);
+            const normSets = isBaseStrength ? 4 : Math.max(2, Math.min(6, Math.round(waveVolume(normRc.row, wave) / normReps)));
+            const confirmReason = vMatchesNormal
+              ? `1. työsarja (${fmtV(w1.a.vBest)} m/s) vastasi normaalia baselinea (${fmtV(vNormalExp)} m/s)`
+              : `1. työsarja kulki kevyesti (RIR ~${w1.a.rirEnd}, VL ${(w1.a.vlFinal || 0).toFixed(0)} %)`;
+            badDayConfirmNormal = {
+              load: normLoad,
+              reps: normReps,
+              sets: normSets,
+              reason: confirmReason
+            };
+            notes.push(`Vahvistussarja: ${confirmReason} → voit palata 1 klikkauksella normaalin päivän suunnitelmaan (${normSets} × ${normReps} @ ${normLoad} kg).`);
+          }
         }
       } else if (work.length) {
-        const remRepsRaw = Math.max(0, volume - doneReps);
-        // jäljellä olevat sarjat = ceil((tavoitevolyymi − tehdyt toistot) / toistoa per sarja) – huomioi ylimääräiset toistot
-        const remSetsRaw = remRepsRaw > 0 ? Math.ceil(remRepsRaw / Math.max(1, reps)) : 0;
+        const remSetsRaw = isBaseStrength
+          ? Math.max(0, targetSets - doneSets)
+          : (Math.max(0, volume - doneReps) > 0 ? Math.ceil(Math.max(0, volume - doneReps) / Math.max(1, reps)) : 0);
+        const remRepsRaw = isBaseStrength ? remSetsRaw * reps : Math.max(0, volume - doneReps);
 
-        if (remSetsRaw === 0 || remRepsRaw === 0) {
+        if (remSetsRaw === 0 || (!isBaseStrength && remRepsRaw === 0)) {
           // Päivän suunniteltu sarja-/toistotavoite on jo täynnä
           if (lastOverRed || lastNearFail) {
             const whyStop = [];
@@ -10411,7 +10922,7 @@
             };
           }
         } else if (hasFatigue) {
-          // Tavoitteesta on vielä sarjoja/toistoja jäljellä, mutta nykyinen kuorma×toistot on liian kova
+          // Tavoitteesta on vielä sarjoja jäljellä, mutta nykyinen kuorma×toistot on liian kova
           const severeFatigue = lastOverRed || lastNearFail || missedReps;
           const dropKg = severeFatigue
             ? Math.max(inc * 2, plateRound(lastW.set.weightKg * 0.065))
@@ -10423,19 +10934,25 @@
             ? safeBeforeOver
             : (doneInLast - (severeFatigue ? 2 : 1));
           let reducedReps = Math.max(1, Math.min(Math.max(reps, doneInLast) - 1, safeStopRep));
-          const forbidSub3Base = !isDl && g.key === 'baseStrength';
+          const forbidSub3Base = !isDl && isBaseStrength;
           const canOfferRepDrop = !forbidSub3Base || (doneInLast >= 4 && Math.max(3, reducedReps) < doneInLast);
           if (forbidSub3Base) reducedReps = Math.max(3, reducedReps);
-          const setsAtReduced = Math.min(remSetsRaw + 1, Math.max(1, Math.ceil(remRepsRaw / reducedReps)));
+          const setsAtReduced = isBaseStrength
+            ? remSetsRaw
+            : Math.min(remSetsRaw + 1, Math.max(1, Math.ceil(remRepsRaw / reducedReps)));
 
+          const lastCut = lastW.a.cutoffPct || cutoff;
           const whyReg = [];
           if (missedReps) whyReg.push(`edellinen sarja jäi ${lastW.a.completedCount ?? lastW.a.valid.length}/${reps} toistoon`);
-          if (lastW.a.vlFinal !== null && lastW.a.vlFinal >= cutoff - 1.5) whyReg.push(`VL ${lastW.a.vlFinal.toFixed(1)} %`);
+          if (lastW.a.vlFinal !== null && lastW.a.vlFinal >= lastCut - 1.5) whyReg.push(`VL ${lastW.a.vlFinal.toFixed(1)} %`);
           if (lastVmin !== null && lastVmin <= stickFail + 0.06) whyReg.push(`kuolokohta V<sub>min</sub> ${fmtV(lastVmin)} m/s`);
           if (lastW.a.rirEnd !== null && lastW.a.rirEnd <= 1) whyReg.push(`RIR ~${lastW.a.rirEnd}`);
           if (!whyReg.length && vDropBetween) whyReg.push(`V<sub>best</sub> ${fmtV(lastW.a.vBest)} m/s hidastunut`);
 
           if (canOfferRepDrop) {
+            const earlyStopHint = isBaseStrength
+              ? (doneSets >= 3 && severeFatigue ? '<br>• <em>Vähintään 3 työsarjaa on jo tehty, joten voit myös lopettaa liikkeen tähän.</em>' : '')
+              : (doneReps >= row.rangeLo && severeFatigue ? `<br>• <em>Prilepinin minimivolyymi (${row.rangeLo} toistoa) on jo täynnä, joten voit myös lopettaa liikkeen tähän.</em>` : '');
             adjust = {
               type: 'down',
               load: backoffLoad,
@@ -10443,21 +10960,20 @@
               backoffOption: { load: backoffLoad, reps: baseReps, sets: remSetsRaw },
               repDropOption: { load: lastW.set.weightKg, reps: reducedReps, sets: setsAtReduced },
               shortReason: `⚠ Väsymysraja ${doneSets}. sarjassa (${whyReg.join(' · ')})`,
-              text: `Väsymysraja ${doneSets}. sarjassa (${whyReg.join(' · ')}) – jäljellä ${remSetsRaw} × ${baseReps} (${remRepsRaw} toistoa) päivän tavoitteesta:<br>` +
+              text: `Väsymysraja ${doneSets}. sarjassa (${whyReg.join(' · ')}) – jäljellä ${remSetsRaw} × ${baseReps} päivän tavoitteesta:<br>` +
                 `• <strong>Vaihtoehto A (kevennä painoa):</strong> pudota <strong>${backoffLoad} kg × ${baseReps}</strong> (${remSetsRaw} ${remSetsRaw === 1 ? 'sarja' : 'sarjaa'})<br>` +
                 `• <strong>Vaihtoehto B (vähennä toistoja):</strong> pidä <strong>${lastW.set.weightKg} kg × ${reducedReps}</strong> (${setsAtReduced} ${setsAtReduced === 1 ? 'sarja' : 'sarjaa'})` +
-                (doneReps >= row.rangeLo && severeFatigue ? `<br>• <em>Prilepinin minimivolyymi (${row.rangeLo} toistoa) on jo täynnä, joten voit myös lopettaa liikkeen tähän.</em>` : '')
+                earlyStopHint
             };
-            // Skaalaa aktiivisen työsarjasuunnitelman toistot dynaamisesti samalla painolla (Vaihtoehto B)
             if (Math.abs(lastW.set.weightKg - load) < 0.6 && reducedReps < reps) {
               reps = reducedReps;
             }
-            notes.push(`Autoregulaatio (${doneSets} sarjaa tehty): täytä loppupäivän tavoite (${remRepsRaw} toistoa) joko keventämällä kuormaa ${backoffLoad} kg × ${baseReps} tai lyhentämällä sarjaa ${lastW.set.weightKg} kg × ${reducedReps}.`);
+            notes.push(`Autoregulaatio (${doneSets} sarjaa tehty): jäljellä ${remSetsRaw} sarjaa – kevennä kuormaa ${backoffLoad} kg × ${baseReps} tai lyhennä sarjaa ${lastW.set.weightKg} kg × ${reducedReps}.`);
           } else {
             // Perusvoimassa ei pudoteta alle 3 toiston → suositellaan −5 % painonpudotusta vähintään 3 toistolla
             const drop5Load = Math.max(plateRound(e1RM * 0.65), Math.min(lastW.set.weightKg - inc, plateRound(lastW.set.weightKg * 0.95)));
             const keepReps = Math.max(3, Math.min(baseReps, doneInLast));
-            const dropSets = Math.max(1, Math.ceil(remRepsRaw / keepReps));
+            const dropSets = isBaseStrength ? remSetsRaw : Math.max(1, Math.ceil(remRepsRaw / keepReps));
             reps = keepReps;
             adjust = {
               type: 'down',
@@ -10470,14 +10986,14 @@
             notes.push(`Autoregulaatio (${doneSets} sarjaa tehty): perusvoiman 3 toiston alaraja → pudota painoa −5 % (${drop5Load} kg × ${keepReps}).`);
           }
         } else if (tooLightBaseSet) {
-          // Perusvoimakausi: RIR 5–6 on liian kevyt → nosta toistoja +1 (tavoite RIR 3–4; maastavedossa 2–3), tai kuormaa jos Prilepin-max täynnä
+          // Perusvoimakausi: RIR 5+ on liian kevyt → nosta toistoja +1 (tavoite RIR 2–4; maastavedossa 2–3), tai kuormaa jos toistoikkuna täynnä
           const lastReps = planRepsOf(lastW);
-          const lastRow = prilepinRow(lastW.set.weightKg / e1RM * 100);
-          const rirGoalTxt = isDl ? '2–3' : '3–4';
+          const lastMax = isBaseStrength ? getBaseStrengthZone(cfg.id, lastW.set.weightKg / e1RM * 100).repsMax : prilepinRow(lastW.set.weightKg / e1RM * 100).repsMax;
+          const rirGoalTxt = isDl ? '2–3' : '2–4';
           const vlTxt = lastW.a.vlFinal !== null ? lastW.a.vlFinal.toFixed(0) : '0';
           const vlTxt1 = lastW.a.vlFinal !== null ? lastW.a.vlFinal.toFixed(1) : '0.0';
-          if (lastReps < lastRow.repsMax) {
-            const nextReps = Math.min(lastRow.repsMax, Math.max(reps, lastReps + 1));
+          if (lastReps < lastMax) {
+            const nextReps = Math.min(lastMax, Math.max(reps, lastReps + 1));
             if (nextReps > lastReps) {
               reps = nextReps;
               adjust = {
@@ -10496,8 +11012,8 @@
               kind: 'load',
               load: lastW.set.weightKg + inc,
               reps,
-              shortBanner: `✓ Kevyt sarja (RIR ~${lastW.a.rirEnd}) ja toistoraja täynnä → nosta ${lastW.set.weightKg + inc} kg:aan`,
-              text: `Edellinen sarja jäi kevyeksi (RIR ~${lastW.a.rirEnd}, VL ${vlTxt1} %) ja Prilepinin toistoraja (${lastRow.repsMax}) on täynnä → nosta kuormaa <strong>${lastW.set.weightKg + inc} kg × ${reps}</strong>.`
+              shortBanner: `✓ Kevyt sarja (RIR ~${lastW.a.rirEnd}) ja toistoikkuna täynnä → nosta ${lastW.set.weightKg + inc} kg:aan`,
+              text: `Edellinen sarja jäi kevyeksi (RIR ~${lastW.a.rirEnd}, VL ${vlTxt1} %) ja kuorma-alueen toistoikkuna (${lastMax}) on täynnä → nosta kuormaa <strong>${lastW.set.weightKg + inc} kg × ${reps}</strong>.`
             };
           }
         } else if (hasLastV && lastW.a.vBest > vExp + 0.06 && !lightDayBonusSets && lastW.set.weightKg + inc <= plateRound(e1RM * pHi / 100)) {
@@ -10510,26 +11026,58 @@
           };
         }
       }
-      const remainingReps = badDayDone ? 0 : Math.max(0, volume - doneReps);
-      let remainingSets = remainingReps > 0 ? Math.ceil(remainingReps / Math.max(1, reps)) : 0;
-      if (isBadDay && !badDayDone) {
-        remainingSets = Math.min(Math.max(0, BAD_MAX_SETS - doneSets), remainingSets);
-      }
-      if (work.length > 0) {
+
+      // --- jäljellä olevat sarjat & toistot ---
+      let remainingSets;
+      let remainingReps;
+      if (badDayDone) {
+        remainingSets = 0;
+        remainingReps = 0;
+        sets = doneSets;
+        volume = doneReps;
+      } else if (isBaseStrength || isBadDay || sessionDeloadMode) {
+        // Suora sarjapohjainen laskenta: yksittäinen lyhyt sarja ei koskaan vääristä loppujen sarjojen määrää
+        const effectiveTarget = isBadDay ? Math.min(BAD_MAX_SETS, targetSets) : targetSets;
+        remainingSets = Math.max(0, effectiveTarget - doneSets);
         sets = doneSets + remainingSets;
+        remainingReps = remainingSets * reps;
+        volume = doneReps + remainingReps;
+      } else {
+        remainingReps = Math.max(0, volume - doneReps);
+        remainingSets = remainingReps > 0 ? Math.ceil(remainingReps / Math.max(1, reps)) : 0;
+        if (work.length > 0) sets = doneSets + remainingSets;
+      }
+
+      // --- sessiopohjaisen väsymysvahdin tila & kevennysvaihtoehdot ---
+      let fatigueGuard = null;
+      if (!isDeloadWave && (fgRaw.triggered || sessionDeloadMode)) {
+        const dlLoadRc = calcRepsFor(deloadLoad10, { deload: true });
+        const dlSetsLoad = lastMainLoad ? Math.min(hiLoad, Math.max(loLoad, lastMainLoad)) : preDeloadLoad;
+        const dlSetsRc = calcRepsFor(dlSetsLoad, { deload: true });
+        const fgStatus = sessionDeloadMode || (override.deload === 'dismissed' ? 'dismissed' : 'suggested');
+        fatigueGuard = {
+          triggered: true,
+          reasons: fgRaw.reasons.length ? fgRaw.reasons : ['Kevennystreeni aktivoitu manuaalisesti'],
+          status: fgStatus,
+          consecBadCount: fgRaw.consecBadCount || 0,
+          anchorDropPct: fgRaw.anchorDropPct ?? null,
+          loadOption: { load: deloadLoad10, reps: Math.max(isBaseStrength && !isDl ? 3 : 1, dlLoadRc.cap), sets: deloadLoadSets, cutoff: 15 },
+          setsOption: { load: dlSetsLoad, reps: Math.max(isBaseStrength && !isDl ? 3 : 1, dlSetsRc.cap), sets: deloadReducedSets, cutoff: 15 }
+        };
       }
 
       // --- vaihtoehtoinen progressio (toisto-, sarja- ja kuormaprogressio) ---
       let alt = null;
       const alts = [];
-      if (progression) {
+      if (progression && !sessionDeloadMode) {
         const volFor = (rowX) => {
           let v = waveVolume(rowX, wave);
-          if (isDl && readiness !== null && readiness <= -5) v = Math.min(v, rowX.rangeLo);
+          if (isDl && readiness !== null && readiness <= -4) v = Math.min(v, rowX.rangeLo);
           else if (isDl && readiness !== null && readiness < -2) v = Math.min(v, Math.round((rowX.rangeLo + rowX.opt) / 2));
           return v;
         };
         const setsFor = (rowX, pctX, repsX) => {
+          if (isBaseStrength && !isDl) return lightDay ? 5 : 4;
           let n = Math.max(2, Math.min(8, Math.round(volFor(rowX) / repsX)));
           const isHeavyX = (repsX <= 3 && pctX >= 70) || pctX >= 80;
           if (isHeavyX && n > 4) n = 4;
@@ -10543,7 +11091,7 @@
           if (progression.loadAlt > load) {
             const rA = calcRepsFor(progression.loadAlt);
             const repsAlt = Math.min(progression.prevReps, rA.cap);
-            if (repsAlt >= Math.min(progression.prevReps, rA.row.repsMin)) {
+            if (repsAlt >= Math.min(progression.prevReps, rA.repsMin)) {
               alts.push({ kind: 'load', load: progression.loadAlt, reps: repsAlt, sets: Math.max(2, Math.min(5, progression.prevSets)) });
             }
           }
@@ -10553,23 +11101,37 @@
           alts.push({ kind: 'sets', load: progression.loadAlt, reps: repsAlt, sets: Math.max(2, Math.min(5, progression.setsAlt)) });
         } else if (progression.mode === 'good-load' || progression.mode === 'good-reps' || progression.mode === 'good-sets') {
           const rLast = calcRepsFor(progression.lastLoad);
-          const basePrevR = Math.max(1, Math.min(progression.prevReps || Math.round(progression.prevPerSet), rLast.cap));
-          // Vaihtoehto 1: Sama kuorma +1 toisto/sarja
-          if (progression.mode !== 'good-reps' && basePrevR < rLast.row.repsMax && rLast.cap >= basePrevR + 1) {
-            const rr = basePrevR + 1;
-            alts.push({ kind: 'reps', load: progression.lastLoad, reps: rr, sets: setsFor(rLast.row, rLast.pct, rr) });
-          }
-          // Vaihtoehto 2: Sama kuorma +1 sarja
-          if (progression.mode !== 'good-sets') {
-            const baseSetsLast = Math.max(2, progression.prevSets || setsFor(rLast.row, rLast.pct, basePrevR));
-            const nextSets = Math.min(8, baseSetsLast + 1);
-            alts.push({ kind: 'sets', load: progression.lastLoad, reps: basePrevR, sets: nextSets });
-          }
-          // Vaihtoehto 3 (jos ensisijainen oli reps/sets): Kuormaprogressio jos mahdollinen
-          if (progression.mode !== 'good-load' && progression.loadAlt > load) {
-            const rLoad = calcRepsFor(progression.loadAlt);
-            const repsL = Math.max(1, Math.min(basePrevR, rLoad.cap));
-            alts.push({ kind: 'load', load: progression.loadAlt, reps: repsL, sets: setsFor(rLoad.row, rLoad.pct, repsL) });
+          const basePrevR = Math.max(isBaseStrength ? 3 : 1, Math.min(progression.prevReps || Math.round(progression.prevPerSet), rLast.cap));
+          if (isBaseStrength) {
+            // Perusvoima v2.1: näytä +2,5–5 kg kuormakorotus aina heti vieressä klikattavana vaihtoehtona, ja +1 sarja toisena
+            if (progression.mode !== 'good-load' && progression.loadAlt > load) {
+              const rLoad = calcRepsFor(progression.loadAlt);
+              const repsL = Math.max(3, Math.min(basePrevR, rLoad.cap));
+              alts.push({ kind: 'load', load: progression.loadAlt, reps: repsL, sets: 4 });
+            }
+            if (progression.mode !== 'good-sets') {
+              const baseSetsLast = Math.max(4, progression.prevSets || 4);
+              const nextSets = Math.min(5, baseSetsLast + 1);
+              alts.push({ kind: 'sets', load: progression.lastLoad, reps: basePrevR, sets: nextSets });
+            }
+            if (progression.mode !== 'good-reps' && basePrevR < rLast.repsMax && rLast.cap >= basePrevR + 1) {
+              alts.push({ kind: 'reps', load: progression.lastLoad, reps: basePrevR + 1, sets: 4 });
+            }
+          } else {
+            if (progression.mode !== 'good-reps' && basePrevR < rLast.repsMax && rLast.cap >= basePrevR + 1) {
+              const rr = basePrevR + 1;
+              alts.push({ kind: 'reps', load: progression.lastLoad, reps: rr, sets: setsFor(rLast.row, rLast.pct, rr) });
+            }
+            if (progression.mode !== 'good-sets') {
+              const baseSetsLast = Math.max(2, progression.prevSets || setsFor(rLast.row, rLast.pct, basePrevR));
+              const nextSets = Math.min(8, baseSetsLast + 1);
+              alts.push({ kind: 'sets', load: progression.lastLoad, reps: basePrevR, sets: nextSets });
+            }
+            if (progression.mode !== 'good-load' && progression.loadAlt > load) {
+              const rLoad = calcRepsFor(progression.loadAlt);
+              const repsL = Math.max(1, Math.min(basePrevR, rLoad.cap));
+              alts.push({ kind: 'load', load: progression.loadAlt, reps: repsL, sets: setsFor(rLoad.row, rLoad.pct, repsL) });
+            }
           }
         } else if (progression.mode === 'reps' && progression.loadAlt !== load) {
           const rA = calcRepsFor(progression.loadAlt);
@@ -10578,8 +11140,8 @@
           // kuormaprogressio valittu mutta sama kuorma ei noussut → ei erillistä vaihtoehtoa
         } else if (progression.mode === 'load' && !progression.tooFatigued) {
           const rA = calcRepsFor(progression.lastLoad);
-          if (g.key === 'baseStrength' && progression.prevPerSet < rA.row.repsMax - 1e-9) {
-            const rr = Math.max(1, Math.min(Math.round(progression.prevPerSet) + 1, rA.cap));
+          if (isBaseStrength && progression.prevPerSet < rA.repsMax - 1e-9) {
+            const rr = Math.max(3, Math.min(Math.round(progression.prevPerSet) + 1, rA.cap));
             if (rr > Math.round(progression.prevPerSet)) {
               alts.push({ kind: 'reps', load: progression.lastLoad, reps: rr, sets: setsFor(rA.row, rA.pct, rr) });
             }
@@ -10592,10 +11154,12 @@
       }
 
       return {
-        stage: 'plan', exercise, cfg, goal: g, e1RM, e1Src, baseline, readiness, readinessSrc, dayState,
-        isBadDay, badMinVol, badDayDone,
-        ref, load, pct, row, volume,
-        reps, sets, v0, vCut, cutoff, mvt, cost, costSrc, repsVL, repsRIR, rirMin, notes, lastInfo,
+        stage: 'plan', exercise, cfg, goal: g, e1RM, e1Src, baseline,
+        readiness, readinessSrc, readinessDeltaV, readinessSlope, readinessSlopeSrc, readinessDetail,
+        dayState, isBadDay, isDlBadDay, badMinVol, badDayDone, badDayConfirmNormal,
+        fatigueGuard, isSessionDeload: !!sessionDeloadMode, sessionDeloadMode,
+        ref, load, pct, row, zone, volume,
+        reps, sets, v0, vCut, cutoff, redVl, mvt, cost, costSrc, repsVL, repsRIR, rirMin, notes, lastInfo,
         doneReps, doneSets, remainingSets, remainingReps, adjust, loLoad, hiLoad, progression, alt, alts, ownCost: rc.ownCost,
         lightDay, lightDayBonusSets
       };
@@ -10615,17 +11179,48 @@
       }).join('');
     }
 
+    function buildFatigueGuardHTML(plan, dateStr, withButtons) {
+      const fg = plan && plan.fatigueGuard;
+      if (!fg || !fg.triggered || fg.status === 'dismissed') return '';
+      const exAttr = `data-plan-ex="${escHtml(plan.exercise)}" data-plan-date="${escHtml(dateStr)}"`;
+      if (fg.status === 'load' || fg.status === 'sets') {
+        const modeLbl = fg.status === 'load' ? '−10 % kuorma' : '−40 % sarjat';
+        return `<div class="vbt-alert" style="margin-top:0; margin-bottom:8px; background:rgba(59,130,246,0.14); border:1px solid rgba(59,130,246,0.45); color:#bfdbfe;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap;">
+            <span>🛌 <strong>Kevennystreeni käytössä</strong> (${modeLbl}, VL-katto 15 %, ei kuormarangaistusta seuraavaan treeniin).</span>
+            ${withButtons ? `<button type="button" data-plan-override="clear" ${exAttr} style="padding:3px 9px; font-size:11px; border-radius:6px;">Peru kevennys</button>` : ''}
+          </div>
+        </div>`;
+      }
+      const reasonsTxt = (fg.reasons || []).join(' · ');
+      const lo = fg.loadOption;
+      const so = fg.setsOption;
+      return `<div class="vbt-alert amber" style="margin-top:0; margin-bottom:8px;">
+        <div style="margin-bottom:6px;"><strong>🛌 Kevennysehdotus (väsymysvahti):</strong> ${escHtml(reasonsTxt)}. Suositus: 1 kevennystreeni (VL-katto 15 %, ei kuormarangaistusta seuraavaan treeniin).</div>
+        ${withButtons ? `<div style="display:flex; gap:6px; flex-wrap:wrap;">
+          ${lo ? `<button type="button" data-plan-override="deload-load" data-plan-apply="${lo.load}|${lo.reps}" ${exAttr} style="padding:5px 10px; font-size:12px; border-radius:6px;">Kevennys −10 % (${lo.sets} × ${lo.reps} @ ${lo.load} kg)</button>` : `<button type="button" data-plan-override="deload-load" ${exAttr} style="padding:5px 10px; font-size:12px; border-radius:6px;">Kevennys −10 % kuorma</button>`}
+          ${so ? `<button type="button" data-plan-override="deload-sets" data-plan-apply="${so.load}|${so.reps}" ${exAttr} style="padding:5px 10px; font-size:12px; border-radius:6px;">Kevennys −40 % sarjat (${so.sets} × ${so.reps} @ ${so.load} kg)</button>` : `<button type="button" data-plan-override="deload-sets" ${exAttr} style="padding:5px 10px; font-size:12px; border-radius:6px;">Kevennys −40 % sarjat</button>`}
+          <button type="button" data-plan-override="deload-dismiss" ${exAttr} style="padding:5px 10px; font-size:12px; border-radius:6px; opacity:0.85;">Ohita</button>
+        </div>` : ''}
+      </div>`;
+    }
+
     function buildDailyPlanHTML(plan, opts = {}) {
       if (!plan) return '';
       const dateStr = opts.dateStr || (document.getElementById('workoutDate') ? document.getElementById('workoutDate').value : todayISO()) || todayISO();
       const curWeight = getWeightInputKg();
       const forecastHtml = buildSetupForecastData(plan.exercise, curWeight, dateStr).detailHtml;
+      const isBase = plan.goal && plan.goal.key === 'baseStrength';
+      const isDl = plan.cfg && plan.cfg.id === 'deadlift';
+      const rirWinTxt = isDl ? 'RIR 2–3' : (isBase ? 'RIR 2–4' : (plan.goal.key === 'peaking' ? 'RIR 1–2' : 'RIR 2–3'));
+      const fgHtml = buildFatigueGuardHTML(plan, dateStr, opts.withButtons);
 
       if (opts.fullDetails) {
-        const head = `<div class="row" style="margin-bottom:6px;"><strong style="font-size:14px;">🧠 Päivän suositus · ${escHtml(plan.exercise)}</strong><span style="font-size:11px; color:var(--muted);">${plan.goal.short} · Prilepin + VBT</span></div>`;
+        const head = `<div class="row" style="margin-bottom:6px;"><strong style="font-size:14px;">🧠 Päivän suositus · ${escHtml(plan.exercise)}</strong><span style="font-size:11px; color:var(--muted);">${plan.goal.short} · ${isBase ? 'VBT v2.1' : 'Prilepin + VBT'}</span></div>`;
         if (plan.stage === 'needRef') {
           const vr = plan.refVel ? `${fmtV(Math.min(...plan.refVel))}–${fmtV(Math.max(...plan.refVel))} m/s` : '';
           return `${head}
+            ${fgHtml}
             <div class="vbt-verdict" style="margin-top:0;">Tee ensin <strong>viitesarja</strong> nousevan lämmittelyn päätteeksi: ${plan.refLoad ? `<strong>${plan.refLoad} kg × 2–3</strong> (≈75 %, alue ${plan.refRange[0]}–${plan.refRange[1]} kg)` : '~70–80 % 1RM × 2–3'} maksimaalisella tahdolla. Tavoitenopeus noin ${vr}.
             Sarjan jälkeen sovellus laskee päivän e1RM:n ja suosittelee työsarjat.</div>
             ${opts.withButtons && plan.canConfirmLastAnchor ? `<button type="button" data-plan-confirm-anchor="${plan.canConfirmLastAnchor.setIdx}" data-plan-confirm-date="${plan.canConfirmLastAnchor.dateStr}" style="width:100%; min-height:40px; font-size:13px; margin:6px 0;">Käytä viimeisintä (${plan.canConfirmLastAnchor.weightKg} kg) ankkurina</button>` : ''}
@@ -10633,23 +11228,42 @@
         }
         const rd = plan.readiness;
         const rdCls = rd === null ? '' : rd <= -4 ? 'red' : rd < -2 ? 'amber' : rd >= 3 ? 'green' : '';
-        const doneFrac = Math.min(1, plan.doneReps / Math.max(1, plan.volume));
+        const rdDv = Number.isFinite(plan.readinessDeltaV) ? `Δv ${plan.readinessDeltaV >= 0 ? '+' : ''}${plan.readinessDeltaV.toFixed(2)} m/s` : '';
+        const rdTooltip = rd === null ? '' : `${rd >= 0 ? '+' : ''}${rd.toFixed(1)} % e1RM${rdDv ? ` (${rdDv}, kulma ${(plan.readinessSlope || 0.01).toFixed(4)} m/s/%1RM)` : ''}`;
+        const doneFrac = isBase
+          ? Math.min(1, plan.doneSets / Math.max(1, plan.sets))
+          : Math.min(1, plan.doneReps / Math.max(1, plan.volume));
         const loadRangeTxt = (plan.loLoad && plan.hiLoad && plan.loLoad !== plan.hiLoad) ? ` (alue ${plan.loLoad}–${plan.hiLoad} kg)` : '';
+        const zoneSubHtml = isBase
+          ? (plan.isBadDay
+            ? `Huono päivä (MEV): tavoite <strong style="color:var(--text);">${plan.sets} työsarjaa</strong> (max 4), lopeta kun tavoite täynnä tai RIR ≤ 2 / VL ≥ 20 %`
+            : `Kuorma-alue ${plan.zone.label}: ${plan.zone.repsMin}–${plan.zone.repsMax} toistoa/sarja (${rirWinTxt}) · VL-raja ${plan.cutoff} % (punainen ${plan.redVl} %) → tavoite <strong style="color:var(--text);">${plan.sets} × ${plan.reps} (${rirWinTxt})</strong>`)
+          : (plan.isBadDay
+            ? `Huono päivä (MEV): tavoite <strong style="color:var(--text);">${plan.sets} työsarjaa</strong> (max 4), lopeta jos RIR ≤ 2 tai VL ≥ 20 %`
+            : `Prilepin ${plan.row.label}: ${plan.row.repsMin}–${plan.row.repsMax} toistoa/sarja, optimi ${plan.row.opt} (${plan.row.rangeLo}–${plan.row.rangeHi}) → tavoite <strong style="color:var(--text);">${plan.volume}</strong> toistoa`);
+        const capBullet = isBase
+          ? `Toistot/sarja: toistoikkuna ${plan.zone.repsMin}–${plan.zone.repsMax}, VL-raja ${plan.cutoff} % (${plan.repsVL} toistoa), RIR ≥ ${plan.rirMin} (${plan.repsRIR} toistoa) → ${plan.reps}. Nopeuskustannus ${plan.cost.toFixed(3)} m/s/toisto (${plan.costSrc}).`
+          : `Toistot/sarja: min(Prilepin ${plan.row.repsMax}, VL-raja ${plan.repsVL}, RIR ≥ ${plan.rirMin ?? 2} → ${plan.repsRIR}) = ${plan.reps}. Nopeuskustannus ${plan.cost.toFixed(3)} m/s/toisto (${plan.costSrc}).`;
+        const confirmHtml = (plan.isBadDay && plan.badDayConfirmNormal && opts.withButtons)
+          ? `<div style="margin:6px 0;"><button type="button" class="primary" data-plan-override="normal" data-plan-ex="${escHtml(plan.exercise)}" data-plan-date="${escHtml(dateStr)}" data-plan-apply="${plan.badDayConfirmNormal.load}|${plan.badDayConfirmNormal.reps}" style="width:100%; min-height:42px; font-size:13px;">✓ 1. työsarja kulki hyvin – palaa normaaliin (${plan.badDayConfirmNormal.sets} × ${plan.badDayConfirmNormal.reps} @ ${plan.badDayConfirmNormal.load} kg)</button></div>`
+          : '';
         return `${head}
+          ${fgHtml}
           <div class="vbt-kpi-grid">
-            <div class="vbt-kpi"><span class="vbt-kpi-l">Päivän e1RM</span><span class="vbt-kpi-v">${plan.e1RM.toFixed(0)}</span><span class="vbt-kpi-s ${rdCls}">${rd === null ? 'ei vertailua' : (rd >= 0 ? '+' : '') + rd.toFixed(1) + ' %' + (plan.readinessSrc === 'e1rm' && plan.baseline ? ' vs. ' + plan.baseline.toFixed(0) : ' nopeus')}</span></div>
-            <div class="vbt-kpi" style="grid-column: span 2;"><span class="vbt-kpi-l">Työsarjat</span><span class="vbt-kpi-v" style="color:#60a5fa;">${plan.sets} × ${plan.reps} @ ${plan.load} kg</span><span class="vbt-kpi-s">${Math.round(plan.pct)} % päivän e1RM${loadRangeTxt} · ${plan.isBadDay ? `min. ${plan.badMinVol || plan.volume} toistoa (RIR ≤ 2)` : `${plan.sets * plan.reps} toistoa`}</span></div>
+            <div class="vbt-kpi" title="${escHtml(rdTooltip)}"><span class="vbt-kpi-l">Päivän e1RM</span><span class="vbt-kpi-v">${plan.e1RM.toFixed(0)}</span><span class="vbt-kpi-s ${rdCls}">${rd === null ? 'ei vertailua' : `${rd >= 0 ? '+' : ''}${rd.toFixed(1)} % e1RM${rdDv ? ` · ${rdDv}` : ''}`}</span></div>
+            <div class="vbt-kpi" style="grid-column: span 2;"><span class="vbt-kpi-l">Työsarjat</span><span class="vbt-kpi-v" style="color:#60a5fa;">${plan.sets} × ${plan.reps} @ ${plan.load} kg</span><span class="vbt-kpi-s">${Math.round(plan.pct)} % päivän e1RM${loadRangeTxt} · ${plan.isBadDay ? `MEV ${plan.sets} sarjaa (stop RIR ≤ 2 / VL ≥ 20 %)` : `${plan.sets} × ${plan.reps} (${rirWinTxt})`}</span></div>
             <div class="vbt-kpi"><span class="vbt-kpi-l">Nopeusohje</span><span class="vbt-kpi-v" style="font-size:16px;">${fmtV(plan.v0)}</span><span class="vbt-kpi-s">±0.03 · stop ${fmtV(plan.vCut)} (VL ${plan.cutoff} %)</span></div>
           </div>
-          ${planAltHTML(plan)}
-          <div style="font-size:11px; color:var(--muted); margin:4px 0;">${plan.isBadDay ? `Huono päivä (Prilepin-yläraja ohitettu): minimivolyymi <strong style="color:var(--text);">${plan.badMinVol || plan.volume}</strong> toistoa, jatka kunnes RIR ≤ 2 (max 8 sarjaa)` : `Prilepin ${plan.row.label}: ${plan.row.repsMin}–${plan.row.repsMax} toistoa/sarja, optimi ${plan.row.opt} (${plan.row.rangeLo}–${plan.row.rangeHi}) → tavoite <strong style="color:var(--text);">${plan.volume}</strong> toistoa`}</div>
+          ${confirmHtml}
+          ${planAltHTML(plan, opts)}
+          <div style="font-size:11px; color:var(--muted); margin:4px 0;">${zoneSubHtml}</div>
           <div class="progress-bar" style="margin:4px 0;"><div class="progress-fill ${doneFrac >= 1 ? 'done' : ''}" style="width:${Math.round(doneFrac * 100)}%"></div></div>
-          <div style="font-size:12px; margin-bottom:4px;">Tehty: <strong>${plan.doneSets}</strong> sarjaa / <strong>${plan.doneReps}</strong> toistoa${plan.remainingSets > 0 && plan.remainingReps > 0 ? ` · jäljellä ~${plan.remainingSets} × ${plan.reps}` : ' · <span class="green">volyymi täynnä ✓</span>'}</div>
+          <div style="font-size:12px; margin-bottom:4px;">Tehty: <strong>${plan.doneSets}/${plan.sets}</strong> sarjaa (<strong>${plan.doneReps}</strong> toistoa)${plan.remainingSets > 0 ? ` · jäljellä ${plan.remainingSets} × ${plan.reps}` : ' · <span class="green">työsarjat täynnä ✓</span>'}</div>
           ${plan.adjust ? `<div class="vbt-alert ${plan.adjust.type === 'down' ? 'amber' : ''}" style="${plan.adjust.type === 'up' ? 'background:rgba(34,197,94,0.14); border:1px solid rgba(34,197,94,0.5); color:#86efac;' : ''}">${plan.adjust.text}</div>` : ''}
           <ul style="font-size:12px; line-height:1.45; margin:6px 0 0; padding-left:18px;">
             <li>Päivän e1RM: viitesarja ${plan.ref.set.weightKg} kg @ ${fmtV(plan.ref.a.vBest)} m/s (${plan.e1Src}).</li>
             ${plan.notes.map((n) => `<li>${n}</li>`).join('')}
-            <li>Toistot/sarja: min(Prilepin ${plan.row.repsMax}, VL-raja ${plan.repsVL}, RIR ≥ ${plan.rirMin ?? (plan.goal.key === 'peaking' ? 1 : (plan.goal.key === 'baseStrength' ? 3 : 2))} → ${plan.repsRIR}) = ${plan.reps}. Nopeuskustannus ${plan.cost.toFixed(3)} m/s/toisto (${plan.costSrc}).</li>
+            <li>${capBullet}</li>
           </ul>`;
       }
 
@@ -10657,6 +11271,7 @@
       if (plan.stage === 'needRef') {
         const vr = plan.refVel ? `${fmtV(Math.min(...plan.refVel))}–${fmtV(Math.max(...plan.refVel))} m/s` : '';
         return `
+          ${fgHtml}
           ${opts.withButtons && plan.refLoad ? `<button type="button" class="primary" data-plan-apply="${plan.refLoad}|3" style="width:100%; min-height:46px; font-size:15px; margin-bottom:8px;">Käytä: ${plan.refLoad} kg × 3</button>` : ''}
           ${opts.withButtons && plan.canConfirmLastAnchor ? `<button type="button" data-plan-confirm-anchor="${plan.canConfirmLastAnchor.setIdx}" data-plan-confirm-date="${plan.canConfirmLastAnchor.dateStr}" style="width:100%; min-height:40px; font-size:13px; margin-bottom:8px;">Käytä viimeisintä (${plan.canConfirmLastAnchor.weightKg} kg) ankkurina</button>` : ''}
           <div class="plan-summary-line">🧠 Viitesarja: ${plan.refLoad ? `<strong>${plan.refLoad} kg × 2–3</strong> (≈75 %)` : '~70–80 % 1RM × 2–3'} · odotettu ${vr}</div>
@@ -10671,10 +11286,20 @@
       }
 
       const rd = plan.readiness;
-      const rdTxt = rd === null ? '' : ` · valmius <span class="${rd <= -4 ? 'red' : rd < -2 ? 'amber' : rd >= 3 ? 'green' : ''}">${rd >= 0 ? '+' : ''}${rd.toFixed(1)} %</span>`;
-      const doneFrac = Math.min(1, plan.doneReps / Math.max(1, plan.volume));
+      const rdDv = Number.isFinite(plan.readinessDeltaV) ? `Δv ${plan.readinessDeltaV >= 0 ? '+' : ''}${plan.readinessDeltaV.toFixed(2)} m/s` : '';
+      const rdTip = rd === null ? '' : `${rd >= 0 ? '+' : ''}${rd.toFixed(1)} % e1RM${rdDv ? ` (${rdDv}, kulma ${(plan.readinessSlope || 0.01).toFixed(4)} m/s/%1RM)` : ''}`;
+      const rdTxt = rd === null ? '' : ` · valmius <span class="${rd <= -4 ? 'red' : rd < -2 ? 'amber' : rd >= 3 ? 'green' : ''}" title="${escHtml(rdTip)}">${rd >= 0 ? '+' : ''}${rd.toFixed(1)} % e1RM${rdDv ? ` (${rdDv})` : ''}</span>`;
+      const doneFrac = isBase
+        ? Math.min(1, plan.doneSets / Math.max(1, plan.sets))
+        : Math.min(1, plan.doneReps / Math.max(1, plan.volume));
       const nextLoad = plan.adjust ? plan.adjust.load : plan.load;
       const nextReps = (plan.adjust && plan.adjust.reps) ? plan.adjust.reps : plan.reps;
+      const confirmBtnHtml = (plan.isBadDay && plan.badDayConfirmNormal && opts.withButtons)
+        ? `<div style="margin-bottom:8px;">
+             <div style="font-size:12px; color:#86efac; font-weight:700; margin-bottom:4px;">✓ ${escHtml(plan.badDayConfirmNormal.reason)}</div>
+             <button type="button" data-plan-override="normal" data-plan-ex="${escHtml(plan.exercise)}" data-plan-date="${escHtml(dateStr)}" data-plan-apply="${plan.badDayConfirmNormal.load}|${plan.badDayConfirmNormal.reps}" style="width:100%; min-height:42px; font-size:13px; border-color:rgba(34,197,94,0.6); color:#86efac;">Palaa normaaliin suunnitelmaan (${plan.badDayConfirmNormal.sets} × ${plan.badDayConfirmNormal.reps} @ ${plan.badDayConfirmNormal.load} kg)</button>
+           </div>`
+        : '';
       const actionHtml = opts.withButtons && plan.remainingSets > 0 ? (
         plan.adjust && plan.adjust.backoffOption && plan.adjust.repDropOption
           ? `${plan.adjust.shortReason ? `<div class="vbt-alert amber" style="margin-top:0; margin-bottom:8px;">${plan.adjust.shortReason}</div>` : ''}
@@ -10685,26 +11310,35 @@
           : plan.adjust && plan.adjust.backoffOption && !plan.adjust.repDropOption
             ? `${plan.adjust.shortReason ? `<div class="vbt-alert amber" style="margin-top:0; margin-bottom:8px;">${plan.adjust.shortReason}</div>` : ''}
                <button type="button" class="primary" data-plan-apply="${plan.adjust.backoffOption.load}|${plan.adjust.backoffOption.reps}" style="width:100%; min-height:46px; font-size:15px; margin-bottom:8px;">Käytä (−5 %): ${plan.adjust.backoffOption.load} kg × ${plan.adjust.backoffOption.reps}</button>`
-            : `${plan.adjust && plan.adjust.type === 'up' ? `<div style="font-size:12px; color:#86efac; font-weight:700; margin-bottom:6px;">${plan.adjust.shortBanner || `✓ Hyvä nopeus → suositus nostaa ${nextLoad} kg:aan`}</div>` : (plan.lightDayBonusSets > 0 ? `<div style="font-size:12px; color:#86efac; font-weight:700; margin-bottom:6px;">✓ Kevyt päivä → +${plan.lightDayBonusSets} työsarja (${plan.sets} × ${plan.reps})</div>` : (plan.isBadDay ? `<div style="font-size:12px; color:#fbbf24; font-weight:700; margin-bottom:6px;">📉 Huono päivä (−7 % kuorma) → kerää toistoja kunnes RIR ≤ 2</div>` : ''))}
+            : `${plan.adjust && plan.adjust.type === 'up' ? `<div style="font-size:12px; color:#86efac; font-weight:700; margin-bottom:6px;">${plan.adjust.shortBanner || `✓ Hyvä nopeus → suositus nostaa ${nextLoad} kg:aan`}</div>` : (plan.lightDayBonusSets > 0 ? `<div style="font-size:12px; color:#86efac; font-weight:700; margin-bottom:6px;">✓ Kevyt päivä → +${plan.lightDayBonusSets} bonussarja (${plan.sets} × ${plan.reps})</div>` : (plan.isBadDay ? `<div style="font-size:12px; color:#fbbf24; font-weight:700; margin-bottom:6px;">📉 Huono päivä (MEV −7 %) → ${plan.sets} sarjaa, lopeta jos RIR ≤ 2 tai VL ≥ 20 %</div>` : ''))}
                <button type="button" class="primary" data-plan-apply="${nextLoad}|${nextReps}" style="width:100%; min-height:46px; font-size:15px; margin-bottom:8px;">Käytä: ${nextLoad} kg × ${nextReps}</button>`
       ) : (plan.adjust && plan.adjust.type === 'down' && plan.adjust.text ? `<div class="vbt-alert amber" style="margin-top:0; margin-bottom:8px;">${plan.adjust.text}</div>` : '');
 
+      const whyZoneLine = isBase
+        ? `Perusvoima (${plan.zone.label}): ${plan.zone.repsMin}–${plan.zone.repsMax} toistoa/sarja (${rirWinTxt}) · tavoite ${plan.sets} työsarjaa · VL-raja ${plan.cutoff} % (punainen ${plan.redVl} %).`
+        : `Prilepin ${plan.row.label}: ${plan.row.repsMin}–${plan.row.repsMax} toistoa/sarja, optimi ${plan.row.opt} (${plan.row.rangeLo}–${plan.row.rangeHi}) → tavoite ${plan.volume} toistoa.`;
+      const whyCapLine = isBase
+        ? `Toistot/sarja: ikkuna ${plan.zone.repsMin}–${plan.zone.repsMax}, VL ${plan.repsVL}, RIR ${plan.repsRIR} → ${plan.reps}. Kustannus ${plan.cost.toFixed(3)} m/s/toisto.`
+        : `Toistot/sarja: min(Prilepin ${plan.row.repsMax}, VL ${plan.repsVL}, RIR ${plan.repsRIR}) = ${plan.reps}. Kustannus ${plan.cost.toFixed(3)} m/s/toisto.`;
+
       return `
+        ${fgHtml}
+        ${confirmBtnHtml}
         ${actionHtml}
-        <div class="plan-summary-line">Tänään ${plan.sets} × ${plan.reps} @ ${plan.load} kg · stop &lt; ${fmtV(plan.vCut)} m/s${rdTxt}</div>
+        <div class="plan-summary-line">Tänään ${plan.sets} × ${plan.reps}${isBase ? ` (${rirWinTxt})` : ''} @ ${plan.load} kg · stop &lt; ${fmtV(plan.vCut)} m/s${rdTxt}</div>
         ${planAltHTML(plan, opts)}
         <div class="progress-bar" style="margin:8px 0 6px;"><div class="progress-fill ${doneFrac >= 1 ? 'done' : ''}" style="width:${Math.round(doneFrac * 100)}%"></div></div>
-        <div style="font-size:12px; color:var(--muted);">Tehty <strong style="color:var(--text);">${plan.doneSets}/${plan.sets}</strong> sarjaa (${plan.doneReps}/${plan.volume} toistoa)${plan.remainingSets > 0 && plan.remainingReps > 0 ? ` · jäljellä ~${plan.remainingSets} × ${plan.reps}` : ' · <span class="green">volyymi täynnä ✓</span>'}</div>
+        <div style="font-size:12px; color:var(--muted);">Tehty <strong style="color:var(--text);">${plan.doneSets}/${plan.sets}</strong> sarjaa (${plan.doneReps}${isBase ? '' : `/${plan.volume}`} toistoa)${plan.remainingSets > 0 ? ` · jäljellä ${plan.remainingSets} × ${plan.reps}` : ' · <span class="green">työsarjat täynnä ✓</span>'}</div>
         <details class="details-toggle plan-why" ${opts.whyOpen ? 'open' : ''}>
           <summary>▸ Miksi?</summary>
           <div style="margin-top:6px;">
             ${plan.adjust && plan.adjust.backoffOption ? `<div class="vbt-alert amber" style="margin-top:0; margin-bottom:6px; font-weight:500;">${plan.adjust.text}</div>` : ''}
             <div style="font-size:12px; margin-bottom:6px;">${forecastHtml}</div>
-            <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">Prilepin ${plan.row.label}: ${plan.row.repsMin}–${plan.row.repsMax} toistoa/sarja, optimi ${plan.row.opt} (${plan.row.rangeLo}–${plan.row.rangeHi}) → tavoite ${plan.volume} toistoa.</div>
+            <div style="font-size:11px; color:var(--muted); margin-bottom:4px;">${whyZoneLine}</div>
             <ul style="font-size:12px; line-height:1.45; margin:4px 0 0; padding-left:18px; color:var(--muted);">
               <li>Päivän e1RM ${plan.e1RM.toFixed(0)} kg: viitesarja ${plan.ref.set.weightKg} kg @ ${fmtV(plan.ref.a.vBest)} m/s (${plan.e1Src}).</li>
               ${plan.notes.map((n) => `<li>${n}</li>`).join('')}
-              <li>Toistot/sarja: min(Prilepin ${plan.row.repsMax}, VL ${plan.repsVL}, RIR ${plan.repsRIR}) = ${plan.reps}. Kustannus ${plan.cost.toFixed(3)} m/s/toisto.</li>
+              <li>${whyCapLine}</li>
             </ul>
           </div>
         </details>`;
@@ -10878,11 +11512,11 @@
           if (days >= 13 && chg < 0.5) out.push({ type: 'plateau', ex, text: `${ex}: e1RM ${chg <= -2 ? 'laskenut' : 'tasaantunut'} (${chg >= 0 ? '+' : ''}${chg.toFixed(1)} % / ${Math.round(days)} pv) → ${chg <= -2 ? 'tarkista palautuminen; kevennys tai ' : ''}siirry seuraavaan jaksoon tai muuta ärsykettä.` });
           else if (chg >= 2) out.push({ type: 'progress', ex, text: `${ex}: e1RM nousee (+${chg.toFixed(1)} % / ${Math.round(days)} pv) → jatka nykyisellä jaksolla.` });
         }
-        // readiness of the two latest sessions
+        // readiness of the two latest sessions (e1RM-% skaala, ≤ −4 %)
         const dates = [...new Set(setsForExercise(ex, (d) => d <= dateStr).map((x) => x.date))].sort().reverse().slice(0, 2);
-        const rds = dates.map((d) => { const p = computeDailyPlan(ex, d); return p && p.stage === 'plan' ? p.readiness : null; });
-        if (rds.length === 2 && rds.every((r) => r !== null && r <= -5)) {
-          out.push({ type: 'deload', ex, text: `${ex}: valmius alle −5 % kahdella perättäisellä kerralla (${rds.map((r) => r.toFixed(1) + ' %').join(', ')}) → pidä kevennysviikko etuajassa.` });
+        const rds = dates.map((d) => { const r = computeSessionReadiness(ex, d); return r ? r.readiness : null; });
+        if (rds.length === 2 && rds.every((r) => r !== null && r <= -4)) {
+          out.push({ type: 'deload', ex, text: `${ex}: valmius ≤ −4 % e1RM kahdella perättäisellä kerralla (${rds.map((r) => r.toFixed(1) + ' %').join(', ')}) → suositus pitää kevennystreeni tai kevennysviikko.` });
         }
         const thisW = weeklyVolume(ex, mondayOf(dateStr));
         const prevW = weeklyVolume(ex, addDaysIso(mondayOf(dateStr), -7));
@@ -10990,15 +11624,25 @@
       let wavePlan = '';
       if (st && !st.finished && !st.notStarted) {
         const g = VBT_GOALS[st.phase.goal];
+        const isBaseCyc = g.key === 'baseStrength';
         const mid = (g.pctRange[0] + g.pctRange[1]) / 2;
         const row = prilepinRow(mid);
+        const volVal = isBaseCyc
+          ? ((st.wave === 'deload' || st.wave === 'taper') ? '2–3' : '4')
+          : `${waveVolume(row, st.wave)}`;
+        const volSub = isBaseCyc
+          ? 'työsarjaa (mave 3→5, RIR 2–4)'
+          : `toistoa (Prilepin ${row.label})`;
+        const deloadDesc = isBaseCyc
+          ? 'Kevennysviikko: 2–3 työsarjaa (mave 2 sarjaa), VL-raja 12–15 %.'
+          : 'Kevennysviikko: volyymi ~60 % Prilepinin alarajasta, intensiteetti ennallaan, VL-raja −5 %-yks.';
         wavePlan = `<div class="vbt-kpi-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
           <div class="vbt-kpi"><span class="vbt-kpi-l">Jakso</span><span class="vbt-kpi-v" style="font-size:17px; color:${st.phase.color};">${st.phase.label}</span><span class="vbt-kpi-s">vk ${st.weekInBlock}/${st.weeks}</span></div>
           <div class="vbt-kpi"><span class="vbt-kpi-l">Viikkoaalto</span><span class="vbt-kpi-v" style="font-size:15px;">${WAVE_LABELS[st.wave]}</span><span class="vbt-kpi-s">${st.inserted ? 'lisätty kevennys' : 'kokonaisvk ' + (st.weekIdx + 1) + '/' + st.totalWeeks}</span></div>
           <div class="vbt-kpi"><span class="vbt-kpi-l">Tavoite</span><span class="vbt-kpi-v" style="font-size:15px;">${g.pctRange[0]}–${g.pctRange[1]} %</span><span class="vbt-kpi-s">${g.short}</span></div>
-          <div class="vbt-kpi"><span class="vbt-kpi-l">Volyymi / liike / treeni</span><span class="vbt-kpi-v" style="font-size:15px;">${waveVolume(row, st.wave)}</span><span class="vbt-kpi-s">toistoa (Prilepin ${row.label})</span></div>
+          <div class="vbt-kpi"><span class="vbt-kpi-l">Volyymi / liike / treeni</span><span class="vbt-kpi-v" style="font-size:15px;">${volVal}</span><span class="vbt-kpi-s">${volSub}</span></div>
         </div>
-        ${(st.wave === 'deload' || st.wave === 'taper') ? '<p class="vbt-verdict">Kevennysviikko: volyymi ~60 % Prilepinin alarajasta, intensiteetti ennallaan, VL-raja −5 %-yks.</p>' : ''}
+        ${(st.wave === 'deload' || st.wave === 'taper') ? `<p class="vbt-verdict">${deloadDesc}</p>` : ''}
         ${st.wave === 'test' ? '<p class="vbt-verdict">Testiviikko: tee raskas yhden toiston nosto (~95–100 %) jokaisessa pääliikkeessä ja kirjaa sen nopeus Analyysi → VBT-asetukset → Oma MVT. Tarkista samalla kuorma–nopeusprofiili 3–4 kuormalla.</p>' : ''}`;
       }
       el.innerHTML = `
@@ -12580,7 +13224,7 @@
       if (!btn) return;
       setAnaSubTab(btn.getAttribute('data-ana-sub'));
     });
-    document.getElementById('dailyPlanCard').addEventListener('click', (e) => {
+    function handleDailyPlanClick(e) {
       const confirmAnchorBtn = e.target.closest('[data-plan-confirm-anchor]');
       if (confirmAnchorBtn) {
         const sIdx = parseInt(confirmAnchorBtn.getAttribute('data-plan-confirm-anchor'), 10);
@@ -12595,11 +13239,40 @@
         }
         return;
       }
+      const ovBtn = e.target.closest('[data-plan-override]');
+      if (ovBtn) {
+        const action = ovBtn.getAttribute('data-plan-override');
+        const ex = ovBtn.getAttribute('data-plan-ex') || getCurrentSelectedExerciseName();
+        const dStr = ovBtn.getAttribute('data-plan-date') || (document.getElementById('workoutDate') ? document.getElementById('workoutDate').value : todayISO()) || todayISO();
+        if (action === 'normal') {
+          setPlanOverride(ex, dStr, { forceNormal: true });
+        } else if (action === 'deload-load') {
+          setPlanOverride(ex, dStr, { deload: 'load' });
+        } else if (action === 'deload-sets') {
+          setPlanOverride(ex, dStr, { deload: 'sets' });
+        } else if (action === 'deload-dismiss') {
+          setPlanOverride(ex, dStr, { deload: 'dismissed' });
+        } else if (action === 'clear') {
+          setPlanOverride(ex, dStr, null);
+        }
+        const applyAttr = ovBtn.getAttribute('data-plan-apply');
+        if (applyAttr && action !== 'deload-dismiss' && action !== 'clear') {
+          const [l, r] = applyAttr.split('|');
+          applyPlanToSetup(parseFloat(l), parseInt(r, 10));
+        } else {
+          renderDailyPlanCard();
+        }
+        if (!document.getElementById('tabAnalysis').classList.contains('hidden')) renderAnalysisTab();
+        return;
+      }
       const b = e.target.closest('[data-plan-apply]');
       if (!b) return;
       const [l, r] = b.getAttribute('data-plan-apply').split('|');
       applyPlanToSetup(parseFloat(l), parseInt(r, 10));
-    });
+    }
+    document.getElementById('dailyPlanCard').addEventListener('click', handleDailyPlanClick);
+    const anaPlanCardEl = document.getElementById('anaPlanCard');
+    if (anaPlanCardEl) anaPlanCardEl.addEventListener('click', handleDailyPlanClick);
     function setTrainingMode(mode) {
       if (setActive && mode !== vbtSettings.mode) {
         // keep the running set but apply the new mode from now on
