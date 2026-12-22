@@ -6235,6 +6235,75 @@ test('44. Progressiomalli v3 (kokeellinen): oletuksena pois, säännöt, rooli- 
   }
 });
 
+test('45. v3 jaksosuunnittelijassa: oma kevennysviikko, jatko kevennystä edeltäneestä kuormasta, 12 vk Kerääminen & vaiheiden säilyminen', async () => {
+  const { api, els } = loadApp();
+  api.vbtSettings.goal = 'baseStrength';
+  api.vbtSettings.mode = 'guided';
+  api.vbtSettings.progressionModel = 'v3';
+  const SQ = 'Jalkakyykky', T = 162;
+  const v0 = (w) => {
+    const t = api.LIFT_ANALYSIS.squat.lv, p = w / T * 100;
+    let i = 0;
+    while (i < t.length - 2 && p > t[i + 1][0]) i++;
+    return t[i][1] + (p - t[i][0]) * (t[i + 1][1] - t[i][1]) / (t[i + 1][0] - t[i][0]);
+  };
+  const sq = (w, n, cost = 0.03, cycle) => ({ exercise: SQ, weightKg: w, targetReps: n, ...(cycle ? { cycle } : {}),
+    reps: Array.from({ length: n }, (_, i) => makeRep(+(v0(w) - cost * i).toFixed(3), 66, { low: 0.4 })) });
+  const day = (date, main, cycle) => ({ date, sets: [sq(100, 3, 0.005, cycle), sq(120, 3, 0.01, cycle), ...main] });
+  const x = (n, w, r, cycle) => Array.from({ length: n }, () => sq(w, r, 0.03, cycle));
+  const plan = (ws, date, cycle) => {
+    api.workouts = JSON.parse(JSON.stringify(ws));
+    els.get('workoutDate').value = date;
+    api.vbtSettings.cycle = cycle ? { active: true, inserts: [], ...cycle } : null;
+    api.invalidateVbtCaches();
+    return api.computeDailyPlan(SQ, date);
+  };
+  // 4 vk Kerääminen alkaa ma 7.12. → kevennysviikko 28.12.
+  const cyc = { startDate: '2026-12-07', blocks: [{ phase: 'accum', weeks: 4 }, { phase: 'trans', weeks: 4 }] };
+  const train = [day('2026-12-07', x(4, 122.5, 5)), day('2026-12-14', x(4, 125, 5)), day('2026-12-21', x(4, 127.5, 5))];
+
+  // --- 45a. Kevennysviikko on v3:n oma ja oikeasti kevyempi ---
+  const dl = plan([...train, day('2026-12-28', [])], '2026-12-28', cyc);
+  assert.equal(dl.model, 'v3');
+  assert.deepEqual([dl.v3.mainLoad, dl.v3.repList, dl.v3.topLoad, dl.v3.backLoad], [115, [5, 5, 5], null, null]);
+  assert.equal(dl.cutoff, 20);
+  const done = plan([...train, day('2026-12-28', x(3, 115, 5))], '2026-12-28', cyc);
+  assert.equal(done.v3.nextStep, null);
+  for (const pl of [dl, done]) for (const fullDetails of [true, false]) {
+    const html = api.buildDailyPlanHTML(pl, { withButtons: true, fullDetails, dateStr: '2026-12-28' });
+    assert.ok(html.includes('Kevennysviikko') && !html.includes('Kevennyssarja'));
+    assert.ok(!/undefined|NaN|null/.test(html), html.match(/.{40}(undefined|NaN|null).{20}/)?.[0]);
+  }
+
+  // --- 45b. Käsin lisätty kevennysviikko: seuraava treeni jatkaa sitä edeltäneestä kuormasta ---
+  const long = { startDate: '2026-12-07', blocks: [{ phase: 'accum', weeks: 12 }], inserts: ['2026-12-28'] };
+  assert.equal(plan([...train, day('2026-12-28', [])], '2026-12-28', long).v3.why, 'deload');
+  const next = plan([...train, day('2026-12-28', x(3, 115, 5)), day('2027-01-04', [])], '2027-01-04', long);
+  assert.equal(next.v3.last.load, 127.5);
+  assert.ok(next.v3.mainLoad >= 127.5, `Jatko ei saa pudota, sai ${next.v3.mainLoad}`);
+
+  // --- 45c. Sarjoihin tallennettu jaksotieto riittää, vaikka jakso on lopetettu ---
+  const tag = { phase: 'accum', week: 4, wave: 'deload' };
+  const stopped = plan([...train, day('2026-12-28', x(3, 115, 5, tag), tag), day('2027-01-04', [])], '2027-01-04', null);
+  assert.equal(stopped.v3.last.load, 127.5);
+
+  // --- 45d. Muuntaminen kuuluu v2.1:lle ---
+  assert.notEqual((plan([...train, day('2027-01-04', [])], '2027-01-04', cyc) || {}).model, 'v3');
+
+  // --- 45e. Viitesarja, jonka paino on sama kuin −5 % pudotetuissa pääsarjoissa, ei ole pääsarja ---
+  const drop = { date: '2026-12-21', sets: [sq(100, 3, 0.005), sq(120, 3, 0.01), sq(127.5, 6, 0.05), sq(120, 6), sq(120, 5), sq(120, 5)] };
+  const afterDrop = plan([train[0], train[1], drop, day('2026-12-28', [])], '2026-12-28', null);
+  assert.equal(afterDrop.v3.last.load, 127.5);
+
+  // --- 45f. Asetuksissa 12 vk ja kaikki vaiheet, vaikka jonkin pituus oli 0 ---
+  api.vbtSettings.cycle = { active: false, startDate: '2026-12-07', blocks: [{ phase: 'accum', weeks: 12 }, { phase: 'real', weeks: 2 }], inserts: [] };
+  api.renderCycleCard();
+  const form = els.get('anaCycleCard').innerHTML;
+  assert.ok(/max="12"[^>]*data-cyc-phase="accum" value="12"/.test(form));
+  assert.ok(/data-cyc-phase="trans" value="0"/.test(form), 'Muuntamisen rivi ei saa kadota');
+  api.vbtSettings.cycle = null;
+});
+
 let failed = 0;
 for (const { name, fn } of tests) {
   try {

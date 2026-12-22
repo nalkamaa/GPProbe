@@ -92,7 +92,7 @@ Työsarjat eivät muuta päivän e1RM:ää, joten suositus pysyy vakaana harjoit
 
 ### Progressiomalli v3 (kokeellinen, oletuksena pois)
 
-Valitaan kohdasta Analyysi → ⚙ → **Progressiomalli**. Ohjaa kyykkyä ja maastavetoa, kun tavoite on perusvoima. Muut liikkeet, muut tavoitteet, kevennystreenit ja jakson kevennysviikot käyttävät v2.1:tä.
+Valitaan kohdasta Analyysi → ⚙ → **Progressiomalli**. Ohjaa kyykkyä ja maastavetoa, kun tavoite on perusvoima. Muut liikkeet, muut tavoitteet ja yksittäiset kevennystreenit käyttävät v2.1:tä.
 
 Treenin runko: ankkuri → raskas ykkönen (87,5 %, hyvänä päivänä 90 %) → pääsarjat (kyykky 4 × 5–6, maastaveto 3 × 4–5) → kevennyssarja 65 %.
 
@@ -104,6 +104,7 @@ Treenin runko: ankkuri → raskas ykkönen (87,5 %, hyvänä päivänä 90 %) �
 | Toistoikkuna täynnä | Lisää kuormaa, toistot ikkunan alarajalle |
 
 - Hyvä päivä (≥ +3 % omasta trendistä): kyykky +5 kg, maastaveto +7,5 kg. Huono päivä (≤ −4 %): −7 % ja yksi sarja pois, ei vaikuta seuraavaan treeniin. Tauko ≥ 14 pv: sama kuorma, yksi sarja vähemmän.
+- **Jaksosuunnittelija**: v3 ohjaa Keräämistä (enintään 12 vk), Muuntaminen ja Realisointi ovat v2.1:n. Viikkoaalto ei vaikuta v3:een. Kevennysviikolla kuorma on −10 % ja sarjoja yksi vähemmän (ei ykköstä eikä kevennyssarjaa, VL-raja 20 / 25 %), ja seuraava treeni jatkaa kevennystä edeltäneestä kuormasta.
 - Pääsarjojen kuorma pidetään välillä 75 % voimatrendistä – 82,5 % päivän e1RM:stä.
 - Päivän e1RM lasketaan suoraan nopeudesta ilman vetoa vanhaan sarjamaksimiin. VL-raja on kyykyssä 30 % ja maastavedossa 35 %.
 - Säännöt ovat `index.html`:n `<v3-rules>`-lohkossa, josta myös simulaattori lukee ne. Tarkat raja-arvot ovat kokeellisia.

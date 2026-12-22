@@ -7599,7 +7599,7 @@
       const dateStr = opts && opts.dateStr ? opts.dateStr : null;
       const waveDelta = cutoffWaveDelta(dateStr);
       const sessionDeload = !!(opts && opts.deload) || (dateStr ? !!isSessionDeloadActive(exerciseName, dateStr) : false);
-      if (isV3Active(exerciseName) && !sessionDeload && !(waveDelta < 0)) return V3_RULES[k].vl;
+      if (isV3Active(exerciseName) && !sessionDeload) return waveDelta < 0 ? V3_RULES[k].deloadVl : V3_RULES[k].vl;
       if (g.key === 'baseStrength' && (k === 'squat' || k === 'bench') && Number.isFinite(pct1RM)) {
         const z = getBaseStrengthZone(k, pct1RM);
         if (sessionDeload) return Math.min(15, z.cutoff);
@@ -10111,14 +10111,12 @@
       const cacheKey = `${exercise}|${dateStr || ''}`;
       if (caches.dailyPlan.has(cacheKey)) return caches.dailyPlan.get(cacheKey);
       let res = _computeDailyPlanImpl(exercise, dateStr, cfg);
-      // v3 vain työsarjavaiheessa; kevennystreenit ja jakson kevennysviikot jäävät v2.1:n hoidettaviksi
+      // v3 vain työsarjavaiheessa; yksittäiset kevennystreenit jäävät v2.1:n hoidettaviksi
       if (res && isV3Active(exercise) && !res.isSessionDeload) {
-        const cst = getCycleState(dateStr);
-        const lightWeek = cst && !cst.finished && !cst.notStarted && ['deload', 'taper', 'test'].includes(cst.wave);
         const roles = v3SessionRoles(exercise, dateStr);
         // v3 pitää suunnitelman voimassa, vaikka v2.1 kadottaisi viitesarjan kesken treenin
         const ready = roles.anchors.length > 0 && (res.stage === 'plan' || roles.after.length > 0);
-        if (!lightWeek && ready) res = computeV3Plan(exercise, dateStr, cfg, res);
+        if (ready) res = computeV3Plan(exercise, dateStr, cfg, res);
       }
       caches.dailyPlan.set(cacheKey, res);
       return res;
@@ -10132,8 +10130,8 @@
     // joten simulaatio ja sovellus käyttävät aina samaa koodia.
     // <v3-rules>
     const V3_RULES = {
-      squat:    { sets: 4, lo: 5, hi: 6, step: 2.5, good: 5,   add: 2, back: 8, min: 0.75, max: 0.825, vl: 30, redVl: 35 },
-      deadlift: { sets: 3, lo: 4, hi: 5, step: 5,   good: 7.5, add: 1, back: 6, min: 0.75, max: 0.825, vl: 35, redVl: 40 }
+      squat:    { sets: 4, lo: 5, hi: 6, step: 2.5, good: 5,   add: 2, back: 8, min: 0.75, max: 0.825, vl: 30, redVl: 35, deloadVl: 20 },
+      deadlift: { sets: 3, lo: 4, hi: 5, step: 5,   good: 7.5, add: 1, back: 6, min: 0.75, max: 0.825, vl: 35, redVl: 40, deloadVl: 25 }
     };
     // Päivän voima (e) verrattuna omaan nousevaan trendiin → hyvä / normaali / huono päivä
     function v3TrendStep(st, e) {
@@ -10177,6 +10175,11 @@
       const base = Math.floor(R / sets), extra = R - base * sets;
       return { load: w, sets, capped, repList: Array.from({ length: sets }, (_, i) => base + (i < extra ? 1 : 0)) };
     }
+    // Kevennysviikko: −10 % kuormaa ja yksi sarja pois, toistot ikkunan alarajalla, ei ykköstä eikä kevennyssarjaa
+    function v3DeloadPrescription({ load, cfg, maxLoad }) {
+      const w = Math.min(maxLoad, Math.round(load * 0.9 / 2.5) * 2.5);
+      return { load: w, sets: cfg.sets - 1, capped: false, repList: Array(cfg.sets - 1).fill(cfg.lo) };
+    }
     // </v3-rules>
     const V3_REST_GAP_DAYS = 14; // ≥ 14 pv liikkeen edellisestä treenistä = paluu tauolta (viikkorytmissä yksi väliin jäänyt viikko)
 
@@ -10194,6 +10197,17 @@
         if (n >= 1 && n <= 8 && (!best || set.weightKg >= best * 0.78)) best = Math.max(best, calcRef1RM(set.weightKg, n) || 0);
       });
       return best || null;
+    }
+
+    // Kuuluiko mennyt treeni jakson kevennys-, piikkaus- tai testiviikkoon? Sarjaan tallennettu tieto ratkaisee, jotta
+    // jakson siirtäminen tai lopettaminen ei muuta historiaa; käsin lisätty kevennysviikko tunnistetaan päivämäärästä.
+    function isLightCycleDay(exercise, dateStr) {
+      const light = (w) => ['deload', 'taper', 'test'].includes(w);
+      const cst = getCycleState(dateStr);
+      if (cst && cst.inserted) return true;
+      const tagged = setsForExercise(exercise, (d) => d === dateStr).filter(({ set }) => set.cycle && set.cycle.wave);
+      if (tagged.length) return tagged.some(({ set }) => light(set.cycle.wave));
+      return !!(cst && !cst.finished && !cst.notStarted && light(cst.wave));
     }
 
     // Yhden treenipäivän roolit: ankkurit → raskas ykkönen → pääsarjat → kevennyssarja
@@ -10245,22 +10259,25 @@
     // Menneen treenin pääsarjat: eniten toistoja kerännyt kuorma (+ saman treenin −5 % pudotukset)
     function v3MainOf(roles, C, exercise) {
       const e = v3AnchorBefore(exercise, roles.date);
-      const cand = roles.list.filter((x) => x.reps >= 3 && (e ? x.set.weightKg >= e * 0.68 : !x.a.isWarmup));
+      const isCand = (x) => x.reps >= 3 && (e ? x.set.weightKg >= e * 0.68 : !x.a.isWarmup);
+      // Viitesarja ei ole pääsarja, vaikka paino olisi sama kuin kevennetyissä pääsarjoissa
+      const pool = roles.after.some(isCand) ? roles.after : roles.list;
+      const cand = pool.filter(isCand);
       if (!cand.length) return null;
       const byLoad = new Map();
       cand.forEach((x) => byLoad.set(x.set.weightKg, (byLoad.get(x.set.weightKg) || 0) + x.reps));
       const mode = [...byLoad.entries()].sort((x, y) => y[1] - x[1] || y[0] - x[0])[0][0];
       const maxReps = Math.max(...cand.filter((x) => x.set.weightKg === mode).map((x) => x.reps));
-      const start = roles.list.findIndex((x) => x.set.weightKg === mode ? x.reps >= 3
+      const start = pool.findIndex((x) => x.set.weightKg === mode ? x.reps >= 3
         : (x.set.weightKg > mode && x.set.weightKg <= mode * 1.08 && x.reps >= Math.max(4, maxReps - 1)));
-      const block = roles.list.slice(start).filter((x) => x.reps >= 2 && x.set.weightKg >= mode * 0.9 && x.set.weightKg <= mode * 1.08);
+      const block = pool.slice(start).filter((x) => x.reps >= 2 && x.set.weightKg >= mode * 0.9 && x.set.weightKg <= mode * 1.08);
       const rirs = block.map((x) => x.a.rirEnd).filter((r) => r !== null);
       const mean = block.reduce((s, x) => s + x.reps, 0) / block.length;
       // 1RM-arvio tehdyistä toistoista + varastoon jääneistä (kalibrointia varten)
       const ev = block.filter((x) => x.a.rirEnd !== null && x.reps >= 3).map((x) => calcRef1RM(x.set.weightKg, Math.min(10, x.reps + Math.min(5, x.a.rirEnd))));
       return {
         evidence: ev.length ? vbtMedian(ev) : null,
-        date: roles.date, load: roles.list[start].set.weightKg, sets: block.length,
+        date: roles.date, load: pool[start].set.weightKg, sets: block.length,
         reps: Math.max(C.sets * C.lo, Math.min(C.sets * C.hi, Math.round(mean * C.sets))),
         maxReps: Math.max(...block.map((x) => x.reps)),
         repsTxt: block.map((x) => x.reps).join(','),
@@ -10299,11 +10316,13 @@
       });
       const step = v3TrendStep(st, e1RM);
       const forcedNormal = !!getPlanOverride(exercise, dateStr).forceNormal && step.day === 'bad';
-      const day = forcedNormal ? 'normal' : step.day;
+      const cstNow = getCycleState(dateStr);
+      const deloadWeek = !!(cstNow && !cstNow.finished && !cstNow.notStarted && cstNow.wave === 'deload');
+      const day = (forcedNormal || deloadWeek) ? 'normal' : step.day; // kevennysviikko on jo kevyt: ei toista kevennystä huonosta päivästä
       const e = forcedNormal ? step.st.lvl : e1RM; // valittu normaali päivä → kuormat voimatrendistä, ei päivän matalasta arviosta
 
-      // --- vertailutreeni: viimeisin, joka ei ollut huono päivä eikä kevennystreeni ---
-      const withMain = prior.filter((p) => p.main && !isSessionDeloadActive(exercise, p.date));
+      // --- vertailutreeni: viimeisin, joka ei ollut huono päivä, kevennystreeni eikä kevennysviikko ---
+      const withMain = prior.filter((p) => p.main && !isSessionDeloadActive(exercise, p.date) && !isLightCycleDay(exercise, p.date));
       const last = [...withMain].reverse().find((p) => p.day !== 'bad') || withMain[withMain.length - 1] || null;
       const lastDate = priorDates.length ? priorDates[priorDates.length - 1] : null;
       const gapDays = lastDate ? Math.round((new Date(dateStr + 'T12:00:00') - new Date(lastDate + 'T12:00:00')) / 864e5) : null;
@@ -10314,14 +10333,16 @@
       // Sama paino pidemmillä sarjoilla olisi raskaampi treeni: jos kaikki sarjat jäivät toistoikkunan alle, kuorma lasketaan uudelleen
       const tooShort = !!last && last.main.maxReps < C.lo;
       const startLoad = plateRound((day === 'bad' ? step.st.lvl : e) * 0.76); // huonon päivän −7 % tulee erikseen
-      const dec = last && !tooShort
+      const dec = deloadWeek
+        ? { why: 'deload', floored: false, load: last && !tooShort ? last.main.load : (last ? Math.min(last.main.load, startLoad) : startLoad) }
+        : last && !tooShort
         ? decideNextV3({ day, afterRest, lastRir: last.main.rir, load: last.main.load, reps: last.main.reps, cfg: C, minLoad })
         : decideNextV3({ day, afterRest, lastRir: null, load: last ? Math.min(last.main.load, startLoad) : startLoad, reps: C.sets * C.lo, cfg: C, minLoad });
-      const rx = v3SessionPrescription({ dec, day, afterRest, cfg: C, maxLoad });
+      const rx = deloadWeek ? v3DeloadPrescription({ load: dec.load, cfg: C, maxLoad }) : v3SessionPrescription({ dec, day, afterRest, cfg: C, maxLoad });
 
       const recentMain = withMain.filter((p) => p.date >= addDaysIso(dateStr, -35)).length;
-      const topLoad = (recentMain >= 2 && day !== 'bad' && !afterRest) ? plateRound(e * (day === 'good' ? 0.9 : 0.875)) : null;
-      const backLoad = plateRound(e * 0.65);
+      const topLoad = (recentMain >= 2 && day !== 'bad' && !afterRest && !deloadWeek) ? plateRound(e * (day === 'good' ? 0.9 : 0.875)) : null;
+      const backLoad = deloadWeek ? null : plateRound(e * 0.65);
 
       // --- tehty tänään ---
       const main = [], tops = [], backs = [];
@@ -10342,16 +10363,16 @@
         load = Math.min(from - 2.5, plateRound(from * 0.95));
         adjust = {
           type: 'down', load, reps: rx.repList[doneSets],
-          text: `${doneSets}. pääsarja ${lastW.a.rirEnd <= 0 ? 'ei jättänyt toistoja varastoon' : 'jätti vain noin 1 toiston varastoon'} → loput sarjat <strong>${String(load).replace('.', ',')} kg</strong> (−5 %). Ensi kerralla toistetaan sama kuorma.`
+          text: `${doneSets}. pääsarja ${lastW.a.rirEnd <= 0 ? 'ei jättänyt toistoja varastoon' : 'jätti vain noin 1 toiston varastoon'} → loput sarjat <strong>${String(load).replace('.', ',')} kg</strong> (−5 %).${day === 'bad' || deloadWeek ? '' : ' Ensi kerralla toistetaan sama kuorma.'}`
         };
       }
       const nextReps = remainingSets > 0 ? rx.repList[doneSets] : rx.repList[rx.repList.length - 1];
       const nextStep = (topLoad && !tops.length && !doneSets) ? { role: 'top', load: topLoad, reps: 1 }
         : remainingSets > 0 ? { role: 'main', load, reps: nextReps }
-          : !backs.length ? { role: 'back', load: backLoad, reps: C.back } : null;
+          : (backLoad && !backs.length) ? { role: 'back', load: backLoad, reps: C.back } : null;
 
       const ton = (arr) => arr.reduce((s, x) => s + x.set.weightKg * x.reps, 0);
-      const plannedTon = (topLoad || 0) + rx.load * rx.repList.reduce((s, r) => s + r, 0) + backLoad * C.back;
+      const plannedTon = (topLoad || 0) + rx.load * rx.repList.reduce((s, r) => s + r, 0) + (backLoad || 0) * C.back;
       const doneTon = ton(tops) + ton(main) + ton(backs);
 
       // --- perustelut ---
@@ -10359,12 +10380,14 @@
       const rd = step.rd;
       const rdTxt = rd === null ? '' : `${rd >= 0 ? '+' : ''}${rd.toFixed(1).replace('.', ',')} % omasta trendistä`;
       const kg = (n) => `${String(n).replace('.', ',')} kg`;
-      if (forcedNormal) notes.push(`Päivän voima ${rdTxt}, mutta valitsit normaalin päivän.`);
+      if (deloadWeek) notes.push(`Kevennysviikko${rdTxt ? `: voima ${rdTxt}` : ''}. Seuraava treeni jatkaa kevennystä edeltäneestä kuormasta.`);
+      else if (forcedNormal) notes.push(`Päivän voima ${rdTxt}, mutta valitsit normaalin päivän.`);
       else if (day === 'good') notes.push(`Hyvä päivä: voima ${rdTxt} (raja +3 %).`);
       else if (day === 'bad') notes.push(`Huono päivä: voima ${rdTxt} (raja −4 %). Kevennys ei vaikuta seuraavaan treeniin.`);
       else notes.push(rd === null ? 'Normaali päivä: vertailutrendiä ei vielä ole.' : `Normaali päivä: voima ${rdTxt}.`);
       if (last) notes.push(`Vertailutreeni ${fmtDateFi(last.date)}: ${last.main.repsTxt} toistoa @ ${kg(last.main.load)}, raskain sarja jätti ${last.main.rir === null ? 'tuntemattoman määrän toistoja' : `~${last.main.rir} toistoa`} varastoon.`);
       const whyTxt = {
+        deload: `−10 % kuormaa ja yksi sarja pois (${rx.sets} × ${C.lo}), ei raskasta ykköstä eikä kevennyssarjaa.`,
         start: tooShort ? `Edelliset sarjat olivat alle ${C.lo} toistoa. Sama paino ${C.lo} toistolla olisi raskaampi → kuorma noin 76 % päivän e1RM:stä.` : last ? 'Varastoon jääneitä toistoja ei saatu mitattua → sama kuorma ja toistot.' : 'Ei aiempia pääsarjoja → aloitus noin 76 %:sta päivän e1RM:stä.',
         return: `Edellisestä treenistä ${gapDays} pv → paluu samalla kuormalla ja yhtä sarjaa vähemmällä.`,
         bad: '−7 % kuormaa ja yksi sarja pois, ei raskasta ykköstä.',
@@ -10377,7 +10400,7 @@
       };
       notes.push(whyTxt[dec.why]);
       if (day === 'bad' && dec.why !== 'bad') notes.push(whyTxt.bad);
-      if (afterRest && dec.why !== 'return') notes.push(`Edellisestä treenistä ${gapDays} pv → yksi sarja vähemmän.`);
+      if (afterRest && dec.why !== 'return' && !deloadWeek) notes.push(`Edellisestä treenistä ${gapDays} pv → yksi sarja vähemmän.`);
       if (dec.floored) notes.push(`Kuorma nostettu alarajaan ${kg(minLoad)} (75 % voimatrendistä).`);
       if (rx.capped) notes.push(`Kuorma rajattu ylärajaan ${kg(maxLoad)} (82,5 % päivän e1RM:stä).`);
 
@@ -10400,7 +10423,7 @@
         badDayDone: false, badDayConfirmNormal: null, ignoredShortSetNotice: null, ignoredShortSetsCount: 0,
         v3: {
           why: dec.why, repList: rx.repList, mainLoad: rx.load, mainSets: rx.sets, topLoad, backLoad, backReps: C.back,
-          topDone: tops.length, backDone: backs.length, nextStep, afterRest, gapDays, forcedNormal, last: last ? last.main : null,
+          topDone: tops.length, backDone: backs.length, nextStep, afterRest, gapDays, deloadWeek, forcedNormal, last: last ? last.main : null,
           trend: step.st.lvl, scale, plannedTon, doneTon, v21, minLoad, maxLoad
         }
       });
@@ -10411,7 +10434,7 @@
       const kg = (n) => String(n).replace('.', ',');
       const roleLbl = { top: 'Raskas ykkönen', main: `Pääsarja ${plan.doneSets + 1}/${plan.sets}`, back: 'Kevennyssarja' };
       const rd = plan.readiness;
-      const dayLbl = { good: 'Hyvä päivä', normal: 'Normaali päivä', bad: 'Huono päivä' }[plan.dayState];
+      const dayLbl = v.deloadWeek ? 'Kevennysviikko' : { good: 'Hyvä päivä', normal: 'Normaali päivä', bad: 'Huono päivä' }[plan.dayState];
       const dayCls = plan.dayState === 'good' ? 'green' : (plan.dayState === 'bad' ? 'red' : '');
       const n = v.nextStep;
       const btn = opts.withButtons && n
@@ -10427,7 +10450,7 @@
       const steps = `<div style="margin:2px 0 6px;">
         ${v.topLoad ? line('top', v.topDone > 0, 'Raskas ykkönen', `1 × 1 @ ${kg(v.topLoad)} kg`) : ''}
         ${line('main', plan.remainingSets === 0, `Pääsarjat ${plan.doneSets}/${plan.sets}`, v3RepsTxt(v.repList, kg(v.mainLoad)))}
-        ${line('back', v.backDone > 0, 'Kevennyssarja', `1 × ${v.backReps} @ ${kg(v.backLoad)} kg`)}
+        ${!v.backLoad ? '' : line('back', v.backDone > 0, 'Kevennyssarja', `1 × ${v.backReps} @ ${kg(v.backLoad)} kg`)}
       </div>`;
       const frac = Math.min(1, v.doneTon / Math.max(1, v.plannedTon));
       const tonHtml = `<div class="progress-bar" style="margin:6px 0 4px;"><div class="progress-fill ${n ? '' : 'done'}" style="width:${Math.round((n ? Math.min(0.98, frac) : 1) * 100)}%"></div></div>
@@ -12008,18 +12031,24 @@
       const dateStr = getContextDate(); // jakso näytetään aina treenipäivän (Treeni-välilehden päivä) mukaan
       const c = getCycle();
       if (!c) {
-        const blocks = (isValidCycle(vbtSettings.cycle) && vbtSettings.cycle.blocks) || DEFAULT_CYCLE_BLOCKS;
+        // näytä aina kaikki vaiheet: 0 viikkoa saanut vaihe puuttuu tallennetusta jaksosta
+        const saved = isValidCycle(vbtSettings.cycle) ? vbtSettings.cycle.blocks : null;
+        const blocks = saved
+          ? DEFAULT_CYCLE_BLOCKS.map((b) => ({ phase: b.phase, weeks: saved.filter((x) => x.phase === b.phase).reduce((t, x) => t + Number(x.weeks), 0) }))
+          : DEFAULT_CYCLE_BLOCKS;
+        const maxWeeks = (phase) => (phase === 'accum' ? 12 : 8);
         el.innerHTML = `
           <strong style="font-size:14px;">📅 Jaksosuunnittelija</strong>
           <p class="vbt-verdict">Blokkiperiodisaatio: <strong>Kerääminen</strong> (perusvoima 70–80 %) → <strong>Muuntaminen</strong> (maksimivoima 80–90 %) → <strong>Realisointi</strong> (piikkaus 85–95 %) → <strong>Kevennys / testi</strong>. Jakso valitsee tavoitteen automaattisesti ja säätää Prilepin-volyymia viikoittain (alaraja → optimi → yläraja → kevennys).</p>
+          ${vbtSettings.progressionModel === 'v3' ? '<p class="vbt-verdict">Progressiomalli v3 ohjaa kyykkyä ja maastavetoa Keräämisen ajan. Se etenee edellisen treenin mukaan, ei viikkoaallon.</p>' : ''}
           <div class="setup-grid" style="margin-top:6px;">
             <div class="row"><label class="small" for="cycStart">Aloitusviikko</label><input type="date" id="cycStart" value="${mondayOf(todayISO())}"></div>
             ${blocks.map((b, i) => `<div class="row"><label class="small">${CYCLE_PHASES[b.phase].label}</label>
-              <div class="stepper"><input type="number" min="0" max="8" step="1" data-cyc-weeks="${i}" data-cyc-phase="${b.phase}" value="${b.weeks}"> <span style="font-size:12px; color:var(--muted);">vk</span></div></div>`).join('')}
+              <div class="stepper"><input type="number" min="0" max="${maxWeeks(b.phase)}" step="1" data-cyc-weeks="${i}" data-cyc-phase="${b.phase}" value="${b.weeks}"> <span style="font-size:12px; color:var(--muted);">vk</span></div></div>`).join('')}
             <button type="button" class="primary" id="cycStartBtn">▶ Aloita jakso</button>
           </div>`;
         el.querySelector('#cycStartBtn').addEventListener('click', () => {
-          const bl = [...el.querySelectorAll('[data-cyc-weeks]')].map((inp) => ({ phase: inp.getAttribute('data-cyc-phase'), weeks: Math.max(0, parseInt(inp.value, 10) || 0) })).filter((b) => b.weeks > 0);
+          const bl = [...el.querySelectorAll('[data-cyc-weeks]')].map((inp) => ({ phase: inp.getAttribute('data-cyc-phase'), weeks: Math.min(maxWeeks(inp.getAttribute('data-cyc-phase')), Math.max(0, parseInt(inp.value, 10) || 0)) })).filter((b) => b.weeks > 0);
           if (!bl.length) return;
           startCycle(el.querySelector('#cycStart').value || todayISO(), bl);
         });
@@ -12042,12 +12071,17 @@
         const mid = (g.pctRange[0] + g.pctRange[1]) / 2;
         const row = prilepinRow(mid);
         const volVal = isBaseCyc
-          ? ((st.wave === 'deload' || st.wave === 'taper') ? '2–3' : '4')
+          ? ((st.wave === 'deload' || st.wave === 'taper') ? '2–3' : (vbtSettings.progressionModel === 'v3' ? '3–4' : '4'))
           : `${waveVolume(row, st.wave)}`;
-        const volSub = isBaseCyc
+        const v3Cyc = isBaseCyc && vbtSettings.progressionModel === 'v3';
+        const volSub = v3Cyc
+          ? `työsarjaa (kyykky ${st.wave === 'deload' ? 3 : 4}, mave ${st.wave === 'deload' ? 2 : 3})`
+          : isBaseCyc
           ? 'työsarjaa (mave 3→5, RIR 2–4)'
           : `toistoa (Prilepin ${row.label})`;
-        const deloadDesc = isBaseCyc
+        const deloadDesc = v3Cyc
+          ? 'Kevennysviikko (v3): kyykky ja maastaveto −10 % kuormaa ja yksi sarja vähemmän. Seuraavalla viikolla jatketaan kevennystä edeltäneestä kuormasta.'
+          : isBaseCyc
           ? 'Kevennysviikko: 2–3 työsarjaa (mave 2 sarjaa), VL-raja 12–15 %.'
           : 'Kevennysviikko: volyymi ~60 % Prilepinin alarajasta, intensiteetti ennallaan, VL-raja −5 %-yks.';
         wavePlan = `<div class="vbt-kpi-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
