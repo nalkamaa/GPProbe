@@ -90,6 +90,10 @@ Kun päivän aikana on tehty **viitesarja (ankkurisarja)** ~65–82 % 1RM ennen 
 
 Työsarjat eivät muuta päivän e1RM:ää, joten suositus pysyy vakaana harjoituksen ajan. "Käytä"-painike täyttää kuorman ja toistot.
 
+### Tallennetun sarjan liikkeen vaihto
+
+Kalenteri → päivä → **✎ Liike** (tai Analyysi → Sarjat). Vaihdon voi tehdä yhdelle sarjalle tai kaikille päivän saman liikkeen sarjoille, ja sen voi heti kumota. Paino, toistot ja nopeudet eivät muutu, ja korjaus synkronoituu pilveen. Vanhan CSV:n tuonti ei palauta korjattua sarjaa väärälle liikkeelle.
+
 ### Progressiomalli v3 (kokeellinen, oletuksena pois)
 
 Valitaan kohdasta Analyysi → ⚙ → **Progressiomalli**. Ohjaa kyykkyä ja maastavetoa, kun tavoite on perusvoima. Muut liikkeet, muut tavoitteet ja yksittäiset kevennystreenit käyttävät v2.1:tä.

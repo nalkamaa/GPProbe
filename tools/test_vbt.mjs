@@ -357,7 +357,7 @@ function loadApp(opts = {}) {
       getPlanOverride, setPlanOverride, isSessionDeloadActive, handleDailyPlanClick,
       sessionProfile, recentProfile, e1rmTrend, weeklyVolume,
       extraRepHint, extraRepSetContext, isReferenceSetContext, liveExtraRepHint,
-      setRepCount, setRepCountOverride, setTouchAndGo, isLiveTouchAndGo, planRepsOf,
+      setRepCount, setRepCountOverride, setTouchAndGo, changeSetExercise, performUndo, isLiveTouchAndGo, planRepsOf,
       snapshotCurrentSetMeta, commitCurrentSetToWorkouts, renderContextAndSteppers,
       renderLiveSet, renderVbtSettingsCard, openSetAnalysisSheet,
       startSetOnPin, stopSetOnPin, disconnectPin, connectPin, onNotification, onDisconnected, openGattSession, rezeroPin, finishCalibrationAndActivate,
@@ -6302,6 +6302,69 @@ test('45. v3 jaksosuunnittelijassa: oma kevennysviikko, jatko kevennystä edelt�
   assert.ok(/max="12"[^>]*data-cyc-phase="accum" value="12"/.test(form));
   assert.ok(/data-cyc-phase="trans" value="0"/.test(form), 'Muuntamisen rivi ei saa kadota');
   api.vbtSettings.cycle = null;
+});
+
+test('46. Tallennetun sarjan ja päivän liikkeen vaihto: data säilyy, pilvisynkronointi, kumoaminen, CSV-uudelleentuonti & käyttöliittymä', async () => {
+  const { api, els } = loadApp();
+  const SQ = 'Jalkakyykky', DL = 'Maastaveto', BP = 'Penkkipunnerrus';
+  const D = '2026-12-03';
+  const mk = (ex, w, time, extra = {}) => ({ exercise: ex, weightKg: w, targetReps: 3, time, updatedAt: 1000, ...extra,
+    reps: [0.52, 0.50, 0.48].map((v) => makeRep(+(v - (w - 120) * 0.007).toFixed(3), 42, { low: 0.4 })) });
+  const reset = () => {
+    api.workouts = api.sanitizeWorkouts([{ date: D, sets: [mk(SQ, 120, '18:01:00', { isAnchor: true }), mk(SQ, 130, '18:05:00'), mk(BP, 80, '18:20:00'), mk(SQ, 140, '18:30:00')] }]);
+    api.invalidateVbtCaches();
+  };
+  const exs = () => [...api.workouts[0].sets].map((s) => s.exercise);
+
+  // --- 46a. Yksi sarja ja koko päivä; muu data ei muutu ---
+  reset();
+  const before = JSON.parse(JSON.stringify(api.workouts[0].sets));
+  assert.equal(api.changeSetExercise(D, 1, DL), 1);
+  assert.deepEqual(exs(), [SQ, DL, BP, SQ]);
+  reset();
+  assert.equal(api.changeSetExercise(D, [0, 1, 3], DL), 3);
+  assert.deepEqual(exs(), [DL, DL, BP, DL]);
+  api.workouts[0].sets.forEach((s, i) => {
+    assert.deepEqual([s.id, s.weightKg, s.time, JSON.stringify(s.reps)], [before[i].id, before[i].weightKg, before[i].time, JSON.stringify(before[i].reps)]);
+  });
+  assert.equal(api.workouts[0].sets[0].isAnchor, undefined);
+  assert.equal(api.workouts[0].sets[2].updatedAt, before[2].updatedAt, 'Koskematon sarja ei saa merkitä itseään muuttuneeksi');
+
+  // --- 46b. Pilvi: korjattu sarja voittaa vanhan ---
+  const merged = api.mergeWorkoutDay(D, api.workouts[0].sets, {}, before, {});
+  assert.deepEqual([...merged.sets].map((s) => s.exercise), [DL, DL, BP, DL]);
+  assert.equal(merged.sets.length, 4);
+
+  // --- 46c. Kumoaminen ---
+  api.performUndo();
+  assert.deepEqual(exs(), [SQ, SQ, BP, SQ]);
+
+  // --- 46d. Virheelliset arvot eivät muuta mitään; touch-and-go poistuu, kun liike ei ole maastaveto ---
+  assert.equal(api.changeSetExercise(D, 0, ''), 0);
+  assert.equal(api.changeSetExercise(D, 0, 'Olematon liike'), 0);
+  assert.equal(api.changeSetExercise(D, 99, DL), 0);
+  assert.equal(api.changeSetExercise(D, 0, SQ), 0);
+  api.changeSetExercise(D, 0, DL);
+  api.setTouchAndGo(D, 0, true);
+  api.changeSetExercise(D, 0, SQ);
+  assert.equal(api.workouts[0].sets[0].touchAndGo, undefined);
+
+  // --- 46e. Vanhan CSV:n uudelleentuonti ei palauta väärää liikettä ---
+  reset();
+  const csv = api.buildCSV();
+  api.workouts = [];
+  assert.equal(api.importWorkoutsFromCSV(csv).importedSets, 4);
+  api.changeSetExercise(D, [0, 1, 3], DL);
+  const again = api.importWorkoutsFromCSV(csv);
+  assert.equal(again.importedSets, 0);
+  assert.deepEqual(exs(), [DL, DL, BP, DL]);
+
+  // --- 46f. Käyttöliittymä ---
+  const html = api.buildSetAnalysisHTML(api.workouts[0].sets[0], { dateStr: D, workoutSetIdx: 0, allowSetDelete: true });
+  assert.ok(html.includes('Vaihda liike') && html.includes('Vaihda päivän kaikki 3 sarjaa'));
+  assert.ok(!html.includes('<option value="Maastaveto">'), 'Nykyistä liikettä ei tarjota');
+  const single = api.buildSetAnalysisHTML(api.workouts[0].sets[2], { dateStr: D, workoutSetIdx: 2, allowSetDelete: true });
+  assert.ok(!single.includes('data-change-ex-day'));
 });
 
 let failed = 0;

@@ -7054,9 +7054,14 @@
           workouts.push(w);
         }
         const existingIds = new Set(w.sets.map((x) => x.id));
+        // Sama sarja tunnistetaan myös ilman liikkeen nimeä: vanha CSV ei saa tuoda takaisin sarjaa, jonka liike on korjattu
+        const contentKey = (x) => (x.time && x.reps && x.reps[0])
+          ? [x.time, (Number(x.weightKg) || 0).toFixed(1), x.reps.length, (Number(x.reps[0].meanVelocity) || 0).toFixed(3), (Number(x.reps[0].rangeOfMotionCm) || 0).toFixed(1)].join('|')
+          : null;
+        const existingContent = new Set(w.sets.map(contentKey).filter(Boolean));
         let dayAdded = 0;
         for (const s of sanitizedDay.sets) {
-          if (existingIds.has(s.id)) {
+          if (existingIds.has(s.id) || existingContent.has(contentKey(s))) {
             skippedDuplicates++;
             continue;
           }
@@ -12346,6 +12351,58 @@
       return true;
     }
 
+    // Vaihtaa tallennetun sarjan (tai usean saman päivän sarjan) liikkeen. Mittausdata ei muutu; analyysit lasketaan uudelle liikkeelle.
+    function changeSetExercise(dateStr, setIdxs, newExercise) {
+      const w = workouts.find((x) => x.date === dateStr);
+      const name = findCanonicalExercise(newExercise);
+      if (!w || !w.sets || !name) return 0;
+      const targets = [...new Set(Array.isArray(setIdxs) ? setIdxs : [setIdxs])]
+        .map((i) => w.sets[i]).filter((s) => s && s.exercise !== name);
+      if (!targets.length) return 0;
+      const snap = captureUndoSnapshot('Liike vaihdettu', dateStr);
+      const nowTs = Date.now();
+      targets.forEach((s) => {
+        s.exercise = name;
+        if (getLiftKey(name) !== 'deadlift') delete s.touchAndGo; // vain maastavedon asetus
+        delete s.isAnchor; // vahvistettiin toisen liikkeen ankkuriksi
+        s.updatedAt = Math.max(nowTs, (Number(s.updatedAt) || 0) + 1); // uudempi voittaa pilvisynkronoinnissa
+        if (s === lastSavedSetRef && activeSetMeta && !setActive) {
+          activeSetMeta.exercise = name;
+          activeSetMeta.touchAndGo = !!s.touchAndGo;
+        }
+      });
+      bumpWorkoutsVersion();
+      persistWorkoutsChange([dateStr]);
+      // Analyysi seuraa treeniä uuteen liikkeeseen, jos vanhaan ei jäänyt sarjoja tälle päivälle
+      if (anaDate === dateStr && anaExercise !== name && !w.sets.some((s) => s.exercise === anaExercise)) anaExercise = name;
+      showUndoToast(targets.length === 1 ? `Liike vaihdettu: ${name}` : `${targets.length} sarjaa vaihdettu: ${name}`, snap);
+      renderLiveSet();
+      renderCalendar();
+      renderHistoryList();
+      if (!document.getElementById('tabAnalysis').classList.contains('hidden')) renderAnalysisTab();
+      refreshOpenSetAnalysisSheet();
+      return targets.length;
+    }
+
+    function buildChangeExerciseHTML(s, dateStr, setIdx) {
+      const w = workouts.find((x) => x.date === dateStr);
+      if (!w || !w.sets || !w.sets[setIdx]) return '';
+      const nSame = w.sets.filter((x) => x.exercise === s.exercise).length;
+      const btn = 'padding:8px 10px; font-size:12px; min-height:40px; flex:1;';
+      return `<div data-change-ex-box="1" style="display:flex; flex-direction:column; gap:6px;">
+          <label style="font-size:12px; font-weight:700;">Vaihda liike
+            <select data-change-ex="1" style="width:100%; margin-top:4px;">
+              <option value="">Valitse oikea liike…</option>
+              ${exercises.filter((e) => e !== s.exercise).map((e) => `<option value="${escHtml(e)}">${escHtml(e)}</option>`).join('')}
+            </select></label>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button type="button" data-change-ex-one="1" disabled style="${btn}">Vaihda tämä sarja</button>
+            ${nSame > 1 ? `<button type="button" data-change-ex-day="1" disabled style="${btn}">Vaihda päivän kaikki ${nSame} sarjaa</button>` : ''}
+          </div>
+          <span style="font-size:11px; color:var(--muted);">${nSame > 1 ? `Kaikki = päivän sarjat, joissa liike on ${escHtml(s.exercise)}. ` : ''}Paino, toistot ja nopeudet eivät muutu.</span>
+        </div>`;
+    }
+
     function setTouchAndGo(dateStr, setIdx, enabled) {
       const w = workouts.find((x) => x.date === dateStr);
       if (!w || !w.sets || !w.sets[setIdx]) return false;
@@ -12478,6 +12535,8 @@
             <span style="font-size:11px; color:var(--muted); flex-basis:100%;">${Number(s.repCountOverride) > 0 ? `Käsin korjattu: ${Math.round(s.repCountOverride)} toistoa (tallennettu ${count}). ` : ''}Käytetään volyymiin ja toistosummiin; nopeustilastot lasketaan vain kelvollisista toistoista.</span>
           </div>`
         : '';
+      const changeExHtml = (opts.allowSetDelete && opts.dateStr && Number.isInteger(opts.workoutSetIdx))
+        ? buildChangeExerciseHTML(s, opts.dateStr, opts.workoutSetIdx) : '';
       const delSetHtml = opts.allowSetDelete
         ? `<button type="button" class="danger" data-del-this-set="1" style="width:100%; min-height:44px; margin-top:4px;">🗑 Poista tämä sarja</button>`
         : '';
@@ -12517,6 +12576,7 @@
           </div>
           ${tngToggleHtml}
           ${fixCountHtml}
+          ${changeExHtml}
           ${delSetHtml}
         </div>
       `;
@@ -12549,6 +12609,22 @@
       const fixClr = containerEl.querySelector('[data-fix-repcount-clear]');
       if (fixClr) {
         fixClr.addEventListener('click', (e) => { e.stopPropagation(); setRepCountOverride(dateStr, workoutSetIdx, null); });
+      }
+      const exSel = containerEl.querySelector('[data-change-ex]');
+      if (exSel) {
+        const oneBtn = containerEl.querySelector('[data-change-ex-one]');
+        const dayBtn = containerEl.querySelector('[data-change-ex-day]');
+        exSel.addEventListener('change', (e) => {
+          e.stopPropagation();
+          [oneBtn, dayBtn].forEach((b) => { if (b) b.disabled = !exSel.value; });
+        });
+        if (oneBtn) oneBtn.addEventListener('click', (e) => { e.stopPropagation(); changeSetExercise(dateStr, workoutSetIdx, exSel.value); });
+        if (dayBtn) dayBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const w = workouts.find((x) => x.date === dateStr);
+          const cur = w && w.sets[workoutSetIdx] ? w.sets[workoutSetIdx].exercise : null;
+          if (cur) changeSetExercise(dateStr, w.sets.map((x, i) => (x.exercise === cur ? i : -1)).filter((i) => i >= 0), exSel.value);
+        });
       }
       const delSetBtn = containerEl.querySelector('[data-del-this-set]');
       if (delSetBtn) {
@@ -13228,6 +13304,7 @@
                 <strong>#${sIdx + 1}/${w.sets.length} ${escHtml(s.exercise)}${s.time ? ` <span style="color:var(--muted); font-weight:500; font-size:12px;">${String(s.time).slice(0, 5)}</span>` : ''}</strong>
                 <div style="display:flex; align-items:center; gap:8px;">
                   <span style="color:var(--muted); font-size:13px;">${s.weightKg} kg • ${setRepCount(s)}/${s.targetReps} toistoa</span>
+                  <button type="button" data-edit-ex-date="${w.date}" data-edit-ex-idx="${sIdx}" title="Vaihda liike" style="padding: 4px 8px; font-size: 11px; border-radius: 6px;">✎ Liike</button>
                   <button type="button" class="danger" data-del-date="${w.date}" data-del-idx="${sIdx}" style="padding: 4px 8px; font-size: 11px; border-radius: 6px;">🗑 Poista</button>
                 </div>
               </div>
@@ -13239,6 +13316,13 @@
           `;
         });
         card.innerHTML = html;
+        card.querySelectorAll('[data-edit-ex-date]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            openSetAnalysisSheet(btn.getAttribute('data-edit-ex-date'), parseInt(btn.getAttribute('data-edit-ex-idx'), 10));
+            const box = document.getElementById('setAnalysisSheetBody').querySelector('[data-change-ex-box]');
+            if (box && box.scrollIntoView) box.scrollIntoView({ block: 'center' });
+          });
+        });
         card.querySelectorAll('[data-del-date]').forEach((btn) => {
           btn.addEventListener('click', () => {
             const dStr = btn.getAttribute('data-del-date');
