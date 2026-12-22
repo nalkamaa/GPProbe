@@ -10279,12 +10279,17 @@
       const e = v3AnchorBefore(exercise, roles.date);
       const isCand = (x) => x.reps >= 3 && (e ? x.set.weightKg >= e * 0.68 : !x.a.isWarmup);
       // Viitesarja ei ole pääsarja, vaikka paino olisi sama kuin kevennetyissä pääsarjoissa
-      const pool = roles.after.some(isCand) ? roles.after : roles.list;
-      const cand = pool.filter(isCand);
+      let pool = roles.after.some(isCand) ? roles.after : roles.list;
+      let cand = pool.filter(isCand);
       if (!cand.length) return null;
       const byLoad = new Map();
       cand.forEach((x) => byLoad.set(x.set.weightKg, (byLoad.get(x.set.weightKg) || 0) + x.reps));
       const mode = [...byLoad.entries()].sort((x, y) => y[1] - x[1] || y[0] - x[0])[0][0];
+      // Viitteenä ollut 1. pääsarja mukaan: muuten raskas aloitus ja sitä seurannut −5 % näyttäisivät kevyeltä treeniltä
+      if (pool === roles.after && roles.mainAnchor && roles.mainAnchor.set.weightKg >= mode) {
+        pool = [roles.mainAnchor, ...pool];
+        cand = pool.filter(isCand);
+      }
       const maxReps = Math.max(...cand.filter((x) => x.set.weightKg === mode).map((x) => x.reps));
       const start = pool.findIndex((x) => x.set.weightKg === mode ? x.reps >= 3
         : (x.set.weightKg > mode && x.set.weightKg <= mode * 1.08 && x.reps >= Math.max(4, maxReps - 1)));

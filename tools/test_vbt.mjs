@@ -6403,6 +6403,21 @@ test('47. v3 poikkeavissa treeneissä: pääsarja viitesarjana, totuttelusarja &
   assert.ok(!plan([...warm, sq(110, 5, 0.01)]).doneSets);
   assert.equal(plan([...warm, sq(120, 5, 0.01)]).doneSets, 0);
 
+  // Seuraava treeni: viitteenä ollut 1. pääsarja kuuluu vertailutreeniin
+  const NEXT = '2026-12-15';
+  const nextWeek = (sets) => {
+    api.workouts = JSON.parse(JSON.stringify([...hist, { date: D, sets }, { date: NEXT, sets: [sq(100, 3, 0.005), sq(120, 3, 0.01)] }]));
+    api.invalidateVbtCaches();
+    return api.computeDailyPlan(SQ, NEXT).v3;
+  };
+  const uneven = nextWeek([...warm, sq(122.5, 6), sq(122.5, 6), sq(122.5, 5), sq(122.5, 5)]);
+  assert.deepEqual([uneven.last.repsTxt, uneven.last.reps], ['6,6,5,5', 22]);
+  const dropped = nextWeek([...warm, sq(125, 5, 0.075), sq(117.5, 5), sq(117.5, 5), sq(117.5, 5)]);
+  assert.deepEqual([dropped.last.load, dropped.why, dropped.mainLoad], [125, 'hold', 125], 'Raskaan 1. pääsarjan jälkeen toistetaan sama kuorma');
+  // Pääsarjaa kevyempi viitonen ei muuta vertailutreeniä
+  const light = nextWeek([...warm, sq(120, 5, 0.01), ...x4(127.5)]);
+  assert.deepEqual([light.last.load, light.last.sets], [127.5, 4]);
+
   // --- 47b. 1–2 toiston totuttelusarja pääsarjan painolla ei ole pääsarja, kesken jäänyt pääsarja on ---
   const ref = [sq(100, 3, 0.005), sq(120, 3, 0.01)];
   const w = plan(ref).v3.mainLoad;
