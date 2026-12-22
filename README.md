@@ -19,7 +19,6 @@ Kevyt ja luotettava sovellus **Gpath Pin** (`GPATH_Sensor`) -anturille. Sisält�
   - Kuorma (`kg`) ja tavoitetoistot (`Tavoite`)
 - **Reaaliaikaiset mittarit**:
   - **Movement Power**: keskinopeus (`m/s`) ja teho (`W`), kalibroitu virallisen sovelluksen kaavalla
-  - **VBT-liikenopeusalueet (Voiman osa-alueet)**: automaattinen liikekohtainen viitetaulukko ja reaaliaikainen luokittelu (**Maksimivoima**, **Voima-alue**, **Nopeusvoima – voimapainotteinen**, **Nopeusvoima – räjähtävä**) kun valittuna on **Jalkakyykky**, **Penkkipunnerrus**, **Sotilaspenkkipunnerrus** tai **Maastaveto**
   - **Controlled Lowering**: laskuvaiheen nopeus (`m/s`) värikoodattuna (`0.20–0.60 m/s` vihreä, `> 0.60 m/s` punainen)
   - **Range of Motion (ROM)**: toistojen keskimääräinen liikelaajuus (`cm`) ja toistokohtainen ROM
 - **Äänimerkit & puhepalaute (Web Audio / WAV / TTS)**:
@@ -29,6 +28,7 @@ Kevyt ja luotettava sovellus **Gpath Pin** (`GPATH_Sensor`) -anturille. Sisält�
 - **Kalenteri & CSV-vienti**:
   - Kuukausikalenteri, jossa treenipäivät on merkitty vihreällä pisteellä
   - Päiväkohtainen yhteenveto ja sarjojen tarkastelu
+  - Tallennetun sarjan liikkeen vaihto (✎ Liike) ja sarjan poisto
   - Koko treenihistorian vienti `.csv`-tiedostoon (Excel / Google Sheets -yhteensopiva)
 
 ## Syvä VBT-analyysi (Analyysi-välilehti + live-sarja)
@@ -38,10 +38,11 @@ Kevyt ja luotettava sovellus **Gpath Pin** (`GPATH_Sensor`) -anturille. Sisält�
   - **Piikkaus** (85–95 % 1RM): 10 / 10 / 5 %
   - **Kehittävä maksimivoima** (78–86 % 1RM, oletus): 15 / 18 / 15 %
   - **Perusvoima / voima-hypertrofia v2.1** (70–80 % 1RM): porrastettu kuorma-alueittain kyykyssä/penkissä (**70–75 %**: 24/25 %, **76–80 %**: 20/20 %, **> 80 %**: 15/16 %), maastaveto 20 %
+  - **Perusvoima, progressiomalli v3**: kyykky 30 %, maastaveto 35 % (kevennysviikolla 20 / 25 %)
   - Äänimerkki ja valinnainen automaattinen sarjan lopetus rajalla.
 - **MVT (failure-raja) ja RIR-arvio**: oletus 0,25 / 0,20 / 0,155 m/s (lattia 0,15 / 0,14 / 0,08 m/s), opitaan automaattisesti hitaimmasta suoritetusta toistosta tai asetetaan käsin. RIR = (V − MVT) / nopeuskustannus per toisto (sarjan oma kulmakerroin tai oletus 0,055 / 0,060 / 0,038 m/s).
 - **Kyykyn re-rack -suodatus**: sarjan viimeisen toiston alhainen laskunopeus (`< 0,20 m/s`) tulkitaan telineeseen laskuksi eikä sakota laskunopeus-/RQI-arviossa.
-- **Laatupisteet 0–100**: laadukkaat toistot (50), intensiteetti tavoitteeseen (20), VL-hallinta (15), ROM-tasaisuus (10), hallittu lasku (5). Lämmittelysarjat (< 65 % 1RM) tunnistetaan.
+- **Laatupisteet 0–100 (RQI)**: intensiteetti tavoitteeseen (40), väsymys (40) ja tankoreitti (20). Ilman raakadataa reitin tilalla ovat ROM-tasaisuus ja hallittu lasku. Lämmittelysarjat (< 65 % 1RM) tunnistetaan.
 - **Kuorma–nopeusprofiili ja VBT-e1RM** (lineaarinen regressio, R²), tavoitenopeudet ja -kuormat, e1RM-trendi, päivän valmius samalla kuormalla aiempiin sessioihin verrattuna.
 - **Touch-and-go -tunnistus** maastavedossa (tauko < 0,8 s), **MV/MPV**-valinta.
 - **Vakaus & suorituskyky**: O(1)-välimuisti VBT-laskennalle ja `localStorage`-tallennustilan vikasietoisuus.
@@ -63,16 +64,25 @@ Anturimalli (validoitu btsnoop-kaappauksista, fuusio toistaa firmwaren pystykiih
 
 Täydellinen protokollakuvaus löytyy tiedostosta [`tools/PROTOCOL.md`](tools/PROTOCOL.md).
 
+## Päivän suositus ja progressiomallit
 
-### Päivän suositus (VBT + perusvoima v2.1 / Prilepin)
+| Tavoite | Kyykky ja maastaveto | Penkki |
+|---|---|---|
+| **Perusvoima** (jakson Kerääminen) | v2.1 tai v3 (asetus) | v2.1 |
+| **Maksimivoima** (Muuntaminen, Kevennys / testi) | v2.1 + Prilepin | v2.1 + Prilepin |
+| **Piikkaus** (Realisointi) | v2.1 + Prilepin | v2.1 + Prilepin |
+
+**Prilepinin taulukkoa ei käytetä perusvoimassa**, ei v2.1:ssä eikä v3:ssa. Se on jäljellä vain vanhassa maksimivoima- ja piikkauslogiikassa.
+
+### Perusta: malli v2.1
 
 Kun päivän aikana on tehty **viitesarja (ankkurisarja)** ~65–82 % 1RM ennen työsarjoja maksimaalisella tahdolla, sovellus laskee:
 
 1. **Päivän e1RM**: ankkurisarjan V_best ja oma kuorma–nopeuskulma aiemmista treeneistä (tai kalibroitu taulukko), + päivän profiili jos ≥ 2–3 kuormaa.
 2. **Valmius (`% e1RM` -skaalassa, v2.1)**: ensisijaisesti suora 90 pv saman kuorman `Δv` muunnettuna L–V-kulmakertoimella `% e1RM` -yksikköön; varalla oma L–V-profiili + puhdistettu 42 pv e1RM-baseline. Valmiusarviossa priorisoidaan ankkurisarja ja ≥ 70 % 1RM sarjat (pitkät kevyet lämmittelyt eivät vääristä arviota).
 3. **Harjoitusmalli tavoitteen mukaan**:
-   - **Maksimivoima / piikkaus**: Prilepinin taulukko (70–80 %: 3–6 / 18; 80–90 %: 2–4 / 15; 90+ %: 1–2 / 7) ∩ VL-raja ∩ RIR-varmuus.
-   - **Perusvoima v2.1 (ei Prilepin-kattoa)**: volyymia ohjataan työsarjoilla ja kuorma-alueen toistoikkunoilla (RIR 2–4, maastavedossa 2–3):
+   - **Maksimivoima / piikkaus (vanha logiikka)**: toistot ja volyymi Prilepinin taulukosta, rajattuna VL-rajalla ja RIR-varmuudella.
+   - **Perusvoima v2.1**: volyymia ohjataan työsarjoilla ja kuorma-alueen toistoikkunoilla (RIR 2–4, maastavedossa 2–3):
 
      | % e1RM | Toistot (kyykky/penkki) | Kyykky VL (pun.) | Penkki VL (pun.) | Maastaveto |
      |---|---|---|---|---|
@@ -96,31 +106,44 @@ Kalenteri → päivä → **✎ Liike** (tai Analyysi → Sarjat). Vaihdon voi t
 
 ### Progressiomalli v3 (kokeellinen, oletuksena pois)
 
-Valitaan kohdasta Analyysi → ⚙ → **Progressiomalli**. Ohjaa kyykkyä ja maastavetoa, kun tavoite on perusvoima. Muut liikkeet, muut tavoitteet ja yksittäiset kevennystreenit käyttävät v2.1:tä.
+Valitaan kohdasta **Analyysi → ⚙ → Progressiomalli**. Ohjaa kyykkyä ja maastavetoa, kun tavoite on perusvoima. Yksittäiset kevennystreenit (väsymysvahti) tulevat v2.1:stä.
 
-Treenin runko: ankkuri → raskas ykkönen (87,5 %, hyvänä päivänä 90 %) → pääsarjat (kyykky 4 × 5–6, maastaveto 3 × 4–5) → kevennyssarja 65 %.
+**Treenin rakenne:** viitesarja (2–3 toistoa, ~75 %) → raskas ykkönen (87,5 %, hyvänä päivänä 90 %; mukana, kun takana on vähintään 2 treeniä 35 päivän aikana) → pääsarjat (kyykky 4 × 5–6, maastaveto 3 × 4–5) → kevennyssarja 65 % (kyykky 1 × 8, maastaveto 1 × 6). Kortti näyttää vaiheet, kokonaiskuorman ja vertailun v2.1:n ehdotukseen.
 
-| Edellinen treeni | Seuraavaksi |
+| Edellinen treeni (raskain pääsarja) | Seuraavaksi |
 |---|---|
-| Raskain sarja jätti 0–1 toistoa | Toista sama |
-| 2–3 toistoa | Lisää toistoja (kyykky +2, maastaveto +1 koko treeniin) |
-| 4 toistoa tai enemmän | Lisää kuormaa (kyykky +2,5 kg, RIR ≥ 5: +5 kg; maastaveto +5 kg) |
+| Varastossa 0–1 toistoa | Toista sama |
+| Varastossa 2–3 toistoa | Lisää toistoja: kyykky +2, maastaveto +1 koko treeniin |
+| Varastossa 4 toistoa tai enemmän | Lisää kuormaa: kyykky +2,5 kg (5+ toistoa: +5 kg), maastaveto +5 kg |
 | Toistoikkuna täynnä | Lisää kuormaa, toistot ikkunan alarajalle |
 
-- Hyvä päivä (≥ +3 % omasta trendistä): kyykky +5 kg, maastaveto +7,5 kg. Huono päivä (≤ −4 %): −7 % ja yksi sarja pois, ei vaikuta seuraavaan treeniin. Tauko ≥ 14 pv: sama kuorma, yksi sarja vähemmän.
-- **Jaksosuunnittelija**: v3 ohjaa Keräämistä (enintään 12 vk), Muuntaminen ja Realisointi ovat v2.1:n. Viikkoaalto ei vaikuta v3:een. Kevennysviikolla kuorma on −10 % ja sarjoja yksi vähemmän (ei ykköstä eikä kevennyssarjaa, VL-raja 20 / 25 %), ja seuraava treeni jatkaa kevennystä edeltäneestä kuormasta.
-- Pääsarjojen kuorma pidetään välillä 75 % voimatrendistä – 82,5 % päivän e1RM:stä.
-- Päivän e1RM lasketaan suoraan nopeudesta ilman vetoa vanhaan sarjamaksimiin. VL-raja on kyykyssä 30 % ja maastavedossa 35 %.
-- Säännöt ovat `index.html`:n `<v3-rules>`-lohkossa, josta myös simulaattori lukee ne. Tarkat raja-arvot ovat kokeellisia.
+| Tilanne | Toiminta |
+|---|---|
+| Hyvä päivä (≥ +3 % omasta trendistä) | Kyykky +5 kg, maastaveto +7,5 kg |
+| Huono päivä (≤ −4 %) | −7 % ja yksi sarja pois, ei ykköstä. Ei vaikuta seuraavaan treeniin |
+| Pääsarja jätti 0–1 toistoa | Loput sarjat −5 % |
+| Tauko ≥ 14 pv | Sama kuorma, yksi sarja vähemmän |
+| Kevennysviikko (jakso) | −10 % ja yksi sarja pois, ei ykköstä eikä kevennyssarjaa. Seuraava treeni jatkaa edeltäneestä kuormasta |
+
+- **Kuorma-alue:** pääsarjat pidetään välillä 75 % voimatrendistä – 82,5 % päivän e1RM:stä.
+- **Päivän e1RM:** lasketaan suoraan nopeudesta ja kalibroidaan omiin pääsarjoihin ja todistettuun maksimiin, joten arvio ei jää jälkeen kehityksestä.
+- **Vakaus:** suunnitelma perustuu aiempiin päiviin ja viitesarjaan, joten se ei muutu kesken treenin.
+- **Säännöt koodissa:** `index.html`:n `<v3-rules>`-lohko, josta myös simulaattori lukee ne. Raja-arvot ovat kokeellisia.
+
+### Oma sarjamaksimi (kalibrointiankkuri)
+
+Asetuksen kentät (**Analyysi → ⚙**) muuttuvat vain käsin. Laskennassa käytettävä ankkuri nousee silti automaattisesti: jos historiassa on 1–8 toiston sarja, josta laskettu 1RM ylittää asetuksen, sovellus käyttää sitä. Taulukon *Ankkuri-1RM* näyttää asetuksesta lasketun arvon, ei automaattisesti noussutta. Ankkuri ei laske itsestään.
 
 ### Jaksosuunnittelija (Analyysi-välilehti)
 
-Blokkiperiodisaatio: **Kerääminen** (perusvoima 70–80 %) → **Muuntaminen** (maksimivoima 80–90 %) → **Realisointi** (piikkaus 85–95 %) → **Kevennys / testi**. Oletuspituudet 4 + 4 + 2 + 1 viikkoa, muokattavissa.
+Blokkiperiodisaatio: **Kerääminen** (perusvoima 70–80 %) → **Muuntaminen** (maksimivoima 80–90 %) → **Realisointi** (piikkaus 85–95 %) → **Kevennys / testi**. Oletuspituudet 4 + 4 + 2 + 1 viikkoa. Kerääminen voi kestää enintään 12 viikkoa, muut vaiheet 8. Vaiheen voi ohittaa asettamalla sen pituudeksi 0.
 
 - Jakso valitsee tavoitteen automaattisesti (tavoitevalikko lukittuu) ja tallentaa jokaiseen sarjaan jakson, viikon ja aallon.
-- Viikkoaalto: alaraja → optimi → yläraja → kevennys (Prilepinin vaihteluväli). Kevennysviikolla volyymi ~60 % alarajasta ja VL-raja −5 %-yks.
+- **Kerääminen (perusvoima):** v3 tai v2.1. Viikkoaalto ei muuta v3:n kuormia; vain kevennysviikko vaikuttaa. Vähintään 4 viikon vaiheen viimeinen viikko on kevennys.
+- **Muuntaminen ja Realisointi:** viikkoaalto alaraja → optimi → yläraja → kevennys säätää volyymia vanhan maksimivoima- ja piikkauslogiikan mukaan.
+- Esimerkki perusvoimakaudesta v3:lla: 12 + 0 + 2 + 1 viikkoa.
 - Viikkovolyymi liikkeittäin (työsarjat, lämmittely pois) vs. edellinen viikko.
-- Ehdotukset datasta: e1RM tasaantunut ≥ 2 vk → seuraava jakso; valmius ≤ −5 % kahdesti → kevennys etuajassa; viikkovolyymin hyppy > 30 %.
+- Ehdotukset datasta: e1RM tasaantunut ≥ 2 vk → seuraava jakso; valmius ≤ −4 % kahdesti → kevennys etuajassa; viikkovolyymin hyppy > 30 %.
 - Painikkeet: *Seuraava jakso nyt*, *Kevennys tälle viikolle* (siirtää loppua viikolla), *Lopeta jakso*.
 
 ### Vapaa treeni
@@ -134,7 +157,7 @@ Sovellus tukee pysyvästi ilmaista, lepotilatonta pilvisynkronointia **iPhone Bl
 - **Local-first & offline-salituki:** Sarjat tallentuvat aina ensin välittömästi `localStorage`:en (BLE-mittaus ei koskaan odota verkkoa) ja synkronoituvat automaattisesti taustalla pilveen (avattaessa, näkymään palatessa ja ~1,5 s sarjan/muokkauksen jälkeen). Verkon pätkiessä muutokset jäävät paikalliseen jonoon ja lähtevät automaattisesti yhteyden palatessa.
 - **Pysyvä istunto ilman manuaalista virkistystä:** Sähköposti + salasana -kirjautuminen toimii suoraan iPhonen Bluefy-selaimessa (`WKWebView`), ja `refreshToken` uusii istunnon hiljaisesti taustalla.
 - **Konfliktinhallinta:** Yksi Firestore-dokumentti per treenipäivä (`users/{uid}/workouts/{YYYY-MM-DD}`) + asetukset (`users/{uid}/meta/settings`). Sarjat yhdistetään pysyvällä `set.id`-tunnisteella ja poistolokilla (`deletedSets`).
-- **CSV-tuonti & JSON-varmuuskopiointi:** Polussa **Analyysi → ⚙ Asetukset → Pilvisynkronointi & varmuuskopiot** voi tuoda aiempia GPProbe `.csv`-tiedostoja (duplikaatit suodatetaan automaattisesti) sekä viedä/palauttaa täyden `.json`-varmuuskopion.
+- **CSV-tuonti & JSON-varmuuskopiointi:** Polussa **Analyysi → ⚙ Asetukset → Pilvisynkronointi & varmuuskopiot** voi tuoda aiempia GPProbe `.csv`-tiedostoja (duplikaatit suodatetaan automaattisesti, myös silloin kun sarjan liike on korjattu) sekä viedä/palauttaa täyden `.json`-varmuuskopion.
 
 **Käyttöönotto (kertaluonteinen, ~5 min):**
 1. Luo ilmainen **Spark (Free)** -projekti osoitteessa `console.firebase.google.com`.
@@ -166,11 +189,13 @@ Erillinen analytiikkanäkymä, johon pääsee suoraan `index.html`:n valikosta (
 ### Testit (ei ulkoisia riippuvuuksia)
 
 ```bash
-node tools/test_vbt.mjs        # VBT- ja baseStrength v2.1 -regressiotestit (index.html)
+node tools/test_vbt.mjs        # VBT-, v2.1- ja v3-regressiotestit (index.html)
 node tools/progression-sim/n.mjs 1            # v3-sääntöjen 12 viikon simulaatio (siemen 1)
 node tools/progression-sim/app-v3.mjs 1       # sama sovelluksen oman v3-suunnitelman läpi
 node tools/test_dashboard.mjs  # Gpath Dashboard -yksikkötestit (dashboard.html)
 ```
+
+Testi 38 (CSV-tuonti) vaatii omat tiedostot kansiossa `local-data/`, jota ei ole repossa. Ilman niitä se epäonnistuu. Simulaattori lukee omat CSV:t kansiosta `GPATH_CSV_DIR`, jos se on asetettu.
 
 ### Poistetut näkymät (korvattu uusilla)
 
