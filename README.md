@@ -127,7 +127,8 @@ Valitaan kohdasta **Analyysi → ⚙ → Progressiomalli**. Ohjaa kyykkyä ja ma
 
 - **Kuorma-alue:** pääsarjat pidetään välillä 75 % voimatrendistä – 82,5 % päivän e1RM:stä.
 - **Päivän e1RM:** lasketaan suoraan nopeudesta ja kalibroidaan omiin pääsarjoihin ja todistettuun maksimiin, joten arvio ei jää jälkeen kehityksestä.
-- **Vakaus:** suunnitelma perustuu aiempiin päiviin ja viitesarjaan, joten se ei muutu kesken treenin.
+- **Vakaus:** suunnitelma perustuu aiempiin päiviin ja viitesarjaan, joten se ei muutu kesken treenin. Menneen päivän luokitus (hyvä, normaali, huono) lasketaan vain sitä edeltäneistä treeneistä, joten myöhemmät treenit eivät muuta sitä.
+- **Vertailutreeni:** kevennyssarja ei kuulu vertailuun.
 - **Säännöt koodissa:** `index.html`:n `<v3-rules>`-lohko, josta myös simulaattori lukee ne. Raja-arvot ovat kokeellisia.
 
 ### Oma sarjamaksimi (kalibrointiankkuri)

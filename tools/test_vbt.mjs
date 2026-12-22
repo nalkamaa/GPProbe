@@ -6436,6 +6436,76 @@ test('47. v3 poikkeavissa treeneissä: pääsarja viitesarjana, totuttelusarja &
   assert.equal(plan(ref, ghost).v3.maxLoad, plan(ref, clean).v3.maxLoad);
 });
 
+function v3Fixture() {
+  const { api } = loadApp();
+  api.vbtSettings.goal = 'baseStrength';
+  api.vbtSettings.mode = 'guided';
+  api.vbtSettings.progressionModel = 'v3';
+  const SQ = 'Jalkakyykky', T = 162;
+  const v0 = (w) => {
+    const t = api.LIFT_ANALYSIS.squat.lv, p = w / T * 100;
+    let i = 0;
+    while (i < t.length - 2 && p > t[i + 1][0]) i++;
+    return t[i][1] + (p - t[i][0]) * (t[i + 1][1] - t[i][1]) / (t[i + 1][0] - t[i][0]);
+  };
+  const sq = (w, n, cost = 0.03, off = 0) => ({ exercise: SQ, weightKg: w, targetReps: n,
+    reps: Array.from({ length: n }, (_, i) => makeRep(+(v0(w) + off - cost * i).toFixed(3), 66, { low: 0.4 })) });
+  const plan = (history, date) => {
+    api.workouts = JSON.parse(JSON.stringify(history));
+    api.invalidateVbtCaches();
+    return api.computeDailyPlan(SQ, date);
+  };
+  return { api, sq, plan };
+}
+
+test('48. v3 kevennyssarja ei kuulu seuraavan treenin vertailuun', async () => {
+  const { sq, plan } = v3Fixture();
+  const ref = [sq(100, 3, 0.005), sq(120, 3, 0.01)];
+  const x4 = (w, n = 5) => Array.from({ length: 4 }, () => sq(w, n));
+  const hist = ['2026-11-17', '2026-11-24', '2026-12-01'].map((date) => ({ date, sets: [...ref, ...x4(122.5)] }));
+  const lastOf = (sets) => plan([...hist, { date: '2026-12-08', sets }, { date: '2026-12-15', sets: ref }], '2026-12-15').v3.last;
+  const pick = (l) => [l.date, l.load, l.sets, l.repsTxt];
+
+  // Kevennyssarja yli 90 % pääsarjan painosta
+  assert.deepEqual(pick(lastOf([...ref, ...x4(122.5), sq(112.5, 8)])), ['2026-12-08', 122.5, 4, '5,5,5,5']);
+  // Vain yksi pääsarja ja kevennys: kevennys ei saa muuttua treenin pääsarjaksi
+  assert.deepEqual(pick(lastOf([...ref, sq(122.5, 5), sq(112.5, 8)])), ['2026-12-08', 122.5, 1, '5']);
+  assert.deepEqual(pick(lastOf([sq(100, 3, 0.005), sq(122.5, 5), sq(112.5, 8)])), ['2026-12-08', 122.5, 1, '5']);
+  // −5 % pudotukset ja samalla painolla tehdyt lisätoistot kuuluvat yhä vertailuun
+  assert.equal(lastOf([...ref, sq(125, 5, 0.075), sq(117.5, 5), sq(117.5, 5), sq(117.5, 5)]).sets, 4);
+  assert.equal(lastOf([...ref, sq(122.5, 5), sq(122.5, 5), sq(122.5, 5), sq(122.5, 8)]).repsTxt, '5,5,5,8');
+  // Pitkien sarjojen treeni yhden raskaamman sarjan jälkeen ei ole kevennys
+  assert.deepEqual(pick(lastOf([...ref, sq(125, 5), ...x4(115, 8)])).slice(1, 3), [115, 4]);
+});
+
+test('49. v3 menneen päivän luokitus ei muutu myöhempien treenien myötä', async () => {
+  const { sq, plan } = v3Fixture();
+  let bad = 0;
+  for (let seed = 1; seed <= 4; seed++) {
+    let r = seed * 2654435761 % 2147483647;
+    const rnd = () => (r = r * 48271 % 2147483647) / 2147483647;
+    const history = [], states = {};
+    for (let i = 0; i < 40; i++) {
+      const date = new Date(Date.UTC(2026, 8, 1 + i * 4)).toISOString().slice(0, 10);
+      const off = (rnd() - 0.5) * 0.09;
+      const w = 115 + 2.5 * Math.floor(rnd() * 7);
+      const cost = 0.015 + rnd() * 0.035;
+      const sets = [sq(100, 3, 0.005, off), sq(120, 3, 0.01, off), ...Array.from({ length: 4 }, () => sq(w, 5, cost, off))];
+      const p = plan([...history, { date, sets }], date);
+      const last = p.v3.last;
+      if (last) {
+        const prior = history.map((h) => h.date);
+        const expected = [...prior].reverse().find((d) => states[d] !== 'bad') || prior[prior.length - 1];
+        assert.equal(last.date, expected, `siemen ${seed}, ${date}: vertailutreeniksi ${last.date}, piti olla ${expected}`);
+      }
+      states[date] = p.dayState;
+      if (p.dayState === 'bad') bad++;
+      history.push({ date, sets });
+    }
+  }
+  assert.ok(bad > 5, `testidatassa liian vähän huonoja päiviä (${bad})`);
+});
+
 let failed = 0;
 for (const { name, fn } of tests) {
   try {

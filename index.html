@@ -7723,7 +7723,7 @@
         dailyPlan: new Map(),
         readiness: new Map(),
         sessionReadiness: new Map(),
-        v3Session: new Map(), provenReps: new Map()
+        v3Session: new Map(), v3Day: new Map(), v3Main: new Map(), provenReps: new Map()
       };
     }
     function getVbtCaches() {
@@ -10278,15 +10278,24 @@
     function v3MainOf(roles, C, exercise) {
       const e = v3AnchorBefore(exercise, roles.date);
       const isCand = (x) => x.reps >= 3 && (e ? x.set.weightKg >= e * 0.68 : !x.a.isWarmup);
+      // Kevennyssarja (vähintään C.back toistoa, kevyempi kuin päivän pääsarjat) ei kuulu vertailuun. Hyvänä päivänä sen
+      // paino voi ylittää 90 % pääsarjasta. Jos pitkiä sarjoja on enemmän kuin raskaampia, ne ovat itse treenin pääsarjat.
+      const isMainLen = (x) => isCand(x) && x.eff >= C.lo && x.eff < C.back;
+      const isLong = (x) => isCand(x) && x.eff >= C.back;
+      const isBackOff = (x) => isLong(x)
+        && roles.list.filter((y) => isMainLen(y) && y.set.weightKg > x.set.weightKg).length
+          >= roles.list.filter((y) => isLong(y) && y.set.weightKg === x.set.weightKg).length;
+      const after = roles.after.filter((x) => !isBackOff(x));
       // Viitesarja ei ole pääsarja, vaikka paino olisi sama kuin kevennetyissä pääsarjoissa
-      let pool = roles.after.some(isCand) ? roles.after : roles.list;
+      const useAfter = after.some(isCand);
+      let pool = useAfter ? after : roles.list.filter((x) => !isBackOff(x));
       let cand = pool.filter(isCand);
       if (!cand.length) return null;
       const byLoad = new Map();
       cand.forEach((x) => byLoad.set(x.set.weightKg, (byLoad.get(x.set.weightKg) || 0) + x.reps));
       const mode = [...byLoad.entries()].sort((x, y) => y[1] - x[1] || y[0] - x[0])[0][0];
       // Viitteenä ollut 1. pääsarja mukaan: muuten raskas aloitus ja sitä seurannut −5 % näyttäisivät kevyeltä treeniltä
-      if (pool === roles.after && roles.mainAnchor && roles.mainAnchor.set.weightKg >= mode) {
+      if (useAfter && roles.mainAnchor && roles.mainAnchor.set.weightKg >= mode) {
         pool = [roles.mainAnchor, ...pool];
         cand = pool.filter(isCand);
       }
@@ -10321,23 +10330,38 @@
       return same ? `${list.length} × ${list[0]} @ ${load} kg` : `${list.join(' + ')} @ ${load} kg`;
     }
 
-    function computeV3Plan(exercise, dateStr, cfg, base) {
-      const C = V3_RULES[cfg.id];
+    // Päivän voima ja voimatrendi: lasketaan vain päivästä itsestään ja sitä edeltäneistä 84 päivästä
+    function v3DayContext(exercise, dateStr, C) {
       const today = v3SessionRoles(exercise, dateStr);
-      // --- päiväkunto oman trendin suhteen ---
       const priorDates = [...new Set(setsForExercise(exercise, (d) => d < dateStr && d >= addDaysIso(dateStr, -84)).map((x) => x.date))].sort();
       const prior = priorDates.map((d) => {
         const roles = v3SessionRoles(exercise, d);
-        return { date: d, day: 'normal', raw: roles.raw, main: v3MainOf(roles, C, exercise) };
+        const key = `${exercise}|${d}`;
+        const mains = getVbtCaches().v3Main;
+        if (!mains.has(key)) mains.set(key, v3MainOf(roles, C, exercise));
+        return { date: d, raw: roles.raw, main: mains.get(key) };
       });
       const scale = v3Scale(prior.some((p) => p.raw) ? prior : [{ raw: today.raw }], exercise, dateStr);
       const e1RM = today.raw * scale;
       let st = { lvl: null, tr: 1, nObs: 0 };
-      prior.forEach((p) => {
-        if (p.raw) { const s = v3TrendStep(st, p.raw * scale); st = s.st; p.day = s.day; }
-        if (getPlanOverride(exercise, p.date).forceNormal) p.day = 'normal';
-      });
-      const step = v3TrendStep(st, e1RM);
+      prior.forEach((p) => { if (p.raw) st = v3TrendStep(st, p.raw * scale).st; });
+      return { today, priorDates, prior, scale, e1RM, st, step: v3TrendStep(st, e1RM) };
+    }
+
+    // Menneen päivän luokitus sellaisena kuin suunnitelma sen sinä päivänä näytti. Myöhemmät treenit eivät muuta sitä.
+    function v3DayState(exercise, dateStr, C) {
+      if (getPlanOverride(exercise, dateStr).forceNormal) return 'normal';
+      const cache = getVbtCaches().v3Day;
+      const key = `${exercise}|${dateStr}`;
+      if (!cache.has(key)) cache.set(key, v3SessionRoles(exercise, dateStr).raw ? v3DayContext(exercise, dateStr, C).step.day : 'normal');
+      return cache.get(key);
+    }
+
+    function computeV3Plan(exercise, dateStr, cfg, base) {
+      const C = V3_RULES[cfg.id];
+      // --- päiväkunto oman trendin suhteen ---
+      const { today, priorDates, prior, scale, e1RM, st, step } = v3DayContext(exercise, dateStr, C);
+      prior.forEach((p) => { p.day = v3DayState(exercise, p.date, C); });
       const forcedNormal = !!getPlanOverride(exercise, dateStr).forceNormal && step.day === 'bad';
       const cstNow = getCycleState(dateStr);
       const deloadWeek = !!(cstNow && !cstNow.finished && !cstNow.notStarted && cstNow.wave === 'deload');
