@@ -7459,6 +7459,18 @@
       if (!(w > 0) || !(r >= 1)) return null;
       return { weight: w, reps: r, e1RM: calcRef1RM(w, r) };
     }
+    // Todistetut toistot 1RM-arviota varten: käsin korjattu määrä, muuten tehdyt toistot ilman häiriöliikkeitä (teline, vajaat, yhdistyneet)
+    function provenRepCount(s, cfg, date) {
+      if (Number(s.repCountOverride) > 0) return Math.round(Number(s.repCountOverride));
+      const cache = getVbtCaches().provenReps;
+      if (cache.has(s)) return cache.get(s);
+      const tng = { touchAndGo: !!s.touchAndGo };
+      const mInfo = detectMergedReps(s.reps, cfg, date, tng);
+      const n = flagSuspectReps(s.reps, cfg, mInfo, date, tng)
+        .filter((x, idx) => !x || (mInfo[idx] && mInfo[idx].drift) || (s.reps[idx] && s.reps[idx].partial && !(Number(s.reps[idx].rangeOfMotionCm) > 0))).length;
+      cache.set(s, n);
+      return n;
+    }
     function getAnchor1RM(exerciseName) {
       const rm = getRefMax(exerciseName);
       const baseAnchor = rm ? rm.e1RM : null;
@@ -7473,11 +7485,7 @@
       workouts.forEach((w) => {
         (w.sets || []).forEach((s) => {
           if (getLiftKey(s.exercise) !== cfg.id || !(s.weightKg >= minHeavyKg) || !s.reps || !s.reps.length) return;
-          const mInfo = detectMergedReps(s.reps, cfg, w.date, { touchAndGo: !!(s && s.touchAndGo) });
-          const flagged = flagSuspectReps(s.reps, cfg, mInfo, w.date, { touchAndGo: !!(s && s.touchAndGo) });
-          const validCount = Number(s.repCountOverride) > 0
-            ? Math.round(Number(s.repCountOverride))
-            : flagged.filter((x, idx) => !x || (mInfo[idx] && mInfo[idx].drift) || (s.reps[idx] && s.reps[idx].partial && !(Number(s.reps[idx].rangeOfMotionCm) > 0))).length;
+          const validCount = provenRepCount(s, cfg, w.date);
           if (validCount >= 1 && validCount <= 8) {
             const est = calcRef1RM(s.weightKg, validCount);
             if (est && est > bestProven) bestProven = est;
@@ -7715,7 +7723,7 @@
         dailyPlan: new Map(),
         readiness: new Map(),
         sessionReadiness: new Map(),
-        v3Session: new Map()
+        v3Session: new Map(), provenReps: new Map()
       };
     }
     function getVbtCaches() {
@@ -10197,9 +10205,11 @@
     function v3AnchorBefore(exercise, dateStr) {
       const rm = getRefMax(exercise);
       let best = rm ? rm.e1RM : 0;
-      setsForExercise(exercise, (d) => d < dateStr).forEach(({ set }) => {
-        const n = Number(set.repCountOverride) > 0 ? Math.round(Number(set.repCountOverride)) : set.reps.length;
-        if (n >= 1 && n <= 8 && (!best || set.weightKg >= best * 0.78)) best = Math.max(best, calcRef1RM(set.weightKg, n) || 0);
+      const cfg = getLiftCfg(exercise);
+      setsForExercise(exercise, (d) => d < dateStr).forEach(({ set, date }) => {
+        if (best && set.weightKg < best * 0.78) return;
+        const n = provenRepCount(set, cfg, date);
+        if (n >= 1 && n <= 8) best = Math.max(best, calcRef1RM(set.weightKg, n) || 0);
       });
       return best || null;
     }
@@ -10256,7 +10266,10 @@
           .sort((x, y) => y.set.weightKg - x.set.weightKg)[0];
         if (appr) raw = 0.65 * raw + 0.35 * rawOf(appr);
       }
-      const res = { date: dateStr, list, anchors, after: list.slice(lastAnchorPos + 1), raw };
+      // Ilman viitesarjaa suoraan tehty pääsarja: antaa päivän voiman, mutta lasketaan myös tehdyksi pääsarjaksi
+      const lastAnchor = anchors[anchors.length - 1];
+      const mainAnchor = lastAnchor && lastAnchor.eff >= V3_RULES[getLiftKey(exercise)].lo ? lastAnchor : null;
+      const res = { date: dateStr, list, anchors, mainAnchor, after: list.slice(lastAnchorPos + 1), raw };
       cache.set(key, res);
       return res;
     }
@@ -10351,9 +10364,10 @@
 
       // --- tehty tänään ---
       const main = [], tops = [], backs = [];
+      if (today.mainAnchor && today.mainAnchor.set.weightKg >= rx.load * 0.95) main.push(today.mainAnchor);
       today.after.forEach((x) => {
         const w = x.set.weightKg;
-        if (x.eff <= 2 && w >= rx.load * 1.03) tops.push(x);
+        if (x.eff <= 2) { if (w >= rx.load * 1.03) tops.push(x); } // kevyempi 1–2 toiston sarja on totuttelua
         else if (main.length < rx.sets && w >= rx.load * 0.88) main.push(x);
         else if (main.length && w < rx.load * 0.97) backs.push(x);
         else if (main.length && x.eff >= 3) main.push(x);

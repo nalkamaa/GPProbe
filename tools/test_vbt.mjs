@@ -352,7 +352,7 @@ function loadApp(opts = {}) {
       detectMergedReps, splitCurveReps, historyMedianRom, flagSuspectReps,
       analyzeSet, ownVelocityCost, computeDailyPlan, planAltHTML,
       readinessForDate, computeSessionReadiness, evaluateFatigueGuard,
-      V3_RULES, decideNextV3, v3SessionPrescription, v3TrendStep, isV3Active,
+      V3_RULES, decideNextV3, v3SessionPrescription, v3TrendStep, isV3Active, v3AnchorBefore,
       getEffectiveLvSlopePerPct1RM, velocityDeltaToReadinessPct, getBaseStrengthZone, getCutoffPct, getRedVlPct,
       getPlanOverride, setPlanOverride, isSessionDeloadActive, handleDailyPlanClick,
       sessionProfile, recentProfile, e1rmTrend, weeklyVolume,
@@ -6365,6 +6365,60 @@ test('46. Tallennetun sarjan ja päivän liikkeen vaihto: data säilyy, pilvisyn
   assert.ok(!html.includes('<option value="Maastaveto">'), 'Nykyistä liikettä ei tarjota');
   const single = api.buildSetAnalysisHTML(api.workouts[0].sets[2], { dateStr: D, workoutSetIdx: 2, allowSetDelete: true });
   assert.ok(!single.includes('data-change-ex-day'));
+});
+
+test('47. v3 poikkeavissa treeneissä: pääsarja viitesarjana, totuttelusarja & häiriötoistot maksimissa', async () => {
+  const { api } = loadApp();
+  api.vbtSettings.goal = 'baseStrength';
+  api.vbtSettings.mode = 'guided';
+  api.vbtSettings.progressionModel = 'v3';
+  const SQ = 'Jalkakyykky', T = 162;
+  const v0 = (w) => {
+    const t = api.LIFT_ANALYSIS.squat.lv, p = w / T * 100;
+    let i = 0;
+    while (i < t.length - 2 && p > t[i + 1][0]) i++;
+    return t[i][1] + (p - t[i][0]) * (t[i + 1][1] - t[i][1]) / (t[i + 1][0] - t[i][0]);
+  };
+  const sq = (w, n, cost = 0.03) => ({ exercise: SQ, weightKg: w, targetReps: n,
+    reps: Array.from({ length: n }, (_, i) => makeRep(+(v0(w) - cost * i).toFixed(3), 66, { low: 0.4 })) });
+  const x4 = (w) => Array.from({ length: 4 }, () => sq(w, 5));
+  const hist = ['2026-11-17', '2026-11-24', '2026-12-01'].map((date) => ({ date, sets: [sq(100, 3, 0.005), sq(120, 3, 0.01), ...x4(122.5)] }));
+  const D = '2026-12-08';
+  const plan = (sets, h = hist) => {
+    api.workouts = JSON.parse(JSON.stringify([...h, { date: D, sets }]));
+    api.invalidateVbtCaches();
+    return api.computeDailyPlan(SQ, D);
+  };
+
+  // --- 47a. Suoraan pääsarjaan ilman viitesarjaa: sarja on sekä viite että 1. pääsarja ---
+  const warm = [sq(60, 5, 0.005), sq(100, 3, 0.005)];
+  const one = plan([...warm, sq(122.5, 5)]);
+  assert.equal(one.model, 'v3');
+  assert.deepEqual([one.doneSets, one.remainingSets], [1, 3], 'Viitteenä käytetty pääsarja pitää laskea tehdyksi');
+  const four = plan([...warm, ...x4(122.5)]);
+  assert.deepEqual([four.doneSets, four.remainingSets], [4, 0], 'Neljän pääsarjan jälkeen ei saa pyytää viidettä');
+  assert.equal(four.v3.mainLoad, one.v3.mainLoad);
+  // Viitesarja (3 toistoa) ja selvästi pääsarjaa kevyempi viitonen eivät ole pääsarjoja
+  assert.equal(plan([...warm, sq(120, 3, 0.01)]).doneSets, 0);
+  assert.ok(!plan([...warm, sq(110, 5, 0.01)]).doneSets);
+  assert.equal(plan([...warm, sq(120, 5, 0.01)]).doneSets, 0);
+
+  // --- 47b. 1–2 toiston totuttelusarja pääsarjan painolla ei ole pääsarja, kesken jäänyt pääsarja on ---
+  const ref = [sq(100, 3, 0.005), sq(120, 3, 0.01)];
+  const w = plan(ref).v3.mainLoad;
+  const top = sq(plan(ref).v3.topLoad, 1);
+  assert.equal(plan([...ref, top, sq(w, 1)]).doneSets, 0, 'Totuttelusarja ei saa kuluttaa pääsarjaa');
+  assert.equal(plan([...ref, top, sq(w, 2)]).doneSets, 0);
+  assert.equal(plan([...ref, top, { ...sq(w, 2), targetReps: 5 }]).doneSets, 1, 'Kesken jäänyt pääsarja lasketaan');
+
+  // --- 47c. Häiriötoisto (telineeseen laitto) ei nosta todistettua maksimia ---
+  const ghost = JSON.parse(JSON.stringify(hist));
+  ghost[2].sets[2].weightKg = 145;
+  const clean = JSON.parse(JSON.stringify(ghost));
+  ghost[2].sets[2].reps.push(makeRep(0.12, 10, { low: 0.4 }));
+  const proven = (h) => { plan(ref, h); return api.v3AnchorBefore(SQ, D); };
+  assert.equal(proven(ghost), proven(clean), 'Häiriötoisto nosti todistettua 1RM:ää');
+  assert.equal(plan(ref, ghost).v3.maxLoad, plan(ref, clean).v3.maxLoad);
 });
 
 let failed = 0;
