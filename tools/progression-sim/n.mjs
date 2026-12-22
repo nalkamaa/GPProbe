@@ -1,3 +1,4 @@
+import {decideNext} from './rules.mjs';
 import {LF,nmax,order,gauss as N,DAYT,seedIt,run as runOld,sum,ton} from './p2.mjs';
 export {runOld,sum,ton,order,seedIt};
 const GOAL={squat:[160,30],deadlift:[170,45]};
@@ -19,16 +20,9 @@ export function runNew(k,seed,opt={}){seedIt(seed);const L=LF[k],C=CFG[k],ord=op
   if(nObs>=3){if(rd>=3)day='good';else if(rd<=-4)day='bad';}
   // trendi: hyvä/huono päivä päivittää vain vähän
   if(lvl===null)lvl=e;else{const a=day==='normal'?.5:.15;const nl=pred+a*(e-pred);tr=(1-.3)*tr+.3*(nl-lvl);tr=Math.max(-.5,Math.min(4,tr));lvl=nl;}nObs++;
-  let why,sets=C.sets,today,reps,act;const minL=R25(lvl*C.min),maxL=R25(e*C.max);
-  if(lastRir===null){why='start';act='Aloitus';}
-  else if(afterRest){why='return';act='Paluu';}
-  else if(day==='bad'){why='bad';act='Kevennys';}
-  else if(lastRir<=1){why='hold';act='Toisto sama';}
-  else if(day==='good'){load+=C.good;why='good';act='Kuorma';R=Math.max(C.sets*C.lo,R-(R>=C.sets*C.hi?C.sets*(C.hi-C.lo):0));}
-  else if(R>=C.sets*C.hi){load+=C.step;R=C.sets*C.lo;why='full';act='Kuorma';}
-  else if(lastRir>=4){load+=lastRir>=5?Math.max(5,C.step):C.step;why=lastRir>=5?'vlight':'light';act='Kuorma';}
-  else {R=Math.min(C.sets*C.hi,R+C.add);why='reps';act='Toistot';}
-  if(!['bad','return','start'].includes(why)&&load<minL){load=minL;why+='+min';}
+  let sets=C.sets;const minL=R25(lvl*C.min),maxL=R25(e*C.max);
+  const dec=decideNext({day,afterRest,lastRir,load,reps:R,cfg:C,minLoad:minL});
+  load=dec.load;R=dec.reps;let why=dec.why;const act=dec.act;
   let w=load,RR=R;if(day==='bad'){w=R25(load*.93);sets=C.sets-1;RR=Math.round(R/C.sets*sets);}if(afterRest){sets=C.sets-1;RR=Math.round(R/C.sets*sets);}
   if(w>maxL&&why!=='start'){w=maxL;why+='+cap';if(day!=='bad')load=w;}
   const base=Math.floor(RR/sets),extra=RR-base*sets;const plan=Array.from({length:sets},(_,i)=>base+(i<extra?1:0));
