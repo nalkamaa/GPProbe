@@ -1,24 +1,8 @@
-// Päätössäännöt seuraavalle työsarjalle (perusvoima, uusi malli).
-// Puhdas funktio: ei sivuvaikutuksia. Sama logiikka simulaatiossa (n.mjs) ja
-// myöhemmin sovelluksessa.
-//
-// state: { day: 'good'|'normal'|'bad', afterRest: bool, lastRir: number|null,
-//          load: kg, reps: R (toistoja yhteensä), cfg: { sets, lo, hi, step, good, add }, minLoad: kg }
-// palauttaa: { load, reps, why, act }
-export function decideNext({ day, afterRest, lastRir, load, reps, cfg, minLoad }) {
-  const C = cfg;
-  let R = reps, why, act;
-  if (lastRir === null) { why = 'start'; act = 'Aloitus'; }
-  else if (afterRest) { why = 'return'; act = 'Paluu'; }
-  else if (day === 'bad') { why = 'bad'; act = 'Kevennys'; }
-  else if (lastRir <= 1) { why = 'hold'; act = 'Toisto sama'; }
-  else if (day === 'good') {
-    load += C.good; why = 'good'; act = 'Kuorma';
-    R = Math.max(C.sets * C.lo, R - (R >= C.sets * C.hi ? C.sets * (C.hi - C.lo) : 0));
-  }
-  else if (R >= C.sets * C.hi) { load += C.step; R = C.sets * C.lo; why = 'full'; act = 'Kuorma'; }
-  else if (lastRir >= 4) { load += lastRir >= 5 ? Math.max(5, C.step) : C.step; why = lastRir >= 5 ? 'vlight' : 'light'; act = 'Kuorma'; }
-  else { R = Math.min(C.sets * C.hi, R + C.add); why = 'reps'; act = 'Toistot'; }
-  if (!['bad', 'return', 'start'].includes(why) && load < minLoad) { load = minLoad; why += '+min'; }
-  return { load, reps: R, why, act };
-}
+// Lukee v3-säännöt suoraan sovelluksesta (index.html, <v3-rules>-lohko),
+// jotta simulaatio ja sovellus käyttävät samaa koodia.
+import fs from 'node:fs';
+const html = fs.readFileSync(new URL('../../index.html', import.meta.url), 'utf8');
+const m = html.match(/\/\/ <v3-rules>([\s\S]*?)\/\/ <\/v3-rules>/);
+if (!m) throw new Error('v3-rules-lohkoa ei löydy index.html:stä');
+export const { V3_RULES, v3TrendStep, decideNextV3, v3SessionPrescription } =
+  new Function(`${m[1]}; return { V3_RULES, v3TrendStep, decideNextV3, v3SessionPrescription };`)();

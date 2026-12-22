@@ -90,6 +90,24 @@ Kun päivän aikana on tehty **viitesarja (ankkurisarja)** ~65–82 % 1RM ennen 
 
 Työsarjat eivät muuta päivän e1RM:ää, joten suositus pysyy vakaana harjoituksen ajan. "Käytä"-painike täyttää kuorman ja toistot.
 
+### Progressiomalli v3 (kokeellinen, oletuksena pois)
+
+Valitaan kohdasta Analyysi → ⚙ → **Progressiomalli**. Ohjaa kyykkyä ja maastavetoa, kun tavoite on perusvoima. Muut liikkeet, muut tavoitteet, kevennystreenit ja jakson kevennysviikot käyttävät v2.1:tä.
+
+Treenin runko: ankkuri → raskas ykkönen (87,5 %, hyvänä päivänä 90 %) → pääsarjat (kyykky 4 × 5–6, maastaveto 3 × 4–5) → kevennyssarja 65 %.
+
+| Edellinen treeni | Seuraavaksi |
+|---|---|
+| Raskain sarja jätti 0–1 toistoa | Toista sama |
+| 2–3 toistoa | Lisää toistoja (kyykky +2, maastaveto +1 koko treeniin) |
+| 4 toistoa tai enemmän | Lisää kuormaa (kyykky +2,5 kg, RIR ≥ 5: +5 kg; maastaveto +5 kg) |
+| Toistoikkuna täynnä | Lisää kuormaa, toistot ikkunan alarajalle |
+
+- Hyvä päivä (≥ +3 % omasta trendistä): kyykky +5 kg, maastaveto +7,5 kg. Huono päivä (≤ −4 %): −7 % ja yksi sarja pois, ei vaikuta seuraavaan treeniin. Tauko ≥ 14 pv: sama kuorma, yksi sarja vähemmän.
+- Pääsarjojen kuorma pidetään välillä 75 % voimatrendistä – 82,5 % päivän e1RM:stä.
+- Päivän e1RM lasketaan suoraan nopeudesta ilman vetoa vanhaan sarjamaksimiin. VL-raja on kyykyssä 30 % ja maastavedossa 35 %.
+- Säännöt ovat `index.html`:n `<v3-rules>`-lohkossa, josta myös simulaattori lukee ne. Tarkat raja-arvot ovat kokeellisia.
+
 ### Jaksosuunnittelija (Analyysi-välilehti)
 
 Blokkiperiodisaatio: **Kerääminen** (perusvoima 70–80 %) → **Muuntaminen** (maksimivoima 80–90 %) → **Realisointi** (piikkaus 85–95 %) → **Kevennys / testi**. Oletuspituudet 4 + 4 + 2 + 1 viikkoa, muokattavissa.
@@ -144,6 +162,8 @@ Erillinen analytiikkanäkymä, johon pääsee suoraan `index.html`:n valikosta (
 
 ```bash
 node tools/test_vbt.mjs        # VBT- ja baseStrength v2.1 -regressiotestit (index.html)
+node tools/progression-sim/n.mjs 1            # v3-sääntöjen 12 viikon simulaatio (siemen 1)
+node tools/progression-sim/app-v3.mjs 1       # sama sovelluksen oman v3-suunnitelman läpi
 node tools/test_dashboard.mjs  # Gpath Dashboard -yksikkötestit (dashboard.html)
 ```
 

@@ -352,6 +352,7 @@ function loadApp(opts = {}) {
       detectMergedReps, splitCurveReps, historyMedianRom, flagSuspectReps,
       analyzeSet, ownVelocityCost, computeDailyPlan, planAltHTML,
       readinessForDate, computeSessionReadiness, evaluateFatigueGuard,
+      V3_RULES, decideNextV3, v3SessionPrescription, v3TrendStep, isV3Active,
       getEffectiveLvSlopePerPct1RM, velocityDeltaToReadinessPct, getBaseStrengthZone, getCutoffPct, getRedVlPct,
       getPlanOverride, setPlanOverride, isSessionDeloadActive, handleDailyPlanClick,
       sessionProfile, recentProfile, e1rmTrend, weeklyVolume,
@@ -6107,6 +6108,131 @@ test('43. VBT baseStrength v2.1: e1RM readiness normalization, MEV + confirmatio
   assert.equal(pFgDismissed.isSessionDeload, false);
   const dismissedHtml = api.buildDailyPlanHTML(pFgDismissed, { withButtons: true, dateStr: '2026-11-15' });
   assert.ok(!dismissedHtml.includes('Kevennysehdotus'), 'Dismissed fatigue guard must not keep showing deload banner');
+});
+
+test('44. Progressiomalli v3 (kokeellinen): oletuksena pois, säännöt, rooli- ja päivälogiikka, vakaus kesken treenin & käyttöliittymä', async () => {
+  const { api, els } = loadApp();
+  api.vbtSettings.goal = 'baseStrength';
+  api.vbtSettings.mode = 'guided';
+  assert.equal(api.vbtSettings.progressionModel, 'v2.1', 'v3 pitää olla oletuksena pois päältä');
+
+  // Synteettinen nostaja: nopeus sovelluksen omasta %1RM-taulukosta, 1RM = T
+  const v0 = (k, w, T) => {
+    const t = api.LIFT_ANALYSIS[k].lv, p = w / T * 100;
+    let i = 0;
+    while (i < t.length - 2 && p > t[i + 1][0]) i++;
+    return t[i][1] + (p - t[i][0]) * (t[i + 1][1] - t[i][1]) / (t[i + 1][0] - t[i][0]);
+  };
+  const mk = (k, ex, w, n, T, cost, target = n) => ({ exercise: ex, weightKg: w, targetReps: target,
+    reps: Array.from({ length: n }, (_, i) => makeRep(+(v0(k, w, T) - cost * i).toFixed(3), k === 'squat' ? 66 : 42, { low: 0.4 })) });
+  const SQ = 'Jalkakyykky', DL = 'Maastaveto';
+  const sq = (w, n, cost = 0.02, T = 162) => mk('squat', SQ, w, n, T, cost);
+  const session = (date, main, T = 162) => ({ date, sets: [sq(100, 3, 0.005, T), sq(120, 3, 0.01, T), ...main] });
+  const plan = (ws, date, model = 'v3', ex = SQ) => {
+    api.workouts = JSON.parse(JSON.stringify(ws));
+    api.vbtSettings.progressionModel = model;
+    api.invalidateVbtCaches();
+    return api.computeDailyPlan(ex, date);
+  };
+  const warm = (date, T = 162) => session(date, [], T);
+  const rep4 = (w, n, cost) => Array.from({ length: 4 }, () => sq(w, n, cost));
+
+  // --- 44a. Pois päältä: v2.1-suunnitelma ei muutu eikä sisällä v3-kenttiä ---
+  const base = [session('2026-12-01', rep4(122.5, 5, 0.03)), warm('2026-12-08')];
+  const off = plan(base, '2026-12-08', 'v2.1');
+  assert.equal(off.model, undefined);
+  assert.equal(api.getCutoffPct(SQ, 78), 20, 'v2.1 VL-raja ei saa muuttua');
+
+  // --- 44b. Päällä: kaikki sarjat ja roolit ---
+  const on = plan(base, '2026-12-08');
+  assert.equal(on.model, 'v3');
+  assert.equal(on.v3.repList.length, 4);
+  assert.ok(on.v3.repList.every((r) => r >= 5 && r <= 6), `Kyykyn toistot 5–6, sai ${on.v3.repList}`);
+  assert.equal(on.v3.backReps, 8);
+  assert.equal(api.getCutoffPct(SQ, 78), 30, 'v3 VL-raja sallii 5–6 toistoa');
+  assert.equal(plan(base, '2026-12-08').goal.key, 'baseStrength');
+
+  // --- 44c. Säännöt puhtaasta funktiosta (sama koodi simulaattorissa) ---
+  const C = api.V3_RULES.squat;
+  const d = (o) => api.decideNextV3({ day: 'normal', afterRest: false, lastRir: 3, load: 125, reps: 20, cfg: C, minLoad: 100, ...o });
+  assert.deepEqual([d({ lastRir: 1 }).why, d({ lastRir: 1 }).load], ['hold', 125]);
+  assert.deepEqual([d({ lastRir: 1, minLoad: 130 }).load, d({ lastRir: 1, day: 'good' }).why], [125, 'hold'], 'Liian raskas treeni ei saa nostaa kuormaa');
+  assert.deepEqual([d({}).why, d({}).reps, d({}).load], ['reps', 22, 125]);
+  assert.deepEqual([d({ lastRir: 4 }).why, d({ lastRir: 4 }).load, d({ lastRir: 5 }).load], ['light', 127.5, 130]);
+  assert.deepEqual([d({ reps: 24 }).why, d({ reps: 24 }).load, d({ reps: 24 }).reps], ['full', 127.5, 20]);
+  assert.deepEqual([d({ day: 'good' }).load, d({ day: 'bad' }).load, d({ afterRest: true }).why], [130, 125, 'return']);
+  const rx = api.v3SessionPrescription({ dec: d({ day: 'bad' }), day: 'bad', afterRest: false, cfg: C, maxLoad: 200 });
+  assert.deepEqual([rx.load, rx.sets], [117.5, 3], 'Huono päivä −7 % ja −1 sarja');
+
+  // --- 44d. Lyhyet sarjat (3 × 135) eivät saa muuttua vitosiksi samalla painolla ---
+  const short = plan([session('2026-12-01', rep4(135, 3, 0.03)), warm('2026-12-08')], '2026-12-08');
+  assert.ok(short.v3.mainLoad <= 125, `3 × 135 → vitoset kevyemmällä, sai ${short.v3.mainLoad}`);
+
+  // --- 44e. Tauko 14 pv → sama kuorma, 1 sarja vähemmän, ei ykköstä ---
+  const rest = plan([session('2026-11-24', rep4(122.5, 5, 0.03)), warm('2026-12-08')], '2026-12-08');
+  assert.equal(rest.v3.why, 'return');
+  assert.deepEqual([rest.v3.repList.length, rest.v3.mainLoad, rest.v3.topLoad], [3, 122.5, null]);
+
+  // --- 44f. Hyvä ja huono päivä oman trendin mukaan; huono päivä ei muuta seuraavaa vertailua ---
+  const hist = ['2026-11-10', '2026-11-17', '2026-11-24', '2026-12-01'].map((x) => session(x, rep4(122.5, 5, 0.03)));
+  const good = plan([...hist, warm('2026-12-08', 173)], '2026-12-08');
+  const bad = plan([...hist, warm('2026-12-08', 151)], '2026-12-08');
+  assert.equal(good.dayState, 'good');
+  assert.equal(bad.dayState, 'bad');
+  assert.equal(bad.v3.topLoad, null);
+  assert.ok(good.v3.topLoad > good.v3.mainLoad);
+  api.workouts = JSON.parse(JSON.stringify([...hist, warm('2026-12-08', 151)]));
+  api.setPlanOverride(SQ, '2026-12-08', { forceNormal: true });
+  const forced = api.computeDailyPlan(SQ, '2026-12-08');
+  assert.ok(forced.v3.forcedNormal && forced.v3.mainLoad > bad.v3.mainLoad && forced.v3.repList.length === 4, 'Normaaliksi valittu päivä ei saa olla huonoa päivää kevyempi');
+  api.setPlanOverride(SQ, '2026-12-08', null);
+  const afterBad = plan([...hist, session('2026-12-08', rep4(112.5, 5, 0.02).slice(1), 151), warm('2026-12-15')], '2026-12-15');
+  assert.equal(afterBad.v3.last.load, 122.5, 'Huonon päivän kevennys ei saa olla seuraavan treenin lähtökuorma');
+
+  // --- 44g. Vakaus: päivän pääkuorma ei muutu, kun sarjoja tallentuu; vaiheet etenevät ja −5 % laukeaa ---
+  const days = [...hist];
+  const today = warm('2026-12-08');
+  let p = plan([...days, today], '2026-12-08');
+  const first = JSON.stringify([p.v3.mainLoad, p.v3.repList, p.v3.topLoad, p.v3.backLoad]);
+  const roles = [];
+  for (let g = 0; p.v3.nextStep && g < 10; g++) {
+    const n = p.v3.nextStep;
+    roles.push(n.role);
+    today.sets.push(sq(n.load, n.reps, n.role === 'main' ? 0.03 : 0.015));
+    p = plan([...days, today], '2026-12-08');
+    assert.equal(JSON.stringify([p.v3.mainLoad, p.v3.repList, p.v3.topLoad, p.v3.backLoad]), first, `Suunnitelma muuttui sarjan ${g + 1} jälkeen`);
+  }
+  assert.deepEqual(roles, ['top', 'main', 'main', 'main', 'main', 'back']);
+  assert.equal(p.v3.doneTon, today.sets.slice(2).reduce((s, x) => s + x.weightKg * x.reps.length, 0));
+  const hard = warm('2026-12-08');
+  hard.sets.push(sq(p.v3.topLoad, 1), sq(p.v3.mainLoad, 5, 0.075));
+  const ph = plan([...days, hard], '2026-12-08');
+  assert.ok(ph.adjust && ph.v3.nextStep.load < p.v3.mainLoad, 'Raskas sarja → loput −5 %');
+
+  // --- 44h. Maastaveto käyttää v3:a, penkki ja muut tavoitteet pysyvät v2.1:ssä, kevennystreeni ohittaa v3:n ---
+  const dl = (w, n, cost = 0.02) => mk('deadlift', DL, w, n, 172, cost);
+  const dlPlan = plan([{ date: '2026-12-01', sets: [dl(110, 3, 0.005), dl(130, 3), dl(135, 4), dl(135, 4), dl(135, 4)] },
+    { date: '2026-12-08', sets: [dl(110, 3, 0.005), dl(130, 3)] }], '2026-12-08', 'v3', DL);
+  assert.equal(dlPlan.model, 'v3');
+  assert.equal(dlPlan.v3.repList.length, 3);
+  const bench = { date: '2026-12-08', sets: [mk('bench', 'Penkkipunnerrus', 90, 3, 120, 0.02)] };
+  assert.notEqual((plan([bench], '2026-12-08', 'v3', 'Penkkipunnerrus') || {}).model, 'v3');
+  api.vbtSettings.goal = 'maxStrength';
+  assert.notEqual(plan(base, '2026-12-08').model, 'v3');
+  api.vbtSettings.goal = 'baseStrength';
+  api.workouts = JSON.parse(JSON.stringify(base));
+  api.setPlanOverride(SQ, '2026-12-08', { deload: 'load' });
+  assert.notEqual(api.computeDailyPlan(SQ, '2026-12-08').model, 'v3');
+  api.setPlanOverride(SQ, '2026-12-08', null);
+
+  // --- 44i. Kortti: molemmat näkymät ilman undefined/NaN-arvoja ---
+  for (const pl of [on, rest, good, bad, ph, p]) {
+    for (const o of [{ withButtons: true }, { withButtons: true, fullDetails: true }]) {
+      const html = api.buildDailyPlanHTML(pl, { ...o, dateStr: '2026-12-08' });
+      assert.ok(!/undefined|NaN|null/.test(html), html.match(/.{40}(undefined|NaN|null).{20}/)?.[0]);
+      assert.ok(html.includes('Kokonaiskuorma') && html.includes('v3'));
+    }
+  }
 });
 
 let failed = 0;

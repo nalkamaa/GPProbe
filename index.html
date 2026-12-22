@@ -6716,6 +6716,7 @@
       if (remote.vbtSettings && typeof remote.vbtSettings === 'object' && !Array.isArray(remote.vbtSettings)) {
         const merged = Object.assign({}, vbtSettings, remote.vbtSettings);
         if (!VBT_GOALS[merged.goal]) merged.goal = 'maxStrength';
+        if (merged.progressionModel !== 'v3') merged.progressionModel = 'v2.1';
         if (merged.audioMode !== 'loud' && merged.audioMode !== 'ambient') merged.audioMode = 'loud';
         if (!merged.mvtOverride || typeof merged.mvtOverride !== 'object' || Array.isArray(merged.mvtOverride)) merged.mvtOverride = {};
         if (!merged.refMax || typeof merged.refMax !== 'object' || Array.isArray(merged.refMax)) merged.refMax = {};
@@ -7414,12 +7415,14 @@
         refMax: {},
         barAxis: 'auto',
         mode: 'guided',
+        progressionModel: 'v2.1',
         cycle: null,
         planOverrides: {}
       },
       loadJSON(KEY_VBT_SETTINGS, {}) || {}
     );
     if (!VBT_GOALS[vbtSettings.goal]) vbtSettings.goal = 'maxStrength';
+    if (vbtSettings.progressionModel !== 'v3') vbtSettings.progressionModel = 'v2.1';
     if (vbtSettings.audioMode !== 'loud' && vbtSettings.audioMode !== 'ambient') vbtSettings.audioMode = 'loud';
     if (!vbtSettings.mvtOverride || typeof vbtSettings.mvtOverride !== 'object' || Array.isArray(vbtSettings.mvtOverride)) vbtSettings.mvtOverride = {};
     if (!vbtSettings.refMax || typeof vbtSettings.refMax !== 'object' || Array.isArray(vbtSettings.refMax)) vbtSettings.refMax = {};
@@ -7596,6 +7599,7 @@
       const dateStr = opts && opts.dateStr ? opts.dateStr : null;
       const waveDelta = cutoffWaveDelta(dateStr);
       const sessionDeload = !!(opts && opts.deload) || (dateStr ? !!isSessionDeloadActive(exerciseName, dateStr) : false);
+      if (isV3Active(exerciseName) && !sessionDeload && !(waveDelta < 0)) return V3_RULES[k].vl;
       if (g.key === 'baseStrength' && (k === 'squat' || k === 'bench') && Number.isFinite(pct1RM)) {
         const z = getBaseStrengthZone(k, pct1RM);
         if (sessionDeload) return Math.min(15, z.cutoff);
@@ -7610,6 +7614,7 @@
     function getRedVlPct(exerciseName, pct1RM) {
       const g = getGoal();
       const cfg = getLiftCfg(exerciseName);
+      if (cfg && isV3Active(exerciseName)) return V3_RULES[cfg.id].redVl;
       if (g.key === 'baseStrength' && cfg && (cfg.id === 'squat' || cfg.id === 'bench') && Number.isFinite(pct1RM)) {
         return getBaseStrengthZone(cfg.id, pct1RM).redVl;
       }
@@ -7704,7 +7709,8 @@
         e1rmTrend: new Map(),
         dailyPlan: new Map(),
         readiness: new Map(),
-        sessionReadiness: new Map()
+        sessionReadiness: new Map(),
+        v3Session: new Map()
       };
     }
     function getVbtCaches() {
@@ -7916,7 +7922,7 @@
         : '';
       const ov = vbtSettings.planOverrides || {};
       const ovSig = Object.keys(ov).sort().map((k) => `${k}:${ov[k] && ov[k].forceNormal ? 1 : 0}:${ov[k] && ov[k].deload || ''}`).join(',');
-      return `${workoutsVersion}|${vbtSettings.velocityMetric}|${vbtSettings.goal}|${rmSig}|${moSig}|${cycSig}|${ovSig}`;
+      return `${workoutsVersion}|${vbtSettings.progressionModel}|${vbtSettings.velocityMetric}|${vbtSettings.goal}|${rmSig}|${moSig}|${cycSig}|${ovSig}`;
     }
     function learnedMvt(liftKey) {
       const caches = getVbtCaches();
@@ -7968,7 +7974,7 @@
       const cfg = getLiftCfg(exercise);
       const mvtInfo = getEffectiveMvt(exercise);
       const mvt = mvtInfo ? mvtInfo.value : null;
-      const anchor1RM = getAnchor1RM(exercise);
+      const anchor1RM = opts.anchor1RM > 0 ? opts.anchor1RM : getAnchor1RM(exercise);
       let effDate = opts.dateStr;
       if (!effDate && reps[0] && Number(reps[0].t) > 0) {
         const d0 = new Date(Number(reps[0].t));
@@ -8883,6 +8889,7 @@
       if (isFreeMode() || !a || !a.cfg || a.isWarmup) return null;
       if (!opts || opts.isRef || opts.isWorkSet !== true) return null;
       if (opts.plan && opts.plan.remainingSets <= 0) return null;
+      if (opts.plan && opts.plan.model === 'v3') return null; // v3 lisää toistot treenien välillä, ei kesken treenin
       const validCount = a.valid ? a.valid.length : 0;
       const completedCount = a.completedCount ?? validCount;
       if (!(validCount >= 1) || !(completedCount >= targetReps)) return null;
@@ -9306,7 +9313,18 @@
       // Daily plan (VBT / Prilepin)
       if (planEl) {
         const plan = cfg ? computeDailyPlan(anaExercise, anaDate) : null;
-        const refTableHtml = plan && plan.goal.key === 'baseStrength'
+        const refTableHtml = plan && plan.model === 'v3'
+          ? `<details class="details-toggle"><summary>▸ v3-mallin säännöt</summary>
+            <table class="ana-table" style="margin-top:4px;"><thead><tr><th>Edellinen treeni</th><th>Seuraavaksi</th></tr></thead>
+            <tbody>
+              <tr><td>Varastossa 0–1 toistoa</td><td>Toista sama</td></tr>
+              <tr><td>Varastossa 2–3 toistoa</td><td>Lisää toistoja</td></tr>
+              <tr><td>Varastossa 4+ toistoa</td><td>Lisää kuormaa</td></tr>
+              <tr><td>Toistoikkuna täynnä</td><td>Lisää kuormaa, toistot alas</td></tr>
+              <tr><td>Hyvä päivä (≥ +3 %)</td><td>Lisää kuormaa enemmän</td></tr>
+              <tr><td>Huono päivä (≤ −4 %)</td><td>−7 % ja yksi sarja pois</td></tr>
+            </tbody></table></details>`
+          : plan && plan.goal.key === 'baseStrength'
           ? `<details class="details-toggle"><summary>▸ Perusvoiman VBT-taulukko (v2.1)</summary>
             <table class="ana-table" style="margin-top:4px;"><thead><tr><th>% e1RM</th><th>Toistot</th><th>Kyykky VL (pun.)</th><th>Penkki VL (pun.)</th><th>RIR</th></tr></thead>
             <tbody>
@@ -9420,6 +9438,12 @@
           <div class="row"><label class="small" for="anaGoalSelect">Harjoitustavoite</label>
             <select id="anaGoalSelect" ${cycKey ? 'disabled' : ''}>${Object.values(VBT_GOALS).map((g) => `<option value="${g.key}" ${g.key === effectiveGoal ? 'selected' : ''}>${g.label}</option>`).join('')}</select></div>
           ${cycKey ? '<div style="font-size:11px; color:#93c5fd;">Jaksosuunnittelija ohjaa tavoitetta automaattisesti (Jakso-välilehti).</div>' : ''}
+          <div class="row"><label class="small" for="anaModelSelect">Progressiomalli</label>
+            <select id="anaModelSelect">
+              <option value="v2.1" ${vbtSettings.progressionModel !== 'v3' ? 'selected' : ''}>v2.1 (nykyinen)</option>
+              <option value="v3" ${vbtSettings.progressionModel === 'v3' ? 'selected' : ''}>v3 (kokeellinen)</option>
+            </select></div>
+          ${vbtSettings.progressionModel === 'v3' ? `<div id="anaModelInfo" style="font-size:11px; color:#93c5fd;">${effectiveGoal === 'baseStrength' ? 'v3 ohjaa kyykkyä ja maastavetoa. Muut liikkeet käyttävät v2.1:tä.' : 'v3 toimii vain, kun harjoitustavoite on perusvoima. Nyt käytössä on v2.1.'}</div>` : ''}
           <div class="row"><label class="small" for="anaMetricSelect">Analyysinopeus</label>
             <select id="anaMetricSelect">
               <option value="mv" ${vbtSettings.velocityMetric === 'mv' ? 'selected' : ''}>MV – koko konsentrinen keskinopeus</option>
@@ -9495,6 +9519,7 @@
           </div>
         </details>`;
       el.querySelector('#anaGoalSelect').addEventListener('change', (e) => { vbtSettings.goal = e.target.value; saveVbtSettings(); onVbtSettingsChanged(); });
+      el.querySelector('#anaModelSelect').addEventListener('change', (e) => { vbtSettings.progressionModel = e.target.value === 'v3' ? 'v3' : 'v2.1'; saveVbtSettings(); onVbtSettingsChanged(); });
       el.querySelector('#anaMetricSelect').addEventListener('change', (e) => { vbtSettings.velocityMetric = e.target.value; saveVbtSettings(); onVbtSettingsChanged(); });
       el.querySelector('#anaCutoffSound').addEventListener('change', (e) => { vbtSettings.cutoffSound = e.target.checked; saveVbtSettings(); });
       el.querySelector('#anaLoweringWarnSound').addEventListener('change', (e) => { vbtSettings.loweringWarnSound = e.target.checked; saveVbtSettings(); });
@@ -10085,10 +10110,341 @@
       const caches = getVbtCaches();
       const cacheKey = `${exercise}|${dateStr || ''}`;
       if (caches.dailyPlan.has(cacheKey)) return caches.dailyPlan.get(cacheKey);
-      const res = _computeDailyPlanImpl(exercise, dateStr, cfg);
+      let res = _computeDailyPlanImpl(exercise, dateStr, cfg);
+      // v3 vain työsarjavaiheessa; kevennystreenit ja jakson kevennysviikot jäävät v2.1:n hoidettaviksi
+      if (res && isV3Active(exercise) && !res.isSessionDeload) {
+        const cst = getCycleState(dateStr);
+        const lightWeek = cst && !cst.finished && !cst.notStarted && ['deload', 'taper', 'test'].includes(cst.wave);
+        const roles = v3SessionRoles(exercise, dateStr);
+        // v3 pitää suunnitelman voimassa, vaikka v2.1 kadottaisi viitesarjan kesken treenin
+        const ready = roles.anchors.length > 0 && (res.stage === 'plan' || roles.after.length > 0);
+        if (!lightWeek && ready) res = computeV3Plan(exercise, dateStr, cfg, res);
+      }
       caches.dailyPlan.set(cacheKey, res);
       return res;
     }
+
+    // =====================================================================
+    // ===  PROGRESSIOMALLI v3 (kokeellinen, oletuksena pois päältä)      ===
+    // =====================================================================
+    // Kyykky & maastaveto perusvoimassa. v2.1 lasketaan aina ensin; v3 korvaa siitä vain työsarjasuunnitelman.
+    // Säännöt <v3-rules>-merkkien välissä ovat puhtaita funktioita: tools/progression-sim lukee ne tästä tiedostosta,
+    // joten simulaatio ja sovellus käyttävät aina samaa koodia.
+    // <v3-rules>
+    const V3_RULES = {
+      squat:    { sets: 4, lo: 5, hi: 6, step: 2.5, good: 5,   add: 2, back: 8, min: 0.75, max: 0.825, vl: 30, redVl: 35 },
+      deadlift: { sets: 3, lo: 4, hi: 5, step: 5,   good: 7.5, add: 1, back: 6, min: 0.75, max: 0.825, vl: 35, redVl: 40 }
+    };
+    // Päivän voima (e) verrattuna omaan nousevaan trendiin → hyvä / normaali / huono päivä
+    function v3TrendStep(st, e) {
+      if (st.lvl === null) return { day: 'normal', rd: null, st: { lvl: e, tr: st.tr, nObs: st.nObs + 1 } };
+      const pred = st.lvl + st.tr;
+      const rd = (e - pred) / pred * 100;
+      let day = 'normal';
+      if (st.nObs >= 3) { if (rd >= 3) day = 'good'; else if (rd <= -4) day = 'bad'; }
+      // poikkeava päivä siirtää trendiä vain vähän
+      const lvl = pred + (day === 'normal' ? 0.5 : 0.15) * (e - pred);
+      const tr = Math.max(-0.5, Math.min(4, 0.7 * st.tr + 0.3 * (lvl - st.lvl)));
+      return { day, rd, st: { lvl, tr, nObs: st.nObs + 1 } };
+    }
+    // Seuraava kuorma ja toistot (reps = pääsarjojen toistot yhteensä)
+    function decideNextV3({ day, afterRest, lastRir, load, reps, cfg, minLoad }) {
+      const C = cfg;
+      let R = reps, why;
+      if (lastRir === null) why = 'start';
+      else if (afterRest) why = 'return';
+      else if (day === 'bad') why = 'bad';
+      else if (lastRir <= 1) why = 'hold';
+      else if (day === 'good') {
+        load += C.good; why = 'good';
+        if (R >= C.sets * C.hi) R = C.sets * C.lo;
+      } else if (R >= C.sets * C.hi) { load += C.step; R = C.sets * C.lo; why = 'full'; }
+      else if (lastRir >= 5) { load += Math.max(5, C.step); why = 'vlight'; }
+      else if (lastRir >= 4) { load += C.step; why = 'light'; }
+      else { R = Math.min(C.sets * C.hi, R + C.add); why = 'reps'; }
+      let floored = false;
+      if (!['bad', 'return', 'start', 'hold'].includes(why) && load < minLoad) { load = minLoad; floored = true; }
+      return { load, reps: R, why, floored };
+    }
+    // Päätöksestä päivän pääsarjoiksi: huono päivä −7 % ja −1 sarja, paluu −1 sarja, katto 82,5 % päivän e1RM:stä
+    function v3SessionPrescription({ dec, day, afterRest, cfg, maxLoad }) {
+      const C = cfg;
+      const round = (x) => Math.round(x / 2.5) * 2.5;
+      let w = dec.load, sets = C.sets, R = dec.reps, capped = false;
+      if (day === 'bad') w = round(w * 0.93);
+      if (day === 'bad' || afterRest) { sets = C.sets - 1; R = Math.round(R / C.sets * sets); }
+      if (w > maxLoad && dec.why !== 'start') { w = maxLoad; capped = true; }
+      const base = Math.floor(R / sets), extra = R - base * sets;
+      return { load: w, sets, capped, repList: Array.from({ length: sets }, (_, i) => base + (i < extra ? 1 : 0)) };
+    }
+    // </v3-rules>
+    const V3_REST_GAP_DAYS = 14; // ≥ 14 pv liikkeen edellisestä treenistä = paluu tauolta (viikkorytmissä yksi väliin jäänyt viikko)
+
+    function isV3Active(exercise) {
+      const k = getLiftKey(exercise);
+      return vbtSettings.progressionModel === 'v3' && !!(k && V3_RULES[k]) && getGoal().key === 'baseStrength';
+    }
+
+    // Paras näyttö 1RM:stä ENNEN päivää: päivän omat sarjat eivät saa muuttaa päivän suunnitelmaa kesken treenin
+    function v3AnchorBefore(exercise, dateStr) {
+      const rm = getRefMax(exercise);
+      let best = rm ? rm.e1RM : 0;
+      setsForExercise(exercise, (d) => d < dateStr).forEach(({ set }) => {
+        const n = Number(set.repCountOverride) > 0 ? Math.round(Number(set.repCountOverride)) : set.reps.length;
+        if (n >= 1 && n <= 8 && (!best || set.weightKg >= best * 0.78)) best = Math.max(best, calcRef1RM(set.weightKg, n) || 0);
+      });
+      return best || null;
+    }
+
+    // Yhden treenipäivän roolit: ankkurit → raskas ykkönen → pääsarjat → kevennyssarja
+    function v3SessionRoles(exercise, dateStr) {
+      const cache = getVbtCaches().v3Session;
+      const key = `${exercise}|${dateStr}`;
+      if (cache.has(key)) return cache.get(key);
+      const best1RM = v3AnchorBefore(exercise, dateStr);
+      const list = setsForExercise(exercise, (d) => d === dateStr)
+        .sort((x, y) => x.sIdx - y.sIdx)
+        .map(({ set, sIdx }) => {
+          const a = analyzeSet(set.reps, exercise, set.weightKg, { dateStr, touchAndGo: !!set.touchAndGo, anchor1RM: best1RM });
+          const x = { set, sIdx, a };
+          x.reps = planRepsOf(x);
+          x.eff = Math.max(x.reps, Number(set.targetReps) || 0);
+          return x;
+        })
+        .filter((x) => x.reps > 0);
+      const anchors = [];
+      let lastAnchorPos = -1;
+      for (let i = 0; i < list.length; i++) {
+        const x = list[i];
+        const pct = best1RM ? x.set.weightKg / best1RM * 100 : x.a.pct1RM;
+        const ok = x.a.vBest > 0 && x.a.valid.length > 0 && pct !== null;
+        const prev = anchors[anchors.length - 1];
+        if (prev && (x.eff >= 4 || x.set.weightKg <= prev.set.weightKg || (x.eff <= 2 && pct >= 80) || pct > REF_PCT_MAX)) break;
+        if (!ok) continue;
+        if (x.set.isAnchor === true || (pct >= 64 && pct <= REF_PCT_MAX)) { anchors.push(x); lastAnchorPos = i; }
+      }
+      // Päivän voima suoraan nopeudesta (%1RM-taulukko), EI vedettynä vanhaan sarjamaksimiin: muuten arvio jää kehityksestä jälkeen.
+      // Ankkurit 65 %, raskain lähestymissarja 35 %. Taso kalibroidaan v3Scale-funktiossa.
+      let raw = null;
+      if (anchors.length) {
+        const cfg = getLiftCfg(exercise);
+        const mvt = getEffectiveMvt(exercise).value;
+        const rawOf = (x) => x.set.weightKg / (pctFromVelocityTable(cfg, x.a.vBest - taperedMvtShift(cfg, mvt, x.a.vBest)) / 100);
+        const mean = (arr) => arr.reduce((t, x) => t + rawOf(x), 0) / arr.length;
+        raw = mean(anchors);
+        const firstPos = list.indexOf(anchors[0]);
+        const appr = list.slice(0, firstPos).filter((x) => x.a.vBest > 0 && x.a.valid.length >= 2 && x.set.weightKg >= raw * 0.58)
+          .sort((x, y) => y.set.weightKg - x.set.weightKg)[0];
+        if (appr) raw = 0.65 * raw + 0.35 * rawOf(appr);
+      }
+      const res = { date: dateStr, list, anchors, after: list.slice(lastAnchorPos + 1), raw };
+      cache.set(key, res);
+      return res;
+    }
+
+    // Menneen treenin pääsarjat: eniten toistoja kerännyt kuorma (+ saman treenin −5 % pudotukset)
+    function v3MainOf(roles, C, exercise) {
+      const e = v3AnchorBefore(exercise, roles.date);
+      const cand = roles.list.filter((x) => x.reps >= 3 && (e ? x.set.weightKg >= e * 0.68 : !x.a.isWarmup));
+      if (!cand.length) return null;
+      const byLoad = new Map();
+      cand.forEach((x) => byLoad.set(x.set.weightKg, (byLoad.get(x.set.weightKg) || 0) + x.reps));
+      const mode = [...byLoad.entries()].sort((x, y) => y[1] - x[1] || y[0] - x[0])[0][0];
+      const maxReps = Math.max(...cand.filter((x) => x.set.weightKg === mode).map((x) => x.reps));
+      const start = roles.list.findIndex((x) => x.set.weightKg === mode ? x.reps >= 3
+        : (x.set.weightKg > mode && x.set.weightKg <= mode * 1.08 && x.reps >= Math.max(4, maxReps - 1)));
+      const block = roles.list.slice(start).filter((x) => x.reps >= 2 && x.set.weightKg >= mode * 0.9 && x.set.weightKg <= mode * 1.08);
+      const rirs = block.map((x) => x.a.rirEnd).filter((r) => r !== null);
+      const mean = block.reduce((s, x) => s + x.reps, 0) / block.length;
+      // 1RM-arvio tehdyistä toistoista + varastoon jääneistä (kalibrointia varten)
+      const ev = block.filter((x) => x.a.rirEnd !== null && x.reps >= 3).map((x) => calcRef1RM(x.set.weightKg, Math.min(10, x.reps + Math.min(5, x.a.rirEnd))));
+      return {
+        evidence: ev.length ? vbtMedian(ev) : null,
+        date: roles.date, load: roles.list[start].set.weightKg, sets: block.length,
+        reps: Math.max(C.sets * C.lo, Math.min(C.sets * C.hi, Math.round(mean * C.sets))),
+        maxReps: Math.max(...block.map((x) => x.reps)),
+        repsTxt: block.map((x) => x.reps).join(','),
+        rir: rirs.length ? Math.min(...rirs) : null
+      };
+    }
+
+    // Nopeusarvion taso: mediaani (näyttö / nopeusarvio), rajattu ±12 %. Näyttö = suurempi näistä:
+    // pääsarjojen arvio (toistot + varastoon jääneet) tai siihen päivään mennessä todistettu 1RM.
+    // Edellinen nousee kehityksen mukana, jälkimmäinen estää lyhyitä raskaita sarjoja painamasta tasoa liian alas.
+    function v3Scale(sessions, exercise, dateStr) {
+      const r = sessions.filter((p) => p.raw).map((p) => Math.max((p.main && p.main.evidence) || 0, v3AnchorBefore(exercise, p.date || dateStr) || 0) / p.raw).filter((x) => x > 0);
+      return r.length ? Math.max(0.88, Math.min(1.12, vbtMedian(r))) : 1;
+    }
+
+    function v3RepsTxt(list, load) {
+      const same = list.every((r) => r === list[0]);
+      return same ? `${list.length} × ${list[0]} @ ${load} kg` : `${list.join(' + ')} @ ${load} kg`;
+    }
+
+    function computeV3Plan(exercise, dateStr, cfg, base) {
+      const C = V3_RULES[cfg.id];
+      const today = v3SessionRoles(exercise, dateStr);
+      // --- päiväkunto oman trendin suhteen ---
+      const priorDates = [...new Set(setsForExercise(exercise, (d) => d < dateStr && d >= addDaysIso(dateStr, -84)).map((x) => x.date))].sort();
+      const prior = priorDates.map((d) => {
+        const roles = v3SessionRoles(exercise, d);
+        return { date: d, day: 'normal', raw: roles.raw, main: v3MainOf(roles, C, exercise) };
+      });
+      const scale = v3Scale(prior.some((p) => p.raw) ? prior : [{ raw: today.raw }], exercise, dateStr);
+      const e1RM = today.raw * scale;
+      let st = { lvl: null, tr: 1, nObs: 0 };
+      prior.forEach((p) => {
+        if (p.raw) { const s = v3TrendStep(st, p.raw * scale); st = s.st; p.day = s.day; }
+        if (getPlanOverride(exercise, p.date).forceNormal) p.day = 'normal';
+      });
+      const step = v3TrendStep(st, e1RM);
+      const forcedNormal = !!getPlanOverride(exercise, dateStr).forceNormal && step.day === 'bad';
+      const day = forcedNormal ? 'normal' : step.day;
+      const e = forcedNormal ? step.st.lvl : e1RM; // valittu normaali päivä → kuormat voimatrendistä, ei päivän matalasta arviosta
+
+      // --- vertailutreeni: viimeisin, joka ei ollut huono päivä eikä kevennystreeni ---
+      const withMain = prior.filter((p) => p.main && !isSessionDeloadActive(exercise, p.date));
+      const last = [...withMain].reverse().find((p) => p.day !== 'bad') || withMain[withMain.length - 1] || null;
+      const lastDate = priorDates.length ? priorDates[priorDates.length - 1] : null;
+      const gapDays = lastDate ? Math.round((new Date(dateStr + 'T12:00:00') - new Date(lastDate + 'T12:00:00')) / 864e5) : null;
+      const afterRest = gapDays !== null && gapDays >= V3_REST_GAP_DAYS && !!last;
+
+      const minLoad = plateRound(step.st.lvl * C.min);
+      const maxLoad = plateRound(e * C.max);
+      // Sama paino pidemmillä sarjoilla olisi raskaampi treeni: jos kaikki sarjat jäivät toistoikkunan alle, kuorma lasketaan uudelleen
+      const tooShort = !!last && last.main.maxReps < C.lo;
+      const startLoad = plateRound((day === 'bad' ? step.st.lvl : e) * 0.76); // huonon päivän −7 % tulee erikseen
+      const dec = last && !tooShort
+        ? decideNextV3({ day, afterRest, lastRir: last.main.rir, load: last.main.load, reps: last.main.reps, cfg: C, minLoad })
+        : decideNextV3({ day, afterRest, lastRir: null, load: last ? Math.min(last.main.load, startLoad) : startLoad, reps: C.sets * C.lo, cfg: C, minLoad });
+      const rx = v3SessionPrescription({ dec, day, afterRest, cfg: C, maxLoad });
+
+      const recentMain = withMain.filter((p) => p.date >= addDaysIso(dateStr, -35)).length;
+      const topLoad = (recentMain >= 2 && day !== 'bad' && !afterRest) ? plateRound(e * (day === 'good' ? 0.9 : 0.875)) : null;
+      const backLoad = plateRound(e * 0.65);
+
+      // --- tehty tänään ---
+      const main = [], tops = [], backs = [];
+      today.after.forEach((x) => {
+        const w = x.set.weightKg;
+        if (x.eff <= 2 && w >= rx.load * 1.03) tops.push(x);
+        else if (main.length < rx.sets && w >= rx.load * 0.88) main.push(x);
+        else if (main.length && w < rx.load * 0.97) backs.push(x);
+        else if (main.length && x.eff >= 3) main.push(x);
+      });
+      const doneSets = main.length;
+      const remainingSets = Math.max(0, rx.sets - doneSets);
+      const lastW = doneSets ? main[doneSets - 1] : null;
+      let load = lastW ? lastW.set.weightKg : rx.load;
+      let adjust = null;
+      if (lastW && remainingSets > 0 && lastW.a.rirEnd !== null && lastW.a.rirEnd <= 1) {
+        const from = load;
+        load = Math.min(from - 2.5, plateRound(from * 0.95));
+        adjust = {
+          type: 'down', load, reps: rx.repList[doneSets],
+          text: `${doneSets}. pääsarja ${lastW.a.rirEnd <= 0 ? 'ei jättänyt toistoja varastoon' : 'jätti vain noin 1 toiston varastoon'} → loput sarjat <strong>${String(load).replace('.', ',')} kg</strong> (−5 %). Ensi kerralla toistetaan sama kuorma.`
+        };
+      }
+      const nextReps = remainingSets > 0 ? rx.repList[doneSets] : rx.repList[rx.repList.length - 1];
+      const nextStep = (topLoad && !tops.length && !doneSets) ? { role: 'top', load: topLoad, reps: 1 }
+        : remainingSets > 0 ? { role: 'main', load, reps: nextReps }
+          : !backs.length ? { role: 'back', load: backLoad, reps: C.back } : null;
+
+      const ton = (arr) => arr.reduce((s, x) => s + x.set.weightKg * x.reps, 0);
+      const plannedTon = (topLoad || 0) + rx.load * rx.repList.reduce((s, r) => s + r, 0) + backLoad * C.back;
+      const doneTon = ton(tops) + ton(main) + ton(backs);
+
+      // --- perustelut ---
+      const notes = [];
+      const rd = step.rd;
+      const rdTxt = rd === null ? '' : `${rd >= 0 ? '+' : ''}${rd.toFixed(1).replace('.', ',')} % omasta trendistä`;
+      const kg = (n) => `${String(n).replace('.', ',')} kg`;
+      if (forcedNormal) notes.push(`Päivän voima ${rdTxt}, mutta valitsit normaalin päivän.`);
+      else if (day === 'good') notes.push(`Hyvä päivä: voima ${rdTxt} (raja +3 %).`);
+      else if (day === 'bad') notes.push(`Huono päivä: voima ${rdTxt} (raja −4 %). Kevennys ei vaikuta seuraavaan treeniin.`);
+      else notes.push(rd === null ? 'Normaali päivä: vertailutrendiä ei vielä ole.' : `Normaali päivä: voima ${rdTxt}.`);
+      if (last) notes.push(`Vertailutreeni ${fmtDateFi(last.date)}: ${last.main.repsTxt} toistoa @ ${kg(last.main.load)}, raskain sarja jätti ${last.main.rir === null ? 'tuntemattoman määrän toistoja' : `~${last.main.rir} toistoa`} varastoon.`);
+      const whyTxt = {
+        start: tooShort ? `Edelliset sarjat olivat alle ${C.lo} toistoa. Sama paino ${C.lo} toistolla olisi raskaampi → kuorma noin 76 % päivän e1RM:stä.` : last ? 'Varastoon jääneitä toistoja ei saatu mitattua → sama kuorma ja toistot.' : 'Ei aiempia pääsarjoja → aloitus noin 76 %:sta päivän e1RM:stä.',
+        return: `Edellisestä treenistä ${gapDays} pv → paluu samalla kuormalla ja yhtä sarjaa vähemmällä.`,
+        bad: '−7 % kuormaa ja yksi sarja pois, ei raskasta ykköstä.',
+        hold: 'Varastoon jäi enintään 1 toisto → toista sama kuorma ennen seuraavaa korotusta.',
+        good: `Hyvä päivä → +${kg(C.good)}.`,
+        full: `Toistoikkuna täynnä (${C.sets} × ${C.hi}) → +${kg(C.step)} ja toistot alas ${C.lo}:een.`,
+        vlight: `Varastoon jäi vähintään 5 toistoa → +${kg(Math.max(5, C.step))} samoilla toistoilla.`,
+        light: `Varastoon jäi 4 toistoa → +${kg(C.step)} samoilla toistoilla.`,
+        reps: `Varastoon jäi 2–3 toistoa → sama kuorma, +${C.add} ${C.add === 1 ? 'toisto' : 'toistoa'} koko treeniin.`
+      };
+      notes.push(whyTxt[dec.why]);
+      if (day === 'bad' && dec.why !== 'bad') notes.push(whyTxt.bad);
+      if (afterRest && dec.why !== 'return') notes.push(`Edellisestä treenistä ${gapDays} pv → yksi sarja vähemmän.`);
+      if (dec.floored) notes.push(`Kuorma nostettu alarajaan ${kg(minLoad)} (75 % voimatrendistä).`);
+      if (rx.capped) notes.push(`Kuorma rajattu ylärajaan ${kg(maxLoad)} (82,5 % päivän e1RM:stä).`);
+
+      const pct = load / e1RM * 100;
+      const cutoff = getCutoffPct(exercise, pct, { dateStr });
+      const mvt = getEffectiveMvt(exercise).value;
+      const v0 = velocityFromPctTable(cfg, pct) + taperedMvtShift(cfg, mvt, velocityFromPctTable(cfg, pct));
+      const v21 = base.stage === 'plan' ? { sets: base.sets, reps: base.reps, load: base.load } : null;
+      return Object.assign({}, base, {
+        stage: 'plan', model: 'v3', mvt, e1RM, dayState: day, isBadDay: day === 'bad' && cfg.id !== 'deadlift', isDlBadDay: day === 'bad' && cfg.id === 'deadlift',
+        readiness: rd, readinessSrc: 'trend', readinessDeltaV: null, readinessDetail: null,
+        ref: today.anchors[today.anchors.length - 1],
+        load, reps: nextReps, sets: Math.max(rx.sets, doneSets), pct, row: prilepinRow(pct), zone: getBaseStrengthZone(cfg.id, pct),
+        cutoff, redVl: getRedVlPct(exercise, pct), v0, vCut: v0 * (1 - cutoff / 100),
+        loLoad: minLoad, hiLoad: maxLoad, notes, adjust, doneSets, remainingSets,
+        doneReps: main.reduce((s, x) => s + x.reps, 0),
+        remainingReps: rx.repList.slice(doneSets).reduce((s, r) => s + r, 0),
+        volume: rx.repList.reduce((s, r) => s + r, 0),
+        progression: null, alt: null, alts: [], lightDay: false, lightDayBonusSets: 0,
+        badDayDone: false, badDayConfirmNormal: null, ignoredShortSetNotice: null, ignoredShortSetsCount: 0,
+        v3: {
+          why: dec.why, repList: rx.repList, mainLoad: rx.load, mainSets: rx.sets, topLoad, backLoad, backReps: C.back,
+          topDone: tops.length, backDone: backs.length, nextStep, afterRest, gapDays, forcedNormal, last: last ? last.main : null,
+          trend: step.st.lvl, scale, plannedTon, doneTon, v21, minLoad, maxLoad
+        }
+      });
+    }
+
+    function buildV3PlanHTML(plan, opts, fgHtml, forecastHtml, dateStr) {
+      const v = plan.v3;
+      const kg = (n) => String(n).replace('.', ',');
+      const roleLbl = { top: 'Raskas ykkönen', main: `Pääsarja ${plan.doneSets + 1}/${plan.sets}`, back: 'Kevennyssarja' };
+      const rd = plan.readiness;
+      const dayLbl = { good: 'Hyvä päivä', normal: 'Normaali päivä', bad: 'Huono päivä' }[plan.dayState];
+      const dayCls = plan.dayState === 'good' ? 'green' : (plan.dayState === 'bad' ? 'red' : '');
+      const n = v.nextStep;
+      const btn = opts.withButtons && n
+        ? `<button type="button" class="primary" data-plan-apply="${n.load}|${n.reps}" style="width:100%; min-height:46px; font-size:15px; margin-bottom:8px;">${roleLbl[n.role]}: ${kg(n.load)} kg × ${n.reps}</button>`
+        : (!n ? '<div class="green" style="font-size:13px; font-weight:700; margin-bottom:8px;">Päivän sarjat tehty ✓</div>' : '');
+      const exAttr = `data-plan-ex="${escHtml(plan.exercise)}" data-plan-date="${escHtml(dateStr)}"`;
+      const normalBtn = opts.withButtons && plan.dayState === 'bad' && plan.remainingSets > 0
+        ? `<button type="button" data-plan-override="normal" ${exAttr} style="width:100%; min-height:40px; font-size:13px; margin-bottom:8px;">Tee normaalin päivän treeni</button>` : '';
+      const line = (role, done, label, txt) => {
+        const active = n && n.role === role;
+        return `<div class="v3-step" style="display:flex; justify-content:space-between; gap:8px; font-size:13px; padding:3px 0; ${active ? '' : 'color:var(--muted);'}"><span>${done ? '<span class="green">✓</span> ' : ''}${label}</span><strong style="${active ? 'color:var(--text);' : ''}">${txt}</strong></div>`;
+      };
+      const steps = `<div style="margin:2px 0 6px;">
+        ${v.topLoad ? line('top', v.topDone > 0, 'Raskas ykkönen', `1 × 1 @ ${kg(v.topLoad)} kg`) : ''}
+        ${line('main', plan.remainingSets === 0, `Pääsarjat ${plan.doneSets}/${plan.sets}`, v3RepsTxt(v.repList, kg(v.mainLoad)))}
+        ${line('back', v.backDone > 0, 'Kevennyssarja', `1 × ${v.backReps} @ ${kg(v.backLoad)} kg`)}
+      </div>`;
+      const frac = Math.min(1, v.doneTon / Math.max(1, v.plannedTon));
+      const tonHtml = `<div class="progress-bar" style="margin:6px 0 4px;"><div class="progress-fill ${n ? '' : 'done'}" style="width:${Math.round((n ? Math.min(0.98, frac) : 1) * 100)}%"></div></div>
+        <div style="font-size:12px; color:var(--muted);">Kokonaiskuorma <strong style="color:var(--text);">${Math.round(v.doneTon)}</strong> / ${Math.round(v.plannedTon)} kg</div>`;
+      const dayHtml = `<div class="plan-summary-line"><span class="${dayCls}">${dayLbl}</span>${rd === null ? '' : ` (${rd >= 0 ? '+' : ''}${rd.toFixed(1).replace('.', ',')} %)`} · e1RM ${plan.e1RM.toFixed(0)} kg · stop &lt; ${fmtV(plan.vCut)} m/s</div>`;
+      const adjHtml = plan.adjust ? `<div class="vbt-alert amber" style="margin-top:0; margin-bottom:8px;">${plan.adjust.text}</div>` : '';
+      const why = `<ul style="font-size:12px; line-height:1.45; margin:4px 0 0; padding-left:18px; color:var(--muted);">
+          ${plan.notes.map((t) => `<li>${t}</li>`).join('')}
+          <li>Päivän e1RM: viitesarja ${kg(plan.ref.set.weightKg)} kg @ ${fmtV(plan.ref.a.vBest)} m/s. VL-raja pääsarjoissa ${plan.cutoff} %.</li>
+          ${v.v21 ? `<li>v2.1 ehdottaisi nyt: ${v.v21.sets} × ${v.v21.reps} @ ${kg(v.v21.load)} kg.</li>` : ''}
+        </ul>`;
+      const head = opts.fullDetails
+        ? `<div class="row" style="margin-bottom:6px;"><strong style="font-size:14px;">🧠 Päivän suositus · ${escHtml(plan.exercise)}</strong><span style="font-size:11px; color:var(--muted);">${plan.goal.short} · v3 (kokeellinen)</span></div>` : '';
+      return `${head}${fgHtml}${adjHtml}${btn}${normalBtn}${dayHtml}${steps}${tonHtml}${opts.fullDetails ? why
+        : `<details class="details-toggle plan-why" ${opts.whyOpen ? 'open' : ''}><summary>▸ Miksi? (malli v3)</summary><div style="margin-top:6px;"><div style="font-size:12px; margin-bottom:6px;">${forecastHtml}</div>${why}</div></details>`}`;
+    }
+    // =================== /PROGRESSIOMALLI v3 ===================
 
     function _computeDailyPlanImpl(exercise, dateStr, cfg) {
       const g = getGoal();
@@ -11268,6 +11624,8 @@
       const isDl = plan.cfg && plan.cfg.id === 'deadlift';
       const rirWinTxt = isDl ? 'RIR 2–3' : (isBase ? 'RIR 2–4' : (plan.goal.key === 'peaking' ? 'RIR 1–2' : 'RIR 2–3'));
       const fgHtml = buildFatigueGuardHTML(plan, dateStr, opts.withButtons);
+      // v3:n huono päivä on jo kevennetty → ei toista, v2.1:n kuormista laskettua kevennysehdotusta rinnalle
+      if (plan.model === 'v3') return buildV3PlanHTML(plan, opts, plan.dayState === 'bad' ? '' : fgHtml, forecastHtml, dateStr);
 
       if (opts.fullDetails) {
         const head = `<div class="row" style="margin-bottom:6px;"><strong style="font-size:14px;">🧠 Päivän suositus · ${escHtml(plan.exercise)}</strong><span style="font-size:11px; color:var(--muted);">${plan.goal.short} · ${isBase ? 'VBT v2.1' : 'Prilepin + VBT'}</span></div>`;

@@ -1,5 +1,5 @@
 import {A} from './r2.mjs';import {at,api,app,EX} from './r.mjs';
-const HIST=JSON.parse(JSON.stringify(A)).filter(w=>w.date>='2026-12-01');HIST.find(w=>w.date==='2026-12-03').sets.forEach(s=>s.exercise=EX.deadlift);
+const HIST=JSON.parse(JSON.stringify(A)).filter(w=>w.date>='2026-12-01');HIST.find(w=>w.date==='2026-12-03')?.sets.forEach(s=>s.exercise=EX.deadlift);
 let sd0=1;const rnd=()=>{sd0=(sd0*1664525+1013904223)>>>0;return sd0/4294967296;};const N=()=>Math.sqrt(-2*Math.log(1-rnd()))*Math.cos(2*Math.PI*rnd());
 const LF={squat:{T:160,mvt:.247,k:.0074,p:1.25,rom:66,warm:[[80,5],[100,3]]},deadlift:{T:170,mvt:.155,k:.0072,p:.85,rom:40,warm:[[60,3],[90,3]]}};
 export const GAIN=.0035,SDSET=.017,SDREP=.008;
