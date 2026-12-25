@@ -1355,7 +1355,7 @@
     const V2_RESULT_MAGIC      = 0xD2;
     const V2_RESULT_VERSION    = 0x02;
     const V2_RESULT_SIZE       = 128;
-    const V2_BUILD_TAG         = 'v2-r9';
+    const V2_BUILD_TAG         = 'v2-r10';
 
     // --- Storage Keys ---
     const KEY_EXERCISES = 'gpath_exercises_v1';
@@ -4533,7 +4533,7 @@
       }
     }
 
-    function recordLiveRep({ meanVel, rawPropVel, rawPropAcc, rawRomCm, liftStartAt, repTimestamp, fallback02 = false, fallbackTrigger = '', deferPostRep = false }) {
+    function recordLiveRep({ meanVel, rawPropVel, rawPropAcc, rawRomCm, liftStartAt, repTimestamp, peakVel = null, fallback02 = false, fallbackTrigger = '', deferPostRep = false }) {
       const hasFullBurst = rawPropVel !== null && rawRomCm !== null && rawPropAcc !== null;
       const propVel = rawPropVel ?? meanVel;
       const propAcc = rawPropAcc ?? 0;
@@ -4623,6 +4623,7 @@
         t: repTimestamp || Date.now(),
         pauseMs: pauseMs
       };
+      if (peakVel > 0) repObj.peakVelocity = +peakVel.toFixed(3);
       if (fallback02) repObj.fallback02 = true;
       if (!hasFullBurst && (!fallback02 || !(rawRomCm > 0))) repObj.partial = true;
       currentReps.push(repObj);
@@ -4846,7 +4847,8 @@
           rawPropAcc: rec.propAcc,
           rawRomCm: rec.romCm,
           liftStartAt,
-          repTimestamp: now
+          repTimestamp: now,
+          peakVel: rec.peakVel
         });
       } else if (rec.phase === 2) {
         // Eccentric / lowering phase
@@ -6964,6 +6966,8 @@
       const iMidV = col('mid_vmin_m_s');
       const iDxMax = col('bar_dx_max_cm');
       const iTilt = col('bar_tilt_deg');
+      const iPeak = col('peak_velocity_m_s');
+      const iInterval = col('rep_interval_ms');
 
       if (iDate < 0 || iEx < 0 || iWeight < 0 || iMv < 0) {
         throw new Error('CSV-otsikkorivi ei vastaa GPProbe-muotoa (vaatii date, exercise, weight_kg, movement_power_m_s).');
@@ -7020,6 +7024,10 @@
         if (pv !== null) repObj.propulsiveVelocity = pv;
         if (pa !== null) repObj.propulsiveAcceleration = pa;
         if (pm !== null) repObj.pauseMs = Math.round(pm);
+        const peak = numOrNull(r, iPeak);
+        const interval = numOrNull(r, iInterval);
+        if (peak !== null) repObj.peakVelocity = peak;
+        if (interval !== null) repObj.intervalMs = Math.round(interval);
 
         const trMv = numOrNull(r, iTrMv);
         const trPeak = numOrNull(r, iTrPeak);
@@ -7335,7 +7343,7 @@
       const hasCurve = reps.some((r) => r && r.trace && Array.isArray(r.trace.curve) && r.trace.curve.length > 0);
       const hasPath = reps.some((r) => r && r.trace && Array.isArray(r.trace.path) && r.trace.path.length > 0);
       const isPruned = reps.some((r) => r && r.trace && r.trace.pruned);
-      const flagTxt = { stick: 'kuolokohta < 0.10 m/s', tech: 'tankoreitti hajosi', dx: 'vaakasiirtymä', tilt: 'kallistus', drift: 'IMU-ajautuma', merged: 'yhdistetty', partial: 'vajaa data' };
+      const flagTxt = { stick: 'kuolokohta < 0.10 m/s', tech: 'tankoreitti hajosi', dx: 'vaakasiirtymä', tilt: 'kallistus', drift: 'IMU-ajautuma', pause: 'tauko mukana nostossa', merged: 'yhdistetty', partial: 'vajaa data' };
       const rows = reps.map((r, i) => {
         const p = a.perRep[i]; const t = r.trace;
         if (!t) return `<tr><td>${i + 1}</td><td colspan="6" style="color:var(--muted)">ei raakadataa</td><td>${p && Number.isFinite(p.rqi) ? Math.round(p.rqi) : '--'}</td></tr>`;
@@ -7810,6 +7818,36 @@
       }
       return { count, dips };
     }
+    // Maastaveto pysäytyksellä: jos Pin ei erota tangon seisomista lattialla, tauko lasketaan nostoon ja keskinopeus putoaa
+    // (25.12.2026: nosto 1,9–2,6 s, muut 0,7–1,4 s, mutta toistoväli sama). Merkit: taukoa ei mitattu, nosto venyi selvästi
+    // eikä laskulle ja tauolle jää toistovälistä normaalia aikaa. Aidosti hitaassa nostossa toistoväli pitenee.
+    const FLOOR_PAUSE = { maxPauseMs: 150, liftFactor: 1.6, minLowerPauseMs: 2400 };
+    const DL_SHORT_ROM_FACTOR = 0.65; // tanko nousee aina lukitukseen: selvästi lyhyempi liikerata normaalissa ajassa = mittausvirhe
+    function repIntervalMs(reps, i) {
+      const r = reps[i], prev = reps[i - 1];
+      if (r && Number(r.intervalMs) > 0) return Number(r.intervalMs);
+      const d = prev && r ? Number(r.t) - Number(prev.t) : NaN;
+      return Number(prev && prev.t) > 0 && d > 0 && d < 60000 ? d : null;
+    }
+    function markDeadliftTimingErrors(reps, out, minRom, refRom) {
+      const liftMs = reps.map((r) => { const v = repV(r), rom = Number(r && r.rangeOfMotionCm); return v > 0 && rom > 0 ? rom * 10 / v : null; });
+      const roms = reps.map((r) => Number(r && r.rangeOfMotionCm) || 0);
+      const ref = (i) => liftMs.filter((x, j) => j !== i && x && !out[j] && roms[j] >= minRom);
+      const mark = (i, cause) => { out[i] = { idx: i, romCm: roms[i], medRom: refRom || roms[i], refSrc: 'set', est: 1, lo: 1, hi: 1, estSrc: 'drift', drift: true, cause }; };
+      reps.forEach((r, i) => {
+        if (out[i] || !liftMs[i]) return;
+        const others = ref(i);
+        if (!others.length) return;
+        const fastest = Math.min(...others);
+        if (i > 0 && r.pauseMs !== null && r.pauseMs !== undefined && r.pauseMs < FLOOR_PAUSE.maxPauseMs && liftMs[i] > FLOOR_PAUSE.liftFactor * fastest) {
+          const gap = repIntervalMs(reps, i);
+          // Ilman aikaleimoja (vanha CSV) näytöksi kelpaa vain odotuksen aikana venynyt liikerata
+          const otherRom = vbtMedian(roms.filter((x, j) => j !== i && liftMs[j] && !out[j] && x >= minRom));
+          if (gap !== null ? gap - liftMs[i] < FLOOR_PAUSE.minLowerPauseMs : roms[i] >= 1.2 * otherRom) mark(i, 'pause');
+        } else if (refRom && roms[i] < DL_SHORT_ROM_FACTOR * refRom && liftMs[i] >= 0.75 * fastest) mark(i, 'rom');
+      });
+    }
+
     // Palauttaa taulukon (null | {idx, romCm, medRom, refSrc, est, lo, hi, estSrc}) – ei-null = toisto näyttää yhdistyneeltä.
     // Vertailu: sarjan muiden toistojen mediaani-ROM (>= 3 toistoa, vähintään 2 muuta), muuten liikkeen 90 pv historia,
     // muuten (n === 2) sarjan toinen toisto jos >= minRomCm; n === 1 ilman historiaa vain nopeuskäyrän (splitCurveReps) perusteella.
@@ -7899,6 +7937,7 @@
             }
           }
         }
+        markDeadliftTimingErrors(reps, out, minValid, hm);
       }
       return out;
     }
@@ -7907,6 +7946,7 @@
       return `⚠ Toisto #${m.idx + 1} näyttää yhdistetyltä (ROM ${Math.round(m.romCm)} cm ≈ ${rng} toistoa${m.estSrc === 'trace' ? ', nopeuskäyrästä' : ''}) – jätetty pois VL- ja e1RM-laskuista.`;
     }
     function driftWarnText(d) {
+      if (d.cause === 'pause') return `⚠ Toisto #${d.idx + 1}: tauko lattialla laskettiin nostoon – toisto lasketaan mukaan, nopeus jätetty pois VL- ja e1RM-laskuista.`;
       return `⚠ Toisto #${d.idx + 1}: anturin IMU-ajautuma (ROM ${Math.round(d.romCm)} cm) – toisto lasketaan mukaan, nopeus jätetty pois VL- ja e1RM-laskuista.`;
     }
     function setRepCount(s) {
@@ -8161,7 +8201,7 @@
         p.flags = [];
         p.pathDev = null;
         if (p.merged) p.flags.push('merged');
-        if (p.drift) p.flags.push('drift');
+        if (p.drift) p.flags.push(p.driftInfo.cause === 'pause' ? 'pause' : 'drift');
         if (p.partial) p.flags.push('partial');
         if (p.suspect) {
           if (p.drift || p.partial) validDone++;
@@ -10349,6 +10389,7 @@
       return r.length ? Math.max(0.88, Math.min(1.12, vbtMedian(r))) : 1;
     }
 
+    function v3SetInfo(x) { return { load: x.set.weightKg, reps: x.reps }; }
     function v3RepsTxt(list, load) {
       const same = list.every((r) => r === list[0]);
       return same ? `${list.length} × ${list[0]} @ ${load} kg` : `${list.join(' + ')} @ ${load} kg`;
@@ -10416,26 +10457,29 @@
       const backLoad = deloadWeek ? null : plateRound(e * 0.65);
 
       // --- tehty tänään ---
-      const main = [], tops = [], backs = [];
+      // Alle toistoikkunan jäävä sarja ei ole työsarja: selvästi raskaampi on päivän raskas osuus (esim. 150 × 3), muut lisäsarjoja
+      const main = [], tops = [], backs = [], extras = [];
+      const heavyMin = topLoad ? Math.max(rx.load * 1.03, topLoad * 0.95) : rx.load * 1.08;
       if (today.mainAnchor && today.mainAnchor.set.weightKg >= rx.load * 0.95) main.push(today.mainAnchor);
       today.after.forEach((x) => {
         const w = x.set.weightKg;
-        if (x.eff <= 2) { if (w >= rx.load * 1.03) tops.push(x); } // kevyempi 1–2 toiston sarja on totuttelua
+        if (x.eff < C.lo) (w >= heavyMin ? tops : extras).push(x);
         else if (main.length < rx.sets && w >= rx.load * 0.88) main.push(x);
         else if (main.length && w < rx.load * 0.97) backs.push(x);
-        else if (main.length && x.eff >= 3) main.push(x);
+        else if (main.length) main.push(x);
+        else extras.push(x);
       });
       const doneSets = main.length;
       const remainingSets = Math.max(0, rx.sets - doneSets);
       const lastW = doneSets ? main[doneSets - 1] : null;
-      let load = lastW ? lastW.set.weightKg : rx.load;
+      let load = lastW ? Math.min(lastW.set.weightKg, rx.load) : rx.load; // ei koskaan yli suunnitellun työpainon
       let adjust = null;
       if (lastW && remainingSets > 0 && lastW.a.rirEnd !== null && lastW.a.rirEnd <= 1) {
-        const from = load;
-        load = Math.min(from - 2.5, plateRound(from * 0.95));
-        adjust = {
+        const from = lastW.set.weightKg;
+        load = Math.min(rx.load, from - 2.5, plateRound(from * 0.95));
+        if (load < rx.load) adjust = {
           type: 'down', load, reps: rx.repList[doneSets],
-          text: `${doneSets}. pääsarja ${lastW.a.rirEnd <= 0 ? 'ei jättänyt toistoja varastoon' : 'jätti vain noin 1 toiston varastoon'} → loput sarjat <strong>${String(load).replace('.', ',')} kg</strong> (−5 %).${day === 'bad' || deloadWeek ? '' : ' Ensi kerralla toistetaan sama kuorma.'}`
+          text: `${doneSets}. työsarja ${lastW.a.rirEnd <= 0 ? 'ei jättänyt toistoja varastoon' : 'jätti vain noin 1 toiston varastoon'} → loput sarjat <strong>${String(load).replace('.', ',')} kg</strong> (−5 %).${day === 'bad' || deloadWeek ? '' : ' Ensi kerralla toistetaan sama kuorma.'}`
         };
       }
       const nextReps = remainingSets > 0 ? rx.repList[doneSets] : rx.repList[rx.repList.length - 1];
@@ -10495,7 +10539,8 @@
         badDayDone: false, badDayConfirmNormal: null, ignoredShortSetNotice: null, ignoredShortSetsCount: 0,
         v3: {
           why: dec.why, repList: rx.repList, mainLoad: rx.load, mainSets: rx.sets, topLoad, backLoad, backReps: C.back,
-          topDone: tops.length, backDone: backs.length, nextStep, afterRest, gapDays, deloadWeek, forcedNormal, last: last ? last.main : null,
+          topDone: tops.length, backDone: backs.length, nextStep,
+          done: { ref: today.anchors.slice(-1).map(v3SetInfo), top: tops.map(v3SetInfo), main: main.map(v3SetInfo), back: backs.map(v3SetInfo), extra: extras.map(v3SetInfo) }, afterRest, gapDays, deloadWeek, forcedNormal, last: last ? last.main : null,
           trend: step.st.lvl, scale, plannedTon, doneTon, v21, minLoad, maxLoad
         }
       });
@@ -10504,26 +10549,34 @@
     function buildV3PlanHTML(plan, opts, fgHtml, forecastHtml, dateStr) {
       const v = plan.v3;
       const kg = (n) => String(n).replace('.', ',');
-      const roleLbl = { top: 'Raskas ykkönen', main: `Pääsarja ${plan.doneSets + 1}/${plan.sets}`, back: 'Kevennyssarja' };
+      const roleLbl = { top: 'Raskas', main: `Työsarja ${plan.doneSets + 1}/${plan.sets}`, back: 'Kevennys' };
       const rd = plan.readiness;
       const dayLbl = v.deloadWeek ? 'Kevennysviikko' : { good: 'Hyvä päivä', normal: 'Normaali päivä', bad: 'Huono päivä' }[plan.dayState];
       const dayCls = plan.dayState === 'good' ? 'green' : (plan.dayState === 'bad' ? 'red' : '');
       const n = v.nextStep;
       const btn = opts.withButtons && n
-        ? `<button type="button" class="primary" data-plan-apply="${n.load}|${n.reps}" style="width:100%; min-height:46px; font-size:15px; margin-bottom:8px;">${roleLbl[n.role]}: ${kg(n.load)} kg × ${n.reps}</button>`
+        ? `<div style="font-size:11px; letter-spacing:.05em; text-transform:uppercase; color:var(--muted); margin-bottom:4px;">Seuraavaksi</div><button type="button" class="primary" data-plan-apply="${n.load}|${n.reps}" style="width:100%; min-height:46px; font-size:15px; margin-bottom:8px;">${roleLbl[n.role]}: ${kg(n.load)} kg × ${n.reps}</button>`
         : (!n ? '<div class="green" style="font-size:13px; font-weight:700; margin-bottom:8px;">Päivän sarjat tehty ✓</div>' : '');
       const exAttr = `data-plan-ex="${escHtml(plan.exercise)}" data-plan-date="${escHtml(dateStr)}"`;
       const normalBtn = opts.withButtons && plan.dayState === 'bad' && plan.remainingSets > 0
         ? `<button type="button" data-plan-override="normal" ${exAttr} style="width:100%; min-height:40px; font-size:13px; margin-bottom:8px;">Tee normaalin päivän treeni</button>` : '';
-      const line = (role, done, label, txt) => {
-        const active = n && n.role === role;
-        return `<div class="v3-step" style="display:flex; justify-content:space-between; gap:8px; font-size:13px; padding:3px 0; ${active ? '' : 'color:var(--muted);'}"><span>${done ? '<span class="green">✓</span> ' : ''}${label}</span><strong style="${active ? 'color:var(--text);' : ''}">${txt}</strong></div>`;
-      };
-      const steps = `<div style="margin:2px 0 6px;">
-        ${v.topLoad ? line('top', v.topDone > 0, 'Raskas ykkönen', `1 × 1 @ ${kg(v.topLoad)} kg`) : ''}
-        ${line('main', plan.remainingSets === 0, `Pääsarjat ${plan.doneSets}/${plan.sets}`, v3RepsTxt(v.repList, kg(v.mainLoad)))}
-        ${!v.backLoad ? '' : line('back', v.backDone > 0, 'Kevennyssarja', `1 × ${v.backReps} @ ${kg(v.backLoad)} kg`)}
-      </div>`;
+      // Numeroitu lista: samat kuormat ja sama seuraava vaihe kuin painikkeessa
+      const setsTxt = (arr) => arr.map((x) => `${kg(x.load)} kg × ${x.reps}`).join(', ');
+      const d = v.done;
+      const mainTxt = !plan.doneSets ? v3RepsTxt(v.repList, kg(plan.load))
+        : plan.remainingSets ? `jäljellä ${v3RepsTxt(v.repList.slice(plan.doneSets), kg(plan.load))}`
+          : d.main.every((x) => x.load === d.main[0].load) ? v3RepsTxt(d.main.map((x) => x.reps), kg(d.main[0].load)) : setsTxt(d.main);
+      const list = [
+        { role: 'ref', done: true, label: 'Viitesarja', txt: setsTxt(d.ref) },
+        (v.topLoad || d.top.length) && { role: 'top', done: d.top.length > 0, label: 'Raskas', txt: d.top.length ? setsTxt(d.top) : (plan.doneSets ? 'ohitettu' : `1 × 1 @ ${kg(v.topLoad)} kg`) },
+        { role: 'main', done: !plan.remainingSets, label: `Työsarjat <span style="font-weight:400;">${plan.doneSets}/${plan.sets}</span>`, txt: mainTxt },
+        v.backLoad && { role: 'back', done: d.back.length > 0, label: 'Kevennys', txt: d.back.length ? setsTxt(d.back) : `1 × ${v.backReps} @ ${kg(v.backLoad)} kg` }
+      ].filter(Boolean);
+      const steps = `<ol style="list-style:none; margin:2px 0 6px; padding:0;">${list.map((x, i) => {
+        const next = !!n && n.role === x.role;
+        const mark = next ? '▶' : (x.done ? '<span class="green">✓</span>' : '');
+        return `<li class="v3-step ${next ? 'next' : (x.done ? 'done' : '')}" style="display:flex; justify-content:space-between; gap:8px; font-size:13px; padding:5px 6px; border-radius:6px; ${next ? 'background:rgba(56,189,248,.12); font-weight:700;' : 'color:var(--muted);'}"><span style="white-space:nowrap;"><span style="display:inline-block; width:16px;">${mark}</span> ${i + 1} ${x.label}</span> <span style="text-align:right;">${x.txt}</span></li>`;
+      }).join('')}</ol>${d.extra.length ? `<div style="font-size:12px; color:var(--muted); margin:0 0 6px 6px;">Muut sarjat: ${setsTxt(d.extra)}</div>` : ''}`;
       const frac = Math.min(1, v.doneTon / Math.max(1, v.plannedTon));
       const tonHtml = `<div class="progress-bar" style="margin:6px 0 4px;"><div class="progress-fill ${n ? '' : 'done'}" style="width:${Math.round((n ? Math.min(0.98, frac) : 1) * 100)}%"></div></div>
         <div style="font-size:12px; color:var(--muted);">Kokonaiskuorma <strong style="color:var(--text);">${Math.round(v.doneTon)}</strong> / ${Math.round(v.plannedTon)} kg</div>`;
@@ -10531,12 +10584,12 @@
       const adjHtml = plan.adjust ? `<div class="vbt-alert amber" style="margin-top:0; margin-bottom:8px;">${plan.adjust.text}</div>` : '';
       const why = `<ul style="font-size:12px; line-height:1.45; margin:4px 0 0; padding-left:18px; color:var(--muted);">
           ${plan.notes.map((t) => `<li>${t}</li>`).join('')}
-          <li>Päivän e1RM: viitesarja ${kg(plan.ref.set.weightKg)} kg @ ${fmtV(plan.ref.a.vBest)} m/s. VL-raja pääsarjoissa ${plan.cutoff} %.</li>
+          <li>Päivän e1RM: viitesarja ${kg(plan.ref.set.weightKg)} kg @ ${fmtV(plan.ref.a.vBest)} m/s. VL-raja työsarjoissa ${plan.cutoff} %.</li>
           ${v.v21 ? `<li>v2.1 ehdottaisi nyt: ${v.v21.sets} × ${v.v21.reps} @ ${kg(v.v21.load)} kg.</li>` : ''}
         </ul>`;
       const head = opts.fullDetails
         ? `<div class="row" style="margin-bottom:6px;"><strong style="font-size:14px;">🧠 Päivän suositus · ${escHtml(plan.exercise)}</strong><span style="font-size:11px; color:var(--muted);">${plan.goal.short} · v3 (kokeellinen)</span></div>` : '';
-      return `${head}${fgHtml}${adjHtml}${btn}${normalBtn}${dayHtml}${steps}${tonHtml}${opts.fullDetails ? why
+      return `${head}${fgHtml}${adjHtml}${btn}${steps}${normalBtn}${dayHtml}${tonHtml}${opts.fullDetails ? why
         : `<details class="details-toggle plan-why" ${opts.whyOpen ? 'open' : ''}><summary>▸ Miksi? (malli v3)</summary><div style="margin-top:6px;"><div style="font-size:12px; margin-bottom:6px;">${forecastHtml}</div>${why}</div></details>`}`;
     }
     // =================== /PROGRESSIOMALLI v3 ===================
@@ -12551,7 +12604,7 @@
         const qDot = pr ? `<span class="q-dot" style="border-color:${Q_COLORS[pr.quality]}" title="${pr.quality}"></span>` : '';
         const rirHtml = pr && pr.rir !== null ? `<span style="color:var(--muted); font-size:11px;">RIR ~${pr.rir >= 10 ? '10+' : pr.rir}</span>` : '';
         const dropHtml = pr && pr.suspect
-          ? `<span style="color:#64748b; font-size:11px;">${pr.merged ? 'yhdistetty' : (pr.drift ? 'IMU-ajautuma' : (pr.partial ? 'vajaa data' : 'epäilyttävä'))}</span>`
+          ? `<span style="color:#64748b; font-size:11px;">${pr.merged ? 'yhdistetty' : (pr.drift ? (pr.driftInfo.cause === 'pause' ? 'tauko mukana' : 'IMU-ajautuma') : (pr.partial ? 'vajaa data' : 'epäilyttävä'))}</span>`
           : (repDrop === null || (pr && pr.v >= pr.bestSoFar && rIdx === setA.vBestIdx))
             ? '<span style="color:var(--muted); font-size:11px;">paras</span>'
             : `<span class="${repDrop > setA.cutoffPct ? (repDrop > setA.redVl ? 'red' : 'amber') : 'green'}" style="font-size:11px; font-weight:600;">VL ${repDrop.toFixed(0)} %</span> ${rirHtml}`;
@@ -12846,7 +12899,7 @@
           const widthPct = Math.max(6, Math.round((mv / maxVel) * 100));
           const qDot = pr ? `<span class="q-dot" style="border-color:${Q_COLORS[pr.quality]}"></span>` : '';
           const vsFirstHtml = isFreeMode() ? '' : (pr && pr.suspect)
-            ? `<span style="color:#64748b; font-size:12px;">${pr.merged ? 'yhdistetty' : (pr.drift ? 'IMU-ajautuma' : (pr.partial ? 'vajaa data' : 'epäilyttävä'))}</span>`
+            ? `<span style="color:#64748b; font-size:12px;">${pr.merged ? 'yhdistetty' : (pr.drift ? (pr.driftInfo.cause === 'pause' ? 'tauko mukana' : 'IMU-ajautuma') : (pr.partial ? 'vajaa data' : 'epäilyttävä'))}</span>`
             : (!pr || pr.vl === null || idx === a.vBestIdx)
               ? `<span style="color:var(--muted); font-size:12px;">paras</span>`
               : `<span class="${pr.vl > a.redVl ? 'red' : (pr.vl > a.cutoffPct ? 'amber' : 'green')}" style="font-size:12px; font-weight:600;">VL ${pr.vl.toFixed(0)} %</span>`
@@ -13425,7 +13478,7 @@
         'date,time,exercise,set_number,weight_kg,target_reps,rep_number,movement_power_m_s,movement_power_w,vbt_strength_zone,controlled_lowering_m_s,lowering_status,rom_cm,set_velocity_drop_1st_to_last_pct,epley_1rm_kg,'
         + 'propulsive_velocity_m_s,propulsive_accel_m_s2,pause_before_ms,analysis_metric,rep_vl_from_best_pct,rep_est_rir,rep_quality,'
         + 'set_v_best_m_s,set_vl_final_pct,set_vl_cutoff_pct,set_mvt_m_s,set_est_pct_1rm,set_e1rm_vbt_kg,set_e1rm_epley_rir_kg,set_quality_score,set_warmup,set_touch_and_go,goal,'
-        + 'rep_rqi,rep_flags,trace_mv_filtered_m_s,trace_v_peak_m_s,stick_height_cm,stick_vmin_m_s,stick_duration_ms,mid_vmin_m_s,bar_dx_max_cm,bar_path_dev_cm,bar_tilt_deg'
+        + 'rep_rqi,rep_flags,trace_mv_filtered_m_s,trace_v_peak_m_s,stick_height_cm,stick_vmin_m_s,stick_duration_ms,mid_vmin_m_s,bar_dx_max_cm,bar_path_dev_cm,bar_tilt_deg,peak_velocity_m_s,rep_interval_ms'
       ];
       source.forEach((w) => {
         w.sets.forEach((s, sIdx) => {
@@ -13489,7 +13542,9 @@
               r.trace && r.trace.midMin ? f(r.trace.midMin.v, 3) : '',
               r.trace ? f(r.trace.dxMax, 1) : '',
               f(ca.perRep[rIdx].pathDev, 1),
-              r.trace ? f(r.trace.tilt, 1) : ''
+              r.trace ? f(r.trace.tilt, 1) : '',
+              f(r.peakVelocity, 3),
+              f(repIntervalMs(s.reps, rIdx), 0)
             ].join(','));
           });
         });

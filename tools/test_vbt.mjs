@@ -382,7 +382,7 @@ function loadApp(opts = {}) {
       playExtraRepVoiceCue, speakRepVelocity, startAudioKeepWarm, playWebAudioCue,
       sanitizeWorkouts, isValidCycle, getCycle, getCycleState, advanceToNextBlock, insertDeloadThisWeek, startCycle,
       cycleSuggestions, renderCycleCard, escHtml, buildLVProfileSVG, buildTrendSVG, buildDailyPlanHTML,
-      classifyVbtVelocity, qFromTwoVectors, vbtOnNewRep, handlePostLiveRep, VBT_PROFILES,
+      classifyVbtVelocity, qFromTwoVectors, vbtOnNewRep, vbtResetAlerts() { vbtCutoffAlerted = false; vbtFailureAlerted = false; }, handlePostLiveRep, VBT_PROFILES,
       get exercises() { return exercises; }
     };
   `, sandbox);
@@ -1062,10 +1062,12 @@ test('9. Deadlift drift vs merged: excluded from velocity/e1RM, counted in reps/
   assert.equal(aTrueMerged.completedCount, 0);
   assert.deepEqual([...aTrueMerged.perRep[0].flags], ['merged']);
 
-  // buildCSV säilyttää 44 saraketta ja tulostaa drift-lipun sekä tng=0/1 oikein
+  // buildCSV säilyttää alkuperäiset 44 saraketta (uudet vain loppuun) ja tulostaa drift-lipun sekä tng=0/1 oikein
   api.workouts = [dl1029, { date: '2026-11-24', sets: [{ ...s5, touchAndGo: false }] }];
   const csvRows = api.buildCSV().split('\n');
-  assert.equal(csvRows[0].split(',').length, 44, 'CSV header must remain 44 columns');
+  const csvHead = csvRows[0].split(',');
+  assert.equal(csvHead[43], 'bar_tilt_deg', 'Original 44 CSV columns must keep their positions');
+  assert.deepEqual(csvHead.slice(44), ['peak_velocity_m_s', 'rep_interval_ms']);
   const dl24Rows = csvRows.filter((r) => r.startsWith('2026-11-24,'));
   assert.equal(dl24Rows.length, 3);
   const s5r3Cols = dl24Rows[2].split(',');
@@ -2627,7 +2629,7 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   assert.equal(new DataView(cmd61.buffer).getUint32(5, true), 7);
   assert.deepEqual(Array.from(cmd61.slice(9)), Array.from(bootId));
 
-  assert.equal(api.V2_BUILD_TAG, 'v2-r9');
+  assert.equal(api.V2_BUILD_TAG, 'v2-r10');
   assert.equal(api.V2_CHR_RESULT_UUID, 'd8a1fb32-0f18-46ed-a6bd-1d807c8a1153', 'V2_CHR_RESULT_UUID must be d8a1fb32 (0xD2 Results Stream)');
   assert.equal(api.V2_CHR_SAMPLES_UUID, '58e5c291-a7b2-4f17-9289-5e6b21db742e', 'V2_CHR_SAMPLES_UUID must be 58e5c291 (0xD0 Samples Stream)');
   assert.equal(api.V2_CMD_ACK_RESULT, 0x65);
@@ -3367,8 +3369,8 @@ test('27. V2 r4: 0x64 stale-session cleanup, lastRequestId sync, armed E1/E4 ses
   assert.equal(api.v2EbLastReqId, 27, '0xEB lastRequestId must be primed on connect');
   assert.ok(api.v2ReqId >= 27, 'v2ReqId must sync to >= 0xEB lastRequestId');
   assert.ok(writes.some((w) => w[0] === 0x69 && w[1] === 0x03), 'Connect must send 0x69 0x03 (workoutFg)');
-  assert.equal(api.V2_BUILD_TAG, 'v2-r9');
-  assert.ok(api.v2DiagSummary().includes('ver=v2-r9'), 'SUMMARY must include ver=v2-r9');
+  assert.equal(api.V2_BUILD_TAG, 'v2-r10');
+  assert.ok(api.v2DiagSummary().includes('ver=v2-r10'), 'SUMMARY must include ver=v2-r10');
   assert.ok(api.v2DiagSummary().includes('audio='), 'SUMMARY must include audio diagnostics');
 
   // 2. Start set joins background warm-up (0x64 probe -> 0x61 stale stop sess=3 -> 0x60 mode 0x80 with reqId > 27);
@@ -3464,15 +3466,15 @@ test('27. V2 r4: 0x64 stale-session cleanup, lastRequestId sync, armed E1/E4 ses
   assert.equal(api.v2Diag.ackSent, 5);
   assert.equal(api.v2Diag.ackErr, 0);
 
-  // 6. Unified copy-log: both #bleDiagCopyBtn and copyBleDiagLog() emit identical text with SUMMARY ver=v2-r9 & ack65=5/0
+  // 6. Unified copy-log: both #bleDiagCopyBtn and copyBleDiagLog() emit identical text with SUMMARY ver=v2-r10 & ack65=5/0
   let clipSettings = '';
   sandbox.navigator.clipboard = { async writeText(txt) { clipSettings = txt; } };
   api.renderVbtSettingsCard();
-  assert.ok(els.get('bleDiagSummary').textContent.includes('v2-r9'), '#bleDiagSummary must display v2-r9');
+  assert.ok(els.get('bleDiagSummary').textContent.includes('v2-r10'), '#bleDiagSummary must display v2-r10');
   await els.get('anaSettingsCard').querySelector('#bleDiagCopyBtn').dispatch('click');
   const directText = api.formatBleDiagLogText();
   assert.equal(clipSettings, directText, '#bleDiagCopyBtn and copyBleDiagLog must produce identical output');
-  assert.ok(clipSettings.includes('SUMMARY ver=v2-r9'), 'Settings Kopioi loki must include SUMMARY ver=v2-r9');
+  assert.ok(clipSettings.includes('SUMMARY ver=v2-r10'), 'Settings Kopioi loki must include SUMMARY ver=v2-r10');
   assert.ok(clipSettings.includes('ack65=5/0'), 'SUMMARY must report ack65=5/0');
   assert.ok(clipSettings.includes('audio='), 'SUMMARY must report audio state');
 
@@ -6563,6 +6565,193 @@ test('50. Äänitila: taustamusiikki jatkuu v3-sarjassa, asetus on laitekohtaine
   release();
   await flush();
   assert.equal(oscStarts, 0, 'Vanha merkki ei saa soida myöhässä');
+});
+
+// Maastavetotreenit 3.12., 14.12. ja 25.12.2026. t = toiston päättymisaika sarjan alusta (25.12. anturilokista)
+function buildDecemberDeadlifts() {
+  const DL = 'Maastaveto';
+  const set = (weightKg, targetReps, reps) => ({ exercise: DL, weightKg, targetReps, reps: reps.map(([v, rom, pause = null, t = 0]) => makeRep(v, rom, { pv: v, pa: 0.1, low: 0.35, pause, t: t ? 1e12 + t : 0 })) });
+  const partial = { meanVelocity: 0, propulsiveVelocity: 0, propulsiveAcceleration: 0, rangeOfMotionCm: 0, loweringVelocity: 0.378, power: 0, pauseMs: null, t: 0, partial: true };
+  const d1203 = { date: '2026-12-03', sets: [
+    set(100, 3, [[0.447, 92.7]]),
+    set(120, 3, [[0.529, 43.7], [0.492, 38.1, 0], [0.274, 55.1, 100]]),
+    set(130, 3, [[0.456, 42.2], [0.275, 52.3, 0], [0.504, 51.6, 1100]]),
+    set(140, 3, [[0.310, 29.0], [0.438, 47.6, 900], [0.282, 27.5, 50]]),
+    set(150, 3, [[0.272, 38.1], [0.271, 38.6, 925]])
+  ] };
+  const d1214 = { date: '2026-12-14', sets: [
+    set(120, 3, [[0.225, 46.4], [0.433, 42.7], [0.468, 38.6]]),
+    set(130, 3, [[0.479, 46.1], [0.373, 37.7], [0.336, 31.5]]),
+    set(150, 3, [[0.271, 30.9], [0.274, 37.3], [0.256, 39.4]]),
+    set(150, 2, [[0.301, 38.1], [0.285, 70.9]])
+  ] };
+  const s120 = set(120, 3, [[0.338, 68.8], [0.434, 40.7, 0]]);
+  s120.reps.unshift(partial);
+  const d1225 = { date: '2026-12-25', sets: [
+    set(100, 3, [[0.645, 46.7], [0.579, 45.6, 1163], [0.432, 80.0, 0]]),
+    s120,
+    set(130, 3, [[0.469, 46.3], [0.292, 58.4, 0]]),
+    set(130, 3, [[0.425, 41.4, null, 1000], [0.401, 35.1, 38, 5225], [0.402, 41.2, 1313, 9412]]),
+    set(150, 3, [[0.286, 39.3, null, 1400], [0.275, 37.1, 50, 5650], [0.170, 43.3, 100, 9950]]),
+    set(150, 2, [[0.278, 38.6, null, 1412], [0.222, 55.9, 0, 5712]]),
+    set(125, 4, [[0.478, 41.3, null, 887], [0.288, 56.9, 0, 4412], [0.357, 33.0, 0, 8562], [0.250, 22.8, 0, 12675]]),
+    set(125, 4, [[0.443, 44.3, null, 1025], [0.352, 71.3, 0, 4937], [0.398, 44.3, 1100, 8987], [0.256, 62.1, 0, 13125]])
+  ] };
+  return { d1203, d1214, d1225 };
+}
+
+test('51. Maastaveto: lattiatauko nostoaikaan laskettuna ei vääristä VL:ää ja RIR:iä eikä katkaise sarjaa', async () => {
+  const DL = 'Maastaveto', D = '2026-12-25';
+  const { dl1029, dl1124 } = buildDeadliftFixtures();
+  const { d1203, d1214, d1225 } = buildDecemberDeadlifts();
+  const { api, els } = loadApp();
+  api.vbtSettings.goal = 'baseStrength';
+  api.vbtSettings.mode = 'guided';
+  api.vbtSettings.progressionModel = 'v3';
+  api.workouts = [dl1029, dl1124, d1203, d1214, d1225];
+  const an = (i, reps = d1225.sets[i].reps, opts = {}) => api.analyzeSet(reps, DL, d1225.sets[i].weightKg, { dateStr: D, ...opts });
+  const excluded = (a) => a.perRep.filter((p) => p.suspect).map((p) => p.idx + 1);
+
+  // --- 51a. 25.12. treeni: tauon sisältävät ja vajaan liikeradan toistot pois nopeusarvioista, toistomäärä säilyy ---
+  assert.deepEqual([2, 3, 4, 5, 6, 7].map((i) => excluded(an(i))), [[2], [], [3], [2], [2, 4], [2, 4]]);
+  assert.deepEqual([2, 3, 4, 5, 6, 7].map((i) => an(i).completedCount), [2, 3, 3, 2, 4, 4]);
+  assert.ok(an(4).vlFinal < 10 && an(4).rirEnd >= 1 && an(4).rirEnd <= 2, `150 × 3: nostajan oma arvio RIR 1–2, sai ${an(4).rirEnd}`);
+  assert.ok(an(6).rirEnd >= 3 && an(7).rirEnd >= 3, '125 × 4 ei ollut lähellä uupumusta');
+
+  // --- 51b. Aidosti hidas toisto (sykli pitenee) pysyy arvioissa; samoin mitattu tauko ja touch-and-go ---
+  const grind = JSON.parse(JSON.stringify(d1225.sets[4].reps));
+  grind[2].t += 1300;
+  assert.deepEqual(excluded(an(4, grind)), []);
+  assert.equal(an(4, grind).rirEnd, 0);
+  const measured = JSON.parse(JSON.stringify(d1225.sets[4].reps));
+  measured[2].pauseMs = 900;
+  assert.deepEqual(excluded(an(4, measured)), []);
+  assert.deepEqual(excluded(an(4, undefined, { touchAndGo: true })), []);
+  // Kyykyssä vastaava hidastuminen on aina aito
+  const sq = [[0.50, 66, 50, 1000], [0.28, 66, 50, 4000]].map(([v, rom, pause, t]) => makeRep(v, rom, { pause, t: 1e12 + t }));
+  assert.deepEqual(excluded(api.analyzeSet(sq, 'Jalkakyykky', 130, { dateStr: D })), []);
+
+  // --- 51c. Automaattinen lopetus ei laukea mittausvirheestä, mutta laukeaa aidosta hidastumisesta ---
+  els.get('workoutDate').value = D;
+  api.vbtSettings.autoStopOnCutoff = true;
+  api.vbtSettings.cutoffSound = false;
+  const live = (weightKg, reps) => {
+    api.dataChar = { writeValue: async () => {} };
+    api.activeSetMeta = { exercise: DL, weightKg, targetReps: 5 };
+    api.vbtResetAlerts();
+    api.currentReps = [];
+    return reps.map((r) => { api.currentReps.push(r); return api.vbtOnNewRep(); });
+  };
+  assert.deepEqual(live(130, d1225.sets[2].reps), [false, false], '130 kg:n sarja katkesi 2. toistoon');
+  assert.ok(live(125, d1225.sets[6].reps).every((x) => !x) && live(125, d1225.sets[7].reps).every((x) => !x));
+  assert.equal(live(150, grind)[2], true);
+
+  // Sama Pinin tietueista (125 × 4, toistot 1–2, ajat lokista): toisto kirjautuu, sarja jatkuu ja huippunopeus tallentuu
+  const pin = loadApp();
+  const A = pin.api;
+  pin.setNow(1766692800000);
+  Object.assign(A.vbtSettings, { goal: 'baseStrength', mode: 'guided', progressionModel: 'v3', autoStopOnCutoff: true, cutoffSound: false });
+  pin.els.get('exerciseSelect').value = DL;
+  pin.els.get('weightInput').value = '125';
+  pin.els.get('targetRepsInput').value = '4';
+  pin.els.get('workoutDate').value = D;
+  A.setActive = true;
+  A.setStartedAt = 1766692800000 - 60000;
+  A.activeSetMeta = { exercise: DL, weightKg: 125, targetReps: 4, touchAndGo: false };
+  A.currentReps = [];
+  let seq = 0, clock = 0;
+  const rec = (kind, phase, windowId, startMs, endMs, meanVel = 0, romCm = 0, peakVel = null) => {
+    pin.advanceMs(Math.max(0, endMs - clock));
+    clock = Math.max(clock, endMs);
+    A.handleV2ResultRecord({ sessionId: 1, recSeq: ++seq, windowId, kind, phase, validBit: kind === 2, meanVel, peakVel, romCm, propVel: meanVel, propAcc: 0.1,
+      startUs: startMs * 1000, endUs: endMs * 1000, flags: 3, reasonCode: 2, subKind: phase, problemBits: 0, hasTerminalLoss: false });
+  };
+  rec(1, 1, 28, 1000, 1000);
+  rec(2, 1, 28, 1000, 1864, 0.478, 41.3, 0.70);
+  rec(2, 2, 29, 1864, 3415, 0.410, 63.6);
+  rec(1, 1, 30, 3415, 3415);
+  rec(2, 1, 30, 3415, 5391, 0.288, 56.9, 0.655);
+  assert.deepEqual([A.currentReps.length, A.setActive], [2, true], 'Mittausvirhe ei saa katkaista sarjaa');
+  assert.equal(A.currentReps[1].peakVelocity, 0.655);
+  assert.equal(A.analyzeSet(A.currentReps, DL, 125, { dateStr: D }).perRep[1].flags[0], 'pause');
+
+  // --- 51d. Käyttöliittymä ja CSV kertovat syyn; huippunopeus ja toistoväli säilyvät viennissä ja tuonnissa ---
+  assert.ok(api.buildVerdict(an(4), DL).includes('tauko'), 'Syy pitää kertoa');
+  d1225.sets[4].reps[2].peakVelocity = 0.512;
+  api.workouts = [d1225];
+  const csv = api.buildCSV();
+  const [head, ...rows] = (Array.isArray(csv) ? csv : String(csv).split('\n')).map((l) => l.split(','));
+  const row = rows.find((r) => r[3] === '5' && r[6] === '3');
+  const cell = (name) => row[head.indexOf(name)];
+  assert.deepEqual([cell('rep_flags'), cell('peak_velocity_m_s'), cell('rep_interval_ms')], ['pause', '0.512', '4300']);
+  const back = loadApp().api;
+  back.importWorkoutsFromCSV([head, ...rows].map((r) => r.join(',')).join('\n'));
+  const rep = back.workouts[0].sets[4].reps[2];
+  assert.deepEqual([rep.peakVelocity, rep.intervalMs], [0.512, 4300]);
+});
+
+test('52. v3: selvästi työpainoa raskaampi sarja on raskas osuus, painike ja numeroitu lista näyttävät saman', async () => {
+  const DL = 'Maastaveto', D = '2026-12-25';
+  const { dl1029, dl1124 } = buildDeadliftFixtures();
+  const { d1203, d1214, d1225 } = buildDecemberDeadlifts();
+  const { api } = loadApp();
+  api.vbtSettings.goal = 'baseStrength';
+  api.vbtSettings.mode = 'guided';
+  api.vbtSettings.progressionModel = 'v3';
+  const plan = (sets) => {
+    api.workouts = JSON.parse(JSON.stringify([dl1029, dl1124, d1203, d1214, { date: D, sets }]));
+    api.invalidateVbtCaches();
+    return api.computeDailyPlan(DL, D);
+  };
+  const S = d1225.sets;
+  const next = (p) => (p.v3.nextStep ? [p.v3.nextStep.role, p.v3.nextStep.load, p.v3.nextStep.reps] : null);
+
+  // --- 52a. 25.12. treeni sarja kerrallaan: 150 × 3 ei kuluta työsarjoja eikä nosta niiden painoa ---
+  const ref = plan(S.slice(0, 3));
+  const main = ref.v3.mainLoad;
+  assert.equal(next(ref)[0], 'top');
+  const ref2 = plan(S.slice(0, 4));
+  assert.deepEqual([ref2.doneSets, next(ref2)[0]], [0, 'top'], 'Toinen viitesarja ei ole työsarja');
+  const heavy = plan(S.slice(0, 5));
+  assert.deepEqual([heavy.v3.topDone, heavy.doneSets, heavy.adjust], [1, 0, null]);
+  assert.deepEqual(next(heavy), ['main', main, 4], '150 × 3:n jälkeen työsarjat suunnitellulla painolla');
+  assert.deepEqual(next(plan(S.slice(0, 6))), ['main', main, 4]);
+  const two = plan(S);
+  assert.equal(two.doneSets, 2);
+  assert.equal(next(two)[0], 'main');
+
+  // --- 52b. Seuraava työsarja ei ole koskaan suunniteltua raskaampi ---
+  const mk = (w, vs) => ({ exercise: DL, weightKg: w, targetReps: vs.length, reps: vs.map((v) => makeRep(v, 41, { pause: 1100, low: 0.35 })) });
+  const over = plan([...S.slice(0, 3), mk(main + 5, [0.44, 0.42, 0.40, 0.38])]);
+  assert.equal(over.doneSets, 1);
+  assert.equal(next(over)[1], main);
+  // Raskaaksi mennyt työsarja keventää yhä loput
+  const tired = plan([...S.slice(0, 3), mk(main, [0.40, 0.33, 0.25, 0.17])]);
+  assert.ok(tired.adjust && next(tired)[1] < main);
+
+  // --- 52c. Numeroitu lista: järjestys, tehdyt, korostettu vaihe ja sama kuorma kuin painikkeessa ---
+  const card = (p) => {
+    const html = api.buildDailyPlanHTML(p, { withButtons: true, dateStr: D });
+    assert.ok(!/undefined|NaN|null/.test(html));
+    const steps = [...html.matchAll(/<li class="v3-step([^"]*)"[^>]*>([\s\S]*?)<\/li>/g)].map((m) => [m[1].trim(), m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()]);
+    return { html, steps, btn: html.match(/<button[^>]*class="primary"[^>]*>([^<]*)</)[1] };
+  };
+  const kg = (n) => String(n).replace('.', ',');
+  const c = card(heavy);
+  assert.ok(c.html.indexOf('Seuraavaksi') < c.html.indexOf('data-plan-apply'));
+  assert.equal(c.btn, `Työsarja 1/3: ${kg(main)} kg × 4`);
+  assert.deepEqual(c.steps.map((s) => s[0]), ['done', 'done', 'next', '']);
+  assert.deepEqual(c.steps.map((s) => s[1]), [
+    '✓ 1 Viitesarja 130 kg × 2',
+    '✓ 2 Raskas 150 kg × 3',
+    `▶ 3 Työsarjat 0/3 3 × 4 @ ${kg(main)} kg`,
+    `4 Kevennys 1 × 6 @ ${kg(heavy.v3.backLoad)} kg`
+  ]);
+  const ct = card(tired);
+  const tl = kg(next(tired)[1]);
+  assert.ok(ct.btn.includes(`2/3: ${tl} kg`) && ct.steps[2][1].includes(`1/3 jäljellä 2 × 4 @ ${tl} kg`), `${ct.btn} | ${ct.steps[2][1]}`);
+  // Väliin jätetty raskas osuus ei jää näyttämään tekemättömältä eikä tehdyltä
+  assert.deepEqual([ct.steps[1][0], ct.steps[1][1].includes('ohitettu')], ['', true]);
 });
 
 let failed = 0;

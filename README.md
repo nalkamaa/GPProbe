@@ -40,13 +40,14 @@ Kevyt ja luotettava sovellus **Gpath Pin** (`GPATH_Sensor`) -anturille. Sisält�
   - **Perusvoima / voima-hypertrofia v2.1** (70–80 % 1RM): porrastettu kuorma-alueittain kyykyssä/penkissä (**70–75 %**: 24/25 %, **76–80 %**: 20/20 %, **> 80 %**: 15/16 %), maastaveto 20 %
   - **Perusvoima, progressiomalli v3**: kyykky 30 %, maastaveto 35 % (kevennysviikolla 20 / 25 %)
   - Äänimerkki ja valinnainen automaattinen sarjan lopetus rajalla.
+  - Maastavedossa Pin laskee joskus lattialla pidetyn tauon nostoon. Sovellus tunnistaa tämän toistovälistä: toisto lasketaan, mutta sen nopeus ei vaikuta arvioihin eikä lopeta sarjaa (merkintä *tauko mukana*, CSV:ssä `pause`).
 - **MVT (failure-raja) ja RIR-arvio**: oletus 0,25 / 0,20 / 0,155 m/s (lattia 0,15 / 0,14 / 0,08 m/s), opitaan automaattisesti hitaimmasta suoritetusta toistosta tai asetetaan käsin. RIR = (V − MVT) / nopeuskustannus per toisto (sarjan oma kulmakerroin tai oletus 0,055 / 0,060 / 0,038 m/s).
 - **Kyykyn re-rack -suodatus**: sarjan viimeisen toiston alhainen laskunopeus (`< 0,20 m/s`) tulkitaan telineeseen laskuksi eikä sakota laskunopeus-/RQI-arviossa.
 - **Laatupisteet 0–100 (RQI)**: intensiteetti tavoitteeseen (40), väsymys (40) ja tankoreitti (20). Ilman raakadataa reitin tilalla ovat ROM-tasaisuus ja hallittu lasku. Lämmittelysarjat (< 65 % 1RM) tunnistetaan.
 - **Kuorma–nopeusprofiili ja VBT-e1RM** (lineaarinen regressio, R²), tavoitenopeudet ja -kuormat, e1RM-trendi, päivän valmius samalla kuormalla aiempiin sessioihin verrattuna.
 - **Touch-and-go -tunnistus** maastavedossa (tauko < 0,8 s), **MV/MPV**-valinta.
 - **Vakaus & suorituskyky**: O(1)-välimuisti VBT-laskennalle ja `localStorage`-tallennustilan vikasietoisuus.
-- CSV-vientiin lisätty toisto- ja sarjakohtaiset VBT-sarakkeet (vanhat sarakkeet ennallaan).
+- CSV-vientiin lisätty toisto- ja sarjakohtaiset VBT-sarakkeet (vanhat sarakkeet ennallaan), viimeisinä `peak_velocity_m_s` ja `rep_interval_ms`.
 
 ### Gpath Pin -raakadata (80 Hz, `0xA4`)
 
@@ -108,9 +109,11 @@ Kalenteri → päivä → **✎ Liike** (tai Analyysi → Sarjat). Vaihdon voi t
 
 Valitaan kohdasta **Analyysi → ⚙ → Progressiomalli**. Ohjaa kyykkyä ja maastavetoa, kun tavoite on perusvoima. Yksittäiset kevennystreenit (väsymysvahti) tulevat v2.1:stä.
 
-**Treenin rakenne:** viitesarja (2–3 toistoa, ~75 %) → raskas ykkönen (87,5 %, hyvänä päivänä 90 %; mukana, kun takana on vähintään 2 treeniä 35 päivän aikana) → pääsarjat (kyykky 4 × 5–6, maastaveto 3 × 4–5) → kevennyssarja 65 % (kyykky 1 × 8, maastaveto 1 × 6). Kortti näyttää vaiheet, kokonaiskuorman ja vertailun v2.1:n ehdotukseen.
+**Treenin rakenne:** viitesarja (2–3 toistoa, ~75 %) → raskas osuus, 1 × 1 (87,5 %, hyvänä päivänä 90 %; mukana, kun takana on vähintään 2 treeniä 35 päivän aikana) → työsarjat (kyykky 4 × 5–6, maastaveto 3 × 4–5) → kevennyssarja 65 % (kyykky 1 × 8, maastaveto 1 × 6). Kortti näyttää vaiheet numeroituna listana. Painike ehdottaa aina listassa korostettua vaihetta samalla kuormalla.
 
-| Edellinen treeni (raskain pääsarja) | Seuraavaksi |
+**Miten tehty sarja lasketaan:** alle toistoikkunan jäävä sarja (tavoite kyykyssä alle 5, maastavedossa alle 4) ei ole työsarja. Jos se on selvästi työpainoa raskaampi (esim. 150 × 3, kun työpaino on 125), se on päivän raskas osuus, muuten se näkyy kohdassa *Muut sarjat*. Seuraava työsarja ei ole koskaan suunniteltua raskaampi.
+
+| Edellinen treeni (raskain työsarja) | Seuraavaksi |
 |---|---|
 | Varastossa 0–1 toistoa | Toista sama |
 | Varastossa 2–3 toistoa | Lisää toistoja: kyykky +2, maastaveto +1 koko treeniin |
@@ -121,12 +124,12 @@ Valitaan kohdasta **Analyysi → ⚙ → Progressiomalli**. Ohjaa kyykkyä ja ma
 |---|---|
 | Hyvä päivä (≥ +3 % omasta trendistä) | Kyykky +5 kg, maastaveto +7,5 kg |
 | Huono päivä (≤ −4 %) | −7 % ja yksi sarja pois, ei ykköstä. Ei vaikuta seuraavaan treeniin |
-| Pääsarja jätti 0–1 toistoa | Loput sarjat −5 % |
+| Työsarja jätti 0–1 toistoa | Loput sarjat −5 % |
 | Tauko ≥ 14 pv | Sama kuorma, yksi sarja vähemmän |
 | Kevennysviikko (jakso) | −10 % ja yksi sarja pois, ei ykköstä eikä kevennyssarjaa. Seuraava treeni jatkaa edeltäneestä kuormasta |
 
-- **Kuorma-alue:** pääsarjat pidetään välillä 75 % voimatrendistä – 82,5 % päivän e1RM:stä.
-- **Päivän e1RM:** lasketaan suoraan nopeudesta ja kalibroidaan omiin pääsarjoihin ja todistettuun maksimiin, joten arvio ei jää jälkeen kehityksestä.
+- **Kuorma-alue:** työsarjat pidetään välillä 75 % voimatrendistä – 82,5 % päivän e1RM:stä.
+- **Päivän e1RM:** lasketaan suoraan nopeudesta ja kalibroidaan omiin työsarjoihin ja todistettuun maksimiin, joten arvio ei jää jälkeen kehityksestä.
 - **Vakaus:** suunnitelma perustuu aiempiin päiviin ja viitesarjaan, joten se ei muutu kesken treenin. Menneen päivän luokitus (hyvä, normaali, huono) lasketaan vain sitä edeltäneistä treeneistä, joten myöhemmät treenit eivät muuta sitä.
 - **Vertailutreeni:** kevennyssarja ei kuulu vertailuun.
 - **Säännöt koodissa:** `index.html`:n `<v3-rules>`-lohko, josta myös simulaattori lukee ne. Raja-arvot ovat kokeellisia.

@@ -980,10 +980,10 @@ async function run() {
     const csvLines = csvRes.csvText.trim().split('\n');
     assert.equal(csvLines.length, 25, `CSV must have 1 header + 24 rep rows, got ${csvLines.length}`);
     const headers = csvLines[0].split(',');
-    assert.equal(headers.length, 44, `CSV must have 44 columns, got ${headers.length}`);
+    assert.equal(headers.length, 46, `CSV must have 46 columns, got ${headers.length}`);
     const setNums = new Set(csvLines.slice(1).map((line) => line.split(',')[3]));
     assert.equal(setNums.size, 8, `CSV must contain all 8 sets, got ${setNums.size}`);
-    console.log('PASS Step 13: Kalenteri CSV export (44 columns, 8 sets / 24 reps)');
+    console.log('PASS Step 13: Kalenteri CSV export (46 columns, 8 sets / 24 reps)');
 
     // 14. Real-browser E2E Audio verification (v2-r7):
     //     (a) All 6 cue WAVs decode via real AudioContext.decodeAudioData() with strong PCM (>0.15, >50 ms)
@@ -1292,7 +1292,7 @@ async function run() {
     assert.ok(audioE2e.loudSnap.wavPlayed >= 7, `Expected >=7 loud WAV cues across test+2 sets, got ${audioE2e.loudSnap.wavPlayed}`);
     assert.equal(audioE2e.loudSnap.err, 0, 'Zero audio errors expected in loud mode');
     assert.equal(audioE2e.loudSnap.ack65Count, 6, 'All 6 V2 0xD2 records must be ACKed with 0x65');
-    assert.ok(audioE2e.summaryLoud.includes('ver=v2-r9'), `SUMMARY must include ver=v2-r9, got ${audioE2e.summaryLoud}`);
+    assert.ok(audioE2e.summaryLoud.includes('ver=v2-r10'), `SUMMARY must include ver=v2-r10, got ${audioE2e.summaryLoud}`);
     assert.ok(audioE2e.summaryLoud.includes('audio=loud:'), `SUMMARY must include audio=loud:, got ${audioE2e.summaryLoud}`);
     assert.ok(audioE2e.summaryLoud.includes('tts='), `SUMMARY must include tts=, got ${audioE2e.summaryLoud}`);
     // Speech synthesis assertions
