@@ -24,7 +24,7 @@ Kevyt ja luotettava sovellus **Gpath Pin** (`GPATH_Sensor`) -anturille. Sisält�
 - **Äänimerkit & puhepalaute (Web Audio / WAV / TTS)**:
   - Nollaus valmis (sarja voi alkaa), toisto rekisteröity, tavoitetoistomäärä saavutettu ja lepoajastimen ääni
   - Valinnainen varoitusääni liian nopeasta laskusta (`> 0.60 m/s`), nopeuden puhepalaute sekä *+1 toisto* -äänikehote
-  - Äänitila-asetus iOS/Bluefy-käyttöön: **Aina kuuluva** (ohittaa äänettömän tilan) tai **Musiikkiystävällinen** (Spotify + BT-kuulokkeet)
+  - Äänitila-asetus iOS/Bluefy-käyttöön: **Musiikkiystävällinen** (oletus: taustamusiikki jatkuu, vaatii että iPhonen äänetön tila on pois päältä) tai **Aina kuuluva** (kuuluu myös äänettömässä tilassa, mutta keskeyttää musiikin). Valinta on laitekohtainen eikä synkronoidu
 - **Kalenteri & CSV-vienti**:
   - Kuukausikalenteri, jossa treenipäivät on merkitty vihreällä pisteellä
   - Päiväkohtainen yhteenveto ja sarjojen tarkastelu

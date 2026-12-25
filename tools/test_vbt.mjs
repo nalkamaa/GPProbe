@@ -375,7 +375,7 @@ function loadApp(opts = {}) {
       renderAnalysisTab, get historyPageLimit() { return historyPageLimit; },
       getFirebaseConfig, setCloudConfigOverride, getPendingSyncCount,
       encodeSetForCloud, decodeSetFromCloud, toFirestoreValue, toFirestoreFields, fromFirestoreValue, fromFirestoreFields,
-      mergeWorkoutDay, cloudSignIn, cloudSignOut, ensureFreshIdToken, syncWithCloud, persistWorkoutsChange,
+      mergeWorkoutDay, applyRemoteSettingsObj, cloudSignIn, cloudSignOut, ensureFreshIdToken, syncWithCloud, persistWorkoutsChange,
       parseCsvRows, importWorkoutsFromCSV, buildBackupJSON, exportBackupJSON, importBackupJSON,
       updateCloudStatusUI, renderCloudSyncSection,
       buildSetAnalysisHTML, buildTraceSectionHTML, buildVerdict, buildShortRestFinding, buildCSV,
@@ -3762,8 +3762,9 @@ test('29. V2 r7: dual iOS/Bluefy WAV+WebAudio engine, frozen-clock watchdog, aud
   sandbox.window.AudioContext = MockWebKitAudioContext;
   sandbox.AudioContext = MockWebKitAudioContext;
 
-  // A0. Verify default audioMode==='loud', WAV PCM headers & non-zero amplitude for every cue
-  assert.equal(api.getAudioMode(), 'loud', 'Default audioMode must be loud (iOS silent-switch bypass)');
+  // A0. Default audioMode==='ambient' (background music must keep playing); 'loud' is opt-in. WAV PCM headers & amplitude for every cue
+  assert.equal(api.getAudioMode(), 'ambient', 'Default audioMode must be ambient (never interrupts background music)');
+  api.vbtSettings.audioMode = 'loud';
   for (const key of ['ready', 'rep', 'target', 'warn', 'cutoff', 'rest']) {
     const uri = api.CUE_WAV_URIS[key];
     assert.ok(uri && uri.startsWith('data:audio/wav;base64,'), `CUE_WAV_URIS.${key} must be valid WAV data URI`);
@@ -3779,7 +3780,7 @@ test('29. V2 r7: dual iOS/Bluefy WAV+WebAudio engine, frozen-clock watchdog, aud
     assert.ok(peak > 0.20, `WAV cue ${key} must have strong PCM amplitude (>0.20), got ${peak.toFixed(3)}`);
   }
 
-  // A0b. In default 'loud' mode, ensureAudio() sets audioSession.type='playback', unlocks wavAudioPool, and soundReady plays WAV
+  // A0b. In 'loud' mode, ensureAudio() sets audioSession.type='playback', unlocks wavAudioPool, and soundReady plays WAV
   api.ensureAudio();
   for (let k = 0; k < 5; k++) await Promise.resolve();
   assert.equal(sandbox.navigator.audioSession.type, 'playback', 'loud mode must set audioSession.type=playback');
@@ -4159,7 +4160,7 @@ test('30. V2 r8: loweringWarnSound toggle (default false), iOS speech synthesis 
   assert.equal(api.vbtSettings.loweringWarnSound, true);
   api.onNotification(mkEccPkt(1350));
   for (let k = 0; k < 5; k++) await Promise.resolve();
-  assert.equal(api.audioDiag.wavPlayed, 1, 'With loweringWarnSound=true, fast eccentric must play soundLoweringWarn');
+  assert.equal(api.audioDiag.played, 1, 'With loweringWarnSound=true, fast eccentric must play soundLoweringWarn');
   api.setActive = false;
 
   // 2. Speech synthesis: Finnish voice selection, gesture unlock without cancel, NO blind cancel when idle,
@@ -6504,6 +6505,64 @@ test('49. v3 menneen päivän luokitus ei muutu myöhempien treenien myötä', a
     }
   }
   assert.ok(bad > 5, `testidatassa liian vähän huonoja päiviä (${bad})`);
+});
+
+test('50. Äänitila: taustamusiikki jatkuu v3-sarjassa, asetus on laitekohtainen & äänimerkki ei katoa keskeytyneeseen AudioContextiin', async () => {
+  const flush = async () => { for (let k = 0; k < 10; k++) await Promise.resolve(); };
+  const SQ = 'Jalkakyykky', KEY = 'gpath_vbt_settings_v1';
+
+  // --- 50a. Vanha tallennettu 'loud' vaihtuu kerran, muut asetukset säilyvät; oma valinta sen jälkeen pysyy ---
+  const first = loadApp({ initialStorage: { [KEY]: JSON.stringify({ goal: 'baseStrength', progressionModel: 'v3', audioMode: 'loud' }) } });
+  assert.equal(first.api.getAudioMode(), 'ambient');
+  assert.equal(first.api.vbtSettings.progressionModel, 'v3');
+  assert.equal(JSON.parse(first.storage.get(KEY)).audioMode, 'ambient', 'Vaihto pitää tallentaa');
+  assert.equal(first.api.settingsUpdatedAt, 0, 'Vaihto ei saa näyttää käyttäjän tekemältä asetusmuutokselta');
+  const chosen = JSON.stringify({ ...JSON.parse(first.storage.get(KEY)), audioMode: 'loud' });
+  const second = loadApp({ initialStorage: { ...Object.fromEntries(first.storage), [KEY]: chosen } });
+  assert.equal(second.api.getAudioMode(), 'loud', 'Käyttäjän oma valinta ei saa kumoutua');
+
+  // --- 50b. Toisen laitteen asetukset (esim. v3 päälle PC:llä) eivät saa muuttaa puhelimen äänitilaa ---
+  const { api, audioSessionLog, sandbox, timers } = loadApp();
+  api.applyRemoteSettingsObj({ vbtSettings: { goal: 'baseStrength', progressionModel: 'v3', audioMode: 'loud' } });
+  assert.equal(api.vbtSettings.progressionModel, 'v3');
+  assert.equal(api.getAudioMode(), 'ambient');
+
+  // --- 50c. v3-sarja: jokainen toisto antaa merkin eikä äänisessio käy musiikin keskeyttävässä tilassa ---
+  sandbox.document.getElementById('workoutDate').value = '2026-12-25';
+  sandbox.document.getElementById('targetRepsInput').value = '5';
+  api.vbtSettings.mode = 'guided';
+  api.dataChar = { writeValue: async () => {} };
+  api.activeSetMeta = { exercise: SQ, weightKg: 125, targetReps: 5 };
+  api.setActive = true;
+  audioSessionLog.length = 0;
+  api.startAudioKeepWarm();
+  assert.ok(api.isV3Active(SQ));
+  for (let i = 0; i < 4; i++) {
+    api.currentReps.push(makeRep(0.58 - 0.02 * i, 66));
+    const before = api.audioDiag.played;
+    api.handlePostLiveRep(0.58 - 0.02 * i);
+    await flush();
+    assert.equal(api.audioDiag.played, before + 1, `Toisto ${i + 1} ilman äänimerkkiä`);
+  }
+  assert.ok(audioSessionLog.length > 0 && audioSessionLog.every((t) => t === 'ambient'), `Äänisessio: ${[...new Set(audioSessionLog)]}`);
+
+  // --- 50d. iOS keskeytti AudioContextin eikä resume() valmistu: merkki soitetaan WAV-varatiellä, ei myöhässä uudelleen ---
+  let release = null, oscStarts = 0;
+  api.audioCtx.state = 'interrupted';
+  api.audioCtx.resume = () => new Promise((r) => { release = r; });
+  const origOsc = api.audioCtx.createOscillator;
+  api.audioCtx.createOscillator = () => { oscStarts++; return origOsc(); };
+  const wav = api.audioDiag.wavPlayed, t0 = timers.length;
+  api.soundRep();
+  await flush();
+  timers.slice(t0).filter((t) => !t.cleared && t.ms <= 500).forEach((t) => t.fn());
+  await flush();
+  assert.equal(api.audioDiag.wavPlayed, wav + 1, 'Merkki katosi, kun resume() jäi odottamaan');
+  assert.ok(api.audioDiag.lastErr.includes('resume'), 'Diagnostiikan pitää kertoa syy');
+  api.audioCtx.state = 'running';
+  release();
+  await flush();
+  assert.equal(oscStarts, 0, 'Vanha merkki ei saa soida myöhässä');
 });
 
 let failed = 0;

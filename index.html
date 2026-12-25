@@ -1973,9 +1973,11 @@
     let extraVoiceSafetyTimer = null;
 
     // --- Dual iOS/Bluefy-Proof Audio Engine ---
-    // 'loud' (default): pre-unlocked HTML5 <audio> 16-bit PCM WAV pool + audioSession='playback' so cues
-    //   ALWAYS play audibly on iPhone speaker in Bluefy/WKWebView even when the hardware Silent switch is ON.
-    // 'ambient': pure Web Audio API + audioSession='ambient' so Spotify/Apple Music on BT headphones never pauses.
+    // 'ambient' (default): pure Web Audio API + audioSession='ambient' so Spotify/Apple Music never pauses.
+    //   iOS mutes this category when the hardware Silent switch is ON.
+    // 'loud': pre-unlocked HTML5 <audio> 16-bit PCM WAV pool + audioSession='playback' so cues play even when the
+    //   Silent switch is ON. iOS maps 'playback' to a non-mixing category: it STOPS other apps' music, and restarting
+    //   the music interrupts this page's audio, which silences the cues.
     const audioDiag = { played: 0, wavPlayed: 0, webPlayed: 0, err: 0, lastErr: '' };
     let lastWebCueAt = 0;
     let lastWebCueCtxTime = -1;
@@ -1993,9 +1995,9 @@
 
     function getAudioMode() {
       try {
-        return (typeof vbtSettings !== 'undefined' && vbtSettings && vbtSettings.audioMode === 'ambient') ? 'ambient' : 'loud';
+        return (typeof vbtSettings !== 'undefined' && vbtSettings && vbtSettings.audioMode === 'loud') ? 'loud' : 'ambient';
       } catch {
-        return 'loud';
+        return 'ambient';
       }
     }
 
@@ -2432,12 +2434,24 @@
       };
       try {
         if (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted') {
-          Promise.resolve(audioCtx.resume()).then(() => {
-            if (audioCtx && audioCtx.state === 'running') audioUnlocked = true;
-            scheduleNotes();
-          }).catch((err) => {
+          // iOS voi jättää resume()-lupauksen auki keskeytyksen ajaksi: silloin merkki soitetaan WAV-varatiellä, ei myöhässä
+          let settled = false;
+          const giveUp = (err) => {
+            if (settled) return;
+            settled = true;
             noteAudioErr('web:resume', err);
             if (allowWavFallback && cueKey && CUE_WAV_URIS[cueKey]) playWavCue(cueKey, notes, false);
+          };
+          const resumeTimer = setTimeout(() => giveUp('timeout'), 300);
+          Promise.resolve(audioCtx.resume()).then(() => {
+            if (audioCtx && audioCtx.state === 'running') audioUnlocked = true;
+            if (settled) return;
+            settled = true;
+            clearTimeout(resumeTimer);
+            scheduleNotes();
+          }).catch((err) => {
+            clearTimeout(resumeTimer);
+            giveUp(err);
           });
         } else {
           scheduleNotes();
@@ -6691,10 +6705,11 @@
       const ts = Math.max(Date.now(), settingsUpdatedAt || 0);
       settingsUpdatedAt = ts;
       saveJSON(KEY_SETTINGS_UPDATED_AT, settingsUpdatedAt);
+      const { audioMode: _deviceOnly, ...sharedSettings } = vbtSettings;
       const payload = {
         fields: toFirestoreFields({
           updatedAt: ts,
-          vbtSettings: sanitizePlainValue(vbtSettings),
+          vbtSettings: sanitizePlainValue(sharedSettings),
           exercises: Array.isArray(exercises) ? exercises.slice() : [...DEFAULT_EXERCISES]
         })
       };
@@ -6715,9 +6730,9 @@
       let changed = false;
       if (remote.vbtSettings && typeof remote.vbtSettings === 'object' && !Array.isArray(remote.vbtSettings)) {
         const merged = Object.assign({}, vbtSettings, remote.vbtSettings);
+        merged.audioMode = vbtSettings.audioMode; // laitekohtainen: toisen laitteen valinta ei saa keskeyttää tämän laitteen musiikkia
         if (!VBT_GOALS[merged.goal]) merged.goal = 'maxStrength';
         if (merged.progressionModel !== 'v3') merged.progressionModel = 'v2.1';
-        if (merged.audioMode !== 'loud' && merged.audioMode !== 'ambient') merged.audioMode = 'loud';
         if (!merged.mvtOverride || typeof merged.mvtOverride !== 'object' || Array.isArray(merged.mvtOverride)) merged.mvtOverride = {};
         if (!merged.refMax || typeof merged.refMax !== 'object' || Array.isArray(merged.refMax)) merged.refMax = {};
         Object.keys(DEFAULT_REF_MAX).forEach((k) => {
@@ -7413,7 +7428,7 @@
         cutoffSound: true,
         loweringWarnSound: false,
         voiceVelocity: false,
-        audioMode: 'loud',
+        audioMode: 'ambient',
         restTargetSec: 180,
         restTimerSound: true,
         mvtOverride: {},
@@ -7428,7 +7443,7 @@
     );
     if (!VBT_GOALS[vbtSettings.goal]) vbtSettings.goal = 'maxStrength';
     if (vbtSettings.progressionModel !== 'v3') vbtSettings.progressionModel = 'v2.1';
-    if (vbtSettings.audioMode !== 'loud' && vbtSettings.audioMode !== 'ambient') vbtSettings.audioMode = 'loud';
+    if (vbtSettings.audioMode !== 'loud' && vbtSettings.audioMode !== 'ambient') vbtSettings.audioMode = 'ambient';
     if (!vbtSettings.mvtOverride || typeof vbtSettings.mvtOverride !== 'object' || Array.isArray(vbtSettings.mvtOverride)) vbtSettings.mvtOverride = {};
     if (!vbtSettings.refMax || typeof vbtSettings.refMax !== 'object' || Array.isArray(vbtSettings.refMax)) vbtSettings.refMax = {};
     if (!vbtSettings.planOverrides || typeof vbtSettings.planOverrides !== 'object' || Array.isArray(vbtSettings.planOverrides)) vbtSettings.planOverrides = {};
@@ -7707,6 +7722,15 @@
     let workoutsVersion = 0;
     let _sigWorkoutsRef = null;
     function bumpWorkoutsVersion() { workoutsVersion++; }
+    // 'loud' oli aiemmin oletus ja saattoi tulla myös toiselta laitteelta: vaihdetaan kerran, sen jälkeen oma valinta pysyy
+    const KEY_AUDIO_MODE_REV = 'gpath_audio_mode_rev_v1';
+    if (loadJSON(KEY_AUDIO_MODE_REV, 0) !== 2) {
+      if (vbtSettings.audioMode === 'loud') {
+        vbtSettings.audioMode = 'ambient';
+        saveJSON(KEY_VBT_SETTINGS, vbtSettings);
+      }
+      saveJSON(KEY_AUDIO_MODE_REV, 2);
+    }
     function invalidateVbtCaches() { bumpWorkoutsVersion(); }
     let _vbtCaches = null;
     function createEmptyVbtCaches(sig) {
@@ -9468,8 +9492,8 @@
           <label class="row" style="justify-content:flex-start; gap:8px; font-size:13px;"><input type="checkbox" id="anaVoiceVelocity" ${vbtSettings.voiceVelocity ? 'checked' : ''}> Lue toiston nopeus ääneen (puhesynteesi)</label>
           <div class="row"><label class="small" for="anaAudioMode">Äänitila (iOS/Bluefy)</label>
             <select id="anaAudioMode">
-              <option value="loud" ${getAudioMode() === 'loud' ? 'selected' : ''}>Aina kuuluva (ohita äänetön tila)</option>
-              <option value="ambient" ${getAudioMode() === 'ambient' ? 'selected' : ''}>Musiikkiystävällinen (Spotify + BT-kuulokkeet)</option>
+              <option value="loud" ${getAudioMode() === 'loud' ? 'selected' : ''}>Aina kuuluva (keskeyttää musiikin)</option>
+              <option value="ambient" ${getAudioMode() === 'ambient' ? 'selected' : ''}>Musiikkiystävällinen (äänetön tila pois)</option>
             </select></div>
           <div class="row" style="gap:6px; flex-wrap:wrap;"><span class="small">Äänitesti</span>
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
