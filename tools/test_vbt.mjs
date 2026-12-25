@@ -2629,7 +2629,7 @@ test('25. Gpath Pin V2 (fw-2.90.8+) BLE protocol: discovery, handshake, 0x60/0x6
   assert.equal(new DataView(cmd61.buffer).getUint32(5, true), 7);
   assert.deepEqual(Array.from(cmd61.slice(9)), Array.from(bootId));
 
-  assert.equal(api.V2_BUILD_TAG, 'v2-r10');
+  assert.equal(api.V2_BUILD_TAG, 'v2-r11');
   assert.equal(api.V2_CHR_RESULT_UUID, 'd8a1fb32-0f18-46ed-a6bd-1d807c8a1153', 'V2_CHR_RESULT_UUID must be d8a1fb32 (0xD2 Results Stream)');
   assert.equal(api.V2_CHR_SAMPLES_UUID, '58e5c291-a7b2-4f17-9289-5e6b21db742e', 'V2_CHR_SAMPLES_UUID must be 58e5c291 (0xD0 Samples Stream)');
   assert.equal(api.V2_CMD_ACK_RESULT, 0x65);
@@ -3369,8 +3369,8 @@ test('27. V2 r4: 0x64 stale-session cleanup, lastRequestId sync, armed E1/E4 ses
   assert.equal(api.v2EbLastReqId, 27, '0xEB lastRequestId must be primed on connect');
   assert.ok(api.v2ReqId >= 27, 'v2ReqId must sync to >= 0xEB lastRequestId');
   assert.ok(writes.some((w) => w[0] === 0x69 && w[1] === 0x03), 'Connect must send 0x69 0x03 (workoutFg)');
-  assert.equal(api.V2_BUILD_TAG, 'v2-r10');
-  assert.ok(api.v2DiagSummary().includes('ver=v2-r10'), 'SUMMARY must include ver=v2-r10');
+  assert.equal(api.V2_BUILD_TAG, 'v2-r11');
+  assert.ok(api.v2DiagSummary().includes('ver=v2-r11'), 'SUMMARY must include ver=v2-r11');
   assert.ok(api.v2DiagSummary().includes('audio='), 'SUMMARY must include audio diagnostics');
 
   // 2. Start set joins background warm-up (0x64 probe -> 0x61 stale stop sess=3 -> 0x60 mode 0x80 with reqId > 27);
@@ -3466,15 +3466,15 @@ test('27. V2 r4: 0x64 stale-session cleanup, lastRequestId sync, armed E1/E4 ses
   assert.equal(api.v2Diag.ackSent, 5);
   assert.equal(api.v2Diag.ackErr, 0);
 
-  // 6. Unified copy-log: both #bleDiagCopyBtn and copyBleDiagLog() emit identical text with SUMMARY ver=v2-r10 & ack65=5/0
+  // 6. Unified copy-log: both #bleDiagCopyBtn and copyBleDiagLog() emit identical text with SUMMARY ver=v2-r11 & ack65=5/0
   let clipSettings = '';
   sandbox.navigator.clipboard = { async writeText(txt) { clipSettings = txt; } };
   api.renderVbtSettingsCard();
-  assert.ok(els.get('bleDiagSummary').textContent.includes('v2-r10'), '#bleDiagSummary must display v2-r10');
+  assert.ok(els.get('bleDiagSummary').textContent.includes('v2-r11'), '#bleDiagSummary must display v2-r11');
   await els.get('anaSettingsCard').querySelector('#bleDiagCopyBtn').dispatch('click');
   const directText = api.formatBleDiagLogText();
   assert.equal(clipSettings, directText, '#bleDiagCopyBtn and copyBleDiagLog must produce identical output');
-  assert.ok(clipSettings.includes('SUMMARY ver=v2-r10'), 'Settings Kopioi loki must include SUMMARY ver=v2-r10');
+  assert.ok(clipSettings.includes('SUMMARY ver=v2-r11'), 'Settings Kopioi loki must include SUMMARY ver=v2-r11');
   assert.ok(clipSettings.includes('ack65=5/0'), 'SUMMARY must report ack65=5/0');
   assert.ok(clipSettings.includes('audio='), 'SUMMARY must report audio state');
 
@@ -6631,6 +6631,15 @@ test('51. Maastaveto: lattiatauko nostoaikaan laskettuna ei vääristä VL:ää 
   const sq = [[0.50, 66, 50, 1000], [0.28, 66, 50, 4000]].map(([v, rom, pause, t]) => makeRep(v, rom, { pause, t: 1e12 + t }));
   assert.deepEqual(excluded(api.analyzeSet(sq, 'Jalkakyykky', 130, { dateStr: D })), []);
 
+  // --- 51b2. Lasku + tauko verrataan sarjan omiin toistoihin. [noston kesto, lasku + tauko] ms; 3. toisto on aidosti hidas ---
+  const timed = (rows) => { let t = 1e12; return rows.map(([lift, rest, rom], i) => { t += lift + rest; return makeRep(+(rom * 10 / lift).toFixed(3), rom, { pause: i ? 50 : null, t }); }); };
+  const shortPause = timed([[1374, 0, 39.3], [1349, 1750, 37.1], [2547, 1750, 43.3]]);
+  assert.deepEqual(excluded(an(4, shortPause)), [], 'Lyhyt lasku ja tauko koko sarjassa: hidas toisto on aito');
+  assert.equal(an(4, shortPause).rirEnd, 0);
+  const slowAndMoved = timed([[1374, 0, 39.3], [1349, 2900, 37.1], [3700, 1750, 43.3]]);
+  assert.deepEqual(excluded(an(4, slowAndMoved)), [], 'Nosto oli hidas myös ilman siihen siirtynyttä taukoa');
+  assert.equal(an(4, slowAndMoved).rirEnd, 0);
+
   // --- 51c. Automaattinen lopetus ei laukea mittausvirheestä, mutta laukeaa aidosta hidastumisesta ---
   els.get('workoutDate').value = D;
   api.vbtSettings.autoStopOnCutoff = true;
@@ -6728,6 +6737,27 @@ test('52. v3: selvästi työpainoa raskaampi sarja on raskas osuus, painike ja n
   // Raskaaksi mennyt työsarja keventää yhä loput
   const tired = plan([...S.slice(0, 3), mk(main, [0.40, 0.33, 0.25, 0.17])]);
   assert.ok(tired.adjust && next(tired)[1] < main);
+
+  // --- 52b2. Raskas osuus ei kuluta työsarjaa, vaikka tavoitetoistot jäivät työsarjan arvoon ---
+  const heavyWrongTarget = plan([...S.slice(0, 3), { ...mk(150, [0.29]), targetReps: 4 }]);
+  assert.deepEqual([heavyWrongTarget.v3.topDone, heavyWrongTarget.doneSets], [1, 0]);
+  // Kesken jäänyt työsarja on edelleen työsarja
+  const unfinished = plan([...S.slice(0, 3), { ...mk(main, [0.44, 0.42, 0.40]), targetReps: 4 }]);
+  assert.deepEqual([unfinished.v3.topDone, unfinished.doneSets], [0, 1]);
+
+  // --- 52b3. Seuraava treeni vertaa työsarjaan, vaikka raskaita toistoja kertyi enemmän ---
+  const N = '2027-01-01';
+  const nextLast = (sets) => {
+    api.workouts = JSON.parse(JSON.stringify([dl1029, dl1124, d1203, d1214, { date: D, sets }, { date: N, sets: [mk(130, [0.46, 0.44, 0.42])] }]));
+    api.invalidateVbtCaches();
+    const { load, repsTxt } = api.computeDailyPlan(DL, N).v3.last;
+    return [load, repsTxt];
+  };
+  const heavy3 = () => mk(150, [0.29, 0.28, 0.27]);
+  assert.deepEqual(nextLast([mk(130, [0.46, 0.44, 0.42]), heavy3(), heavy3(), mk(125, [0.47, 0.45, 0.43, 0.41])]), [125, '4']);
+  const heavyT4 = () => ({ ...heavy3(), targetReps: 4 });
+  assert.deepEqual(nextLast([mk(130, [0.46, 0.44, 0.42]), heavyT4(), heavyT4(), mk(125, [0.47, 0.45, 0.43, 0.41])]), [125, '4'], 'Sama, vaikka tavoite jäi arvoon 4');
+  assert.deepEqual(nextLast([mk(130, [0.46, 0.44, 0.42]), heavy3(), heavy3()]), [150, '3,3'], 'Ilman työsarjoja vertailu säilyy ennallaan');
 
   // --- 52c. Numeroitu lista: järjestys, tehdyt, korostettu vaihe ja sama kuorma kuin painikkeessa ---
   const card = (p) => {

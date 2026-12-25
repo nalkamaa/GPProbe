@@ -1292,7 +1292,7 @@ async function run() {
     assert.ok(audioE2e.loudSnap.wavPlayed >= 7, `Expected >=7 loud WAV cues across test+2 sets, got ${audioE2e.loudSnap.wavPlayed}`);
     assert.equal(audioE2e.loudSnap.err, 0, 'Zero audio errors expected in loud mode');
     assert.equal(audioE2e.loudSnap.ack65Count, 6, 'All 6 V2 0xD2 records must be ACKed with 0x65');
-    assert.ok(audioE2e.summaryLoud.includes('ver=v2-r10'), `SUMMARY must include ver=v2-r10, got ${audioE2e.summaryLoud}`);
+    assert.ok(audioE2e.summaryLoud.includes('ver=v2-r11'), `SUMMARY must include ver=v2-r11, got ${audioE2e.summaryLoud}`);
     assert.ok(audioE2e.summaryLoud.includes('audio=loud:'), `SUMMARY must include audio=loud:, got ${audioE2e.summaryLoud}`);
     assert.ok(audioE2e.summaryLoud.includes('tts='), `SUMMARY must include tts=, got ${audioE2e.summaryLoud}`);
     // Speech synthesis assertions

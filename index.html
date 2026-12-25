@@ -1355,7 +1355,7 @@
     const V2_RESULT_MAGIC      = 0xD2;
     const V2_RESULT_VERSION    = 0x02;
     const V2_RESULT_SIZE       = 128;
-    const V2_BUILD_TAG         = 'v2-r10';
+    const V2_BUILD_TAG         = 'v2-r11';
 
     // --- Storage Keys ---
     const KEY_EXERCISES = 'gpath_exercises_v1';
@@ -7820,8 +7820,9 @@
     }
     // Maastaveto pysäytyksellä: jos Pin ei erota tangon seisomista lattialla, tauko lasketaan nostoon ja keskinopeus putoaa
     // (25.12.2026: nosto 1,9–2,6 s, muut 0,7–1,4 s, mutta toistoväli sama). Merkit: taukoa ei mitattu, nosto venyi selvästi
-    // eikä laskulle ja tauolle jää toistovälistä normaalia aikaa. Aidosti hitaassa nostossa toistoväli pitenee.
-    const FLOOR_PAUSE = { maxPauseMs: 150, liftFactor: 1.6, minLowerPauseMs: 2400 };
+    // eikä laskulle ja tauolle jää toistovälistä normaalia aikaa. Normaali aika = sarjan muut toistot, ilman niitä minLowerPauseMs.
+    // Aidosti hidas toisto säilyy: lasku ja tauko eivät lyhene tai nosto on hidas myös ilman siirtynyttä taukoa.
+    const FLOOR_PAUSE = { maxPauseMs: 150, liftFactor: 1.6, minLowerPauseMs: 2400, minMissingMs: 600 };
     const DL_SHORT_ROM_FACTOR = 0.65; // tanko nousee aina lukitukseen: selvästi lyhyempi liikerata normaalissa ajassa = mittausvirhe
     function repIntervalMs(reps, i) {
       const r = reps[i], prev = reps[i - 1];
@@ -7843,7 +7844,12 @@
           const gap = repIntervalMs(reps, i);
           // Ilman aikaleimoja (vanha CSV) näytöksi kelpaa vain odotuksen aikana venynyt liikerata
           const otherRom = vbtMedian(roms.filter((x, j) => j !== i && liftMs[j] && !out[j] && x >= minRom));
-          if (gap !== null ? gap - liftMs[i] < FLOOR_PAUSE.minLowerPauseMs : roms[i] >= 1.2 * otherRom) mark(i, 'pause');
+          // Sarjan omat normaalit toistot kertovat, paljonko laskuun ja taukoon kuluu. Virhe vain, jos siitä puuttuva aika selittää venymän.
+          const rests = liftMs.map((x, j) => (j !== i && j > 0 && x && !out[j] && x <= FLOOR_PAUSE.liftFactor * fastest && repIntervalMs(reps, j) !== null ? repIntervalMs(reps, j) - x : null)).filter((x) => x !== null);
+          const missing = gap !== null && rests.length ? vbtMedian(rests) - (gap - liftMs[i]) : null;
+          const moved = missing !== null ? missing >= FLOOR_PAUSE.minMissingMs && liftMs[i] - missing <= FLOOR_PAUSE.liftFactor * fastest
+            : gap !== null ? gap - liftMs[i] < FLOOR_PAUSE.minLowerPauseMs : roms[i] >= 1.2 * otherRom;
+          if (moved) mark(i, 'pause');
         } else if (refRom && roms[i] < DL_SHORT_ROM_FACTOR * refRom && liftMs[i] >= 0.75 * fastest) mark(i, 'rom');
       });
     }
@@ -10355,6 +10361,10 @@
       let pool = useAfter ? after : roles.list.filter((x) => !isBackOff(x));
       let cand = pool.filter(isCand);
       if (!cand.length) return null;
+      // Alle toistoikkunan jäävä raskas osuus ei ole pääsarja, jos treenissä on myös työsarjoja
+      const isTop = (x) => x.eff < C.lo || (x.reps < C.lo && cand.some((y) => y.reps >= C.lo && x.set.weightKg > y.set.weightKg * 1.12));
+      const works = cand.filter((x) => !isTop(x));
+      if (works.length) cand = works;
       const byLoad = new Map();
       cand.forEach((x) => byLoad.set(x.set.weightKg, (byLoad.get(x.set.weightKg) || 0) + x.reps));
       const mode = [...byLoad.entries()].sort((x, y) => y[1] - x[1] || y[0] - x[0])[0][0];
@@ -10463,7 +10473,8 @@
       if (today.mainAnchor && today.mainAnchor.set.weightKg >= rx.load * 0.95) main.push(today.mainAnchor);
       today.after.forEach((x) => {
         const w = x.set.weightKg;
-        if (x.eff < C.lo) (w >= heavyMin ? tops : extras).push(x);
+        // Raskaalla kuormalla ratkaisevat tehdyt toistot: tavoitekenttä jää helposti työsarjan arvoon
+        if (x.eff < C.lo || (topLoad && x.reps < C.lo && w >= heavyMin)) (w >= heavyMin ? tops : extras).push(x);
         else if (main.length < rx.sets && w >= rx.load * 0.88) main.push(x);
         else if (main.length && w < rx.load * 0.97) backs.push(x);
         else if (main.length) main.push(x);

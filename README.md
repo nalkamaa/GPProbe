@@ -40,7 +40,7 @@ Kevyt ja luotettava sovellus **Gpath Pin** (`GPATH_Sensor`) -anturille. Sisält�
   - **Perusvoima / voima-hypertrofia v2.1** (70–80 % 1RM): porrastettu kuorma-alueittain kyykyssä/penkissä (**70–75 %**: 24/25 %, **76–80 %**: 20/20 %, **> 80 %**: 15/16 %), maastaveto 20 %
   - **Perusvoima, progressiomalli v3**: kyykky 30 %, maastaveto 35 % (kevennysviikolla 20 / 25 %)
   - Äänimerkki ja valinnainen automaattinen sarjan lopetus rajalla.
-  - Maastavedossa Pin laskee joskus lattialla pidetyn tauon nostoon. Sovellus tunnistaa tämän toistovälistä: toisto lasketaan, mutta sen nopeus ei vaikuta arvioihin eikä lopeta sarjaa (merkintä *tauko mukana*, CSV:ssä `pause`).
+  - Maastavedossa Pin laskee joskus lattialla pidetyn tauon nostoon. Sovellus tunnistaa tämän vertaamalla laskun ja tauon kestoa sarjan muihin toistoihin: toisto lasketaan, mutta sen nopeus ei vaikuta arvioihin eikä lopeta sarjaa (merkintä *tauko mukana*, CSV:ssä `pause`).
 - **MVT (failure-raja) ja RIR-arvio**: oletus 0,25 / 0,20 / 0,155 m/s (lattia 0,15 / 0,14 / 0,08 m/s), opitaan automaattisesti hitaimmasta suoritetusta toistosta tai asetetaan käsin. RIR = (V − MVT) / nopeuskustannus per toisto (sarjan oma kulmakerroin tai oletus 0,055 / 0,060 / 0,038 m/s).
 - **Kyykyn re-rack -suodatus**: sarjan viimeisen toiston alhainen laskunopeus (`< 0,20 m/s`) tulkitaan telineeseen laskuksi eikä sakota laskunopeus-/RQI-arviossa.
 - **Laatupisteet 0–100 (RQI)**: intensiteetti tavoitteeseen (40), väsymys (40) ja tankoreitti (20). Ilman raakadataa reitin tilalla ovat ROM-tasaisuus ja hallittu lasku. Lämmittelysarjat (< 65 % 1RM) tunnistetaan.
@@ -111,7 +111,7 @@ Valitaan kohdasta **Analyysi → ⚙ → Progressiomalli**. Ohjaa kyykkyä ja ma
 
 **Treenin rakenne:** viitesarja (2–3 toistoa, ~75 %) → raskas osuus, 1 × 1 (87,5 %, hyvänä päivänä 90 %; mukana, kun takana on vähintään 2 treeniä 35 päivän aikana) → työsarjat (kyykky 4 × 5–6, maastaveto 3 × 4–5) → kevennyssarja 65 % (kyykky 1 × 8, maastaveto 1 × 6). Kortti näyttää vaiheet numeroituna listana. Painike ehdottaa aina listassa korostettua vaihetta samalla kuormalla.
 
-**Miten tehty sarja lasketaan:** alle toistoikkunan jäävä sarja (tavoite kyykyssä alle 5, maastavedossa alle 4) ei ole työsarja. Jos se on selvästi työpainoa raskaampi (esim. 150 × 3, kun työpaino on 125), se on päivän raskas osuus, muuten se näkyy kohdassa *Muut sarjat*. Seuraava työsarja ei ole koskaan suunniteltua raskaampi.
+**Miten tehty sarja lasketaan:** alle toistoikkunan jäävä sarja (tavoite kyykyssä alle 5, maastavedossa alle 4) ei ole työsarja. Jos se on selvästi työpainoa raskaampi (esim. 150 × 3, kun työpaino on 125), se on päivän raskas osuus, vaikka tavoitetoistot olisivat jääneet työsarjan arvoon. Muut lyhyet sarjat näkyvät kohdassa *Muut sarjat*. Seuraavan treenin vertailuun raskas osuus otetaan vain, jos työsarjoja ei tehty. Seuraava työsarja ei ole koskaan suunniteltua raskaampi.
 
 | Edellinen treeni (raskain työsarja) | Seuraavaksi |
 |---|---|
